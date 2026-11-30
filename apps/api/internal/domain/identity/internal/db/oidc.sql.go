@@ -50,10 +50,10 @@ func (q *Queries) CreateIdentity(ctx context.Context, arg CreateIdentityParams) 
 }
 
 const createOIDCProvider = `-- name: CreateOIDCProvider :exec
-insert into oidc_providers (id, code, name, kind, issuer, client_id, client_secret, scopes, icon, sort, enabled, remark, created_by, updated_by)
+insert into oidc_providers (id, code, name, kind, issuer, client_id, client_secret, scopes, icon, sort, enabled, remark, trust_email, created_by, updated_by)
 values ($1, $2, $3, $4, $5, $6,
         $7, $8::text[], $9, $10, $11,
-        $12, $13, $13)
+        $12, $13, $14, $14)
 `
 
 type CreateOIDCProviderParams struct {
@@ -69,6 +69,7 @@ type CreateOIDCProviderParams struct {
 	Sort         int32
 	Enabled      bool
 	Remark       string
+	TrustEmail   bool
 	CreatedBy    pgtype.UUID
 }
 
@@ -86,6 +87,7 @@ func (q *Queries) CreateOIDCProvider(ctx context.Context, arg CreateOIDCProvider
 		arg.Sort,
 		arg.Enabled,
 		arg.Remark,
+		arg.TrustEmail,
 		arg.CreatedBy,
 	)
 	return err
@@ -118,7 +120,7 @@ func (q *Queries) DeleteUserIdentity(ctx context.Context, arg DeleteUserIdentity
 }
 
 const getEnabledOIDCProviderByCode = `-- name: GetEnabledOIDCProviderByCode :one
-select id, code, name, issuer, client_id, client_secret, scopes, sort, enabled, remark, created_at, updated_at, created_by, updated_by, kind, icon from oidc_providers where code = $1 and enabled
+select id, code, name, issuer, client_id, client_secret, scopes, sort, enabled, remark, created_at, updated_at, created_by, updated_by, kind, icon, trust_email from oidc_providers where code = $1 and enabled
 `
 
 func (q *Queries) GetEnabledOIDCProviderByCode(ctx context.Context, code string) (OidcProvider, error) {
@@ -141,6 +143,7 @@ func (q *Queries) GetEnabledOIDCProviderByCode(ctx context.Context, code string)
 		&i.UpdatedBy,
 		&i.Kind,
 		&i.Icon,
+		&i.TrustEmail,
 	)
 	return i, err
 }
@@ -180,7 +183,7 @@ func (q *Queries) GetIdentityUser(ctx context.Context, arg GetIdentityUserParams
 }
 
 const getOIDCProvider = `-- name: GetOIDCProvider :one
-select id, code, name, issuer, client_id, client_secret, scopes, sort, enabled, remark, created_at, updated_at, created_by, updated_by, kind, icon from oidc_providers where id = $1
+select id, code, name, issuer, client_id, client_secret, scopes, sort, enabled, remark, created_at, updated_at, created_by, updated_by, kind, icon, trust_email from oidc_providers where id = $1
 `
 
 func (q *Queries) GetOIDCProvider(ctx context.Context, id uuid.UUID) (OidcProvider, error) {
@@ -203,12 +206,13 @@ func (q *Queries) GetOIDCProvider(ctx context.Context, id uuid.UUID) (OidcProvid
 		&i.UpdatedBy,
 		&i.Kind,
 		&i.Icon,
+		&i.TrustEmail,
 	)
 	return i, err
 }
 
 const listEnabledOIDCProviders = `-- name: ListEnabledOIDCProviders :many
-select id, code, name, issuer, client_id, client_secret, scopes, sort, enabled, remark, created_at, updated_at, created_by, updated_by, kind, icon from oidc_providers where enabled order by sort, name
+select id, code, name, issuer, client_id, client_secret, scopes, sort, enabled, remark, created_at, updated_at, created_by, updated_by, kind, icon, trust_email from oidc_providers where enabled order by sort, name
 `
 
 func (q *Queries) ListEnabledOIDCProviders(ctx context.Context) ([]OidcProvider, error) {
@@ -237,6 +241,7 @@ func (q *Queries) ListEnabledOIDCProviders(ctx context.Context) ([]OidcProvider,
 			&i.UpdatedBy,
 			&i.Kind,
 			&i.Icon,
+			&i.TrustEmail,
 		); err != nil {
 			return nil, err
 		}
@@ -249,7 +254,7 @@ func (q *Queries) ListEnabledOIDCProviders(ctx context.Context) ([]OidcProvider,
 }
 
 const listOIDCProviders = `-- name: ListOIDCProviders :many
-select id, code, name, issuer, client_id, client_secret, scopes, sort, enabled, remark, created_at, updated_at, created_by, updated_by, kind, icon from oidc_providers order by sort, name
+select id, code, name, issuer, client_id, client_secret, scopes, sort, enabled, remark, created_at, updated_at, created_by, updated_by, kind, icon, trust_email from oidc_providers order by sort, name
 `
 
 func (q *Queries) ListOIDCProviders(ctx context.Context) ([]OidcProvider, error) {
@@ -278,6 +283,7 @@ func (q *Queries) ListOIDCProviders(ctx context.Context) ([]OidcProvider, error)
 			&i.UpdatedBy,
 			&i.Kind,
 			&i.Icon,
+			&i.TrustEmail,
 		); err != nil {
 			return nil, err
 		}
@@ -355,8 +361,8 @@ update oidc_providers
    set code = $1, name = $2, issuer = $3, client_id = $4,
        client_secret = $5, scopes = $6::text[], icon = $7,
        sort = $8, enabled = $9, remark = $10,
-       updated_by = $11, updated_at = now()
- where id = $12
+       trust_email = $11, updated_by = $12, updated_at = now()
+ where id = $13
 `
 
 type UpdateOIDCProviderParams struct {
@@ -370,6 +376,7 @@ type UpdateOIDCProviderParams struct {
 	Sort         int32
 	Enabled      bool
 	Remark       string
+	TrustEmail   bool
 	UpdatedBy    pgtype.UUID
 	ID           uuid.UUID
 }
@@ -386,6 +393,7 @@ func (q *Queries) UpdateOIDCProvider(ctx context.Context, arg UpdateOIDCProvider
 		arg.Sort,
 		arg.Enabled,
 		arg.Remark,
+		arg.TrustEmail,
 		arg.UpdatedBy,
 		arg.ID,
 	)

@@ -33,7 +33,7 @@ export const Route = createFileRoute('/_app/settings/users')({
  */
 async function loadUsers(me: CurrentUser): Promise<UsersData> {
   const [page, identities, providers] = await Promise.all([
-    can(me, 'manage_users')
+    can(me, 'manage_users') || can(me, 'invite')
       ? api.GET('/users').then((r) => r.data)
       : Promise.resolve(undefined),
     api.GET('/me/identities').then((r) => r.data ?? []),
@@ -55,6 +55,8 @@ async function loadUsers(me: CurrentUser): Promise<UsersData> {
   return {
     users,
     links: page?.links ?? [],
+    settings: page?.settings ?? { membersCanInvite: false },
+    emails: page?.emails ?? [],
     accounts: accountLines(providers, identities),
     hasPassword: me.hasPassword,
   }
@@ -70,6 +72,7 @@ function UsersPage() {
   const queryClient = useQueryClient()
   const keymap = useKeymap()
   const manage = can(user, 'manage_users')
+  const invite = can(user, 'invite')
   // The grid owns the lines once loaded; it reloads them after :w.
   const data = useQuery({
     queryKey: ['users-page', user.id],
@@ -126,6 +129,7 @@ function UsersPage() {
       <UserGrid
         me={user.id}
         manage={manage}
+        invite={invite}
         data={data.data}
         keymap={keymap}
         notice={notice}

@@ -36,6 +36,7 @@ const provider = (
   sort: 0,
   enabled: true,
   remark: '',
+  trustEmail: false,
   createdAt: '2026-11-01T00:00:00Z',
   updatedAt: '2026-11-01T00:00:00Z',
   ...extra,

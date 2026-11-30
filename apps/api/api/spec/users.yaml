@@ -12,8 +12,11 @@ paths:
       description: |
         Users who can log in (with a password or a linked identity);
         placeholder friends are their creators' (ADR-104) and not listed.
-        Links are those not used, revoked or expired.
-      x-auth: permission:manage_users
+        Links are those not used, revoked or expired. Who may manage users
+        gets every user and link; who may only invite (members, when the
+        instance lets them, ADR-131) gets themselves and the join links they
+        made.
+      x-auth: permission:invite
       responses:
         '200':
           description: Users and links
@@ -33,11 +36,13 @@ paths:
       summary: Apply the users page's buffer in one database transaction (:w)
       description: |
         Changes users' roles and whether they may log in, makes new links
-        (keyed by ids the client chose; their tokens are returned once) and
-        revokes links. The caller cannot change their own role or disable
-        themselves, and an enabled admin always remains. All or nothing,
-        with problems per user or link (ADR-044).
-      x-auth: permission:manage_users
+        (keyed by ids the client chose; their tokens are returned once),
+        revokes links and changes the instance settings. The caller cannot
+        change their own role or disable themselves, and an enabled admin
+        always remains. Who may only invite makes and revokes their own join
+        links (`forbidden` for anything else). All or nothing, with problems
+        per user or link (ADR-044).
+      x-auth: permission:invite
       requestBody:
         required: true
         content:
@@ -92,7 +97,12 @@ paths:
     post:
       operationId: joinWithLink
       tags: [users]
-      summary: Register through a join link, and log in
+      summary: Register through a join or claim link, and log in
+      description: |
+        A join link makes a new user. A claim link makes the placeholder it
+        names (ADR-016) a user who can log in, keeping its shared expenses;
+        their friend and group accounts open with the first budget they
+        make (ADR-105).
       x-auth: public
       requestBody:
         required: true
@@ -216,10 +226,58 @@ schemas:
           The link's secret, to copy again while it can be used (ADR-135);
           null when the server has no FACTUAL_ENCRYPTION_KEY to keep it.
 
+  InstanceSettings:
+    type: object
+    required: [membersCanInvite]
+    properties:
+      membersCanInvite:
+        type: boolean
+        description: Members may make join links too (the invite permission, ADR-131).
+
+  ApprovedEmail:
+    type: object
+    required: [id, email, note, createdBy, createdAt]
+    properties:
+      id:
+        type: string
+        format: uuid
+      email:
+        type: string
+      note:
+        type: string
+      createdBy:
+        type: string
+        description: Who added it (display name).
+      createdAt:
+        type: string
+        format: date-time
+
+  NewApprovedEmail:
+    type: object
+    required: [id, email, note]
+    properties:
+      id:
+        type: string
+        format: uuid
+      email:
+        type: string
+        minLength: 3
+        maxLength: 254
+      note:
+        type: string
+        maxLength: 255
+
   UsersPage:
     type: object
-    required: [users, links]
+    required: [users, links, settings, emails]
     properties:
+      emails:
+        type: array
+        description: Approved emails not used yet (ADR-133); empty for who may only invite.
+        items:
+          $ref: '#/schemas/ApprovedEmail'
+      settings:
+        $ref: '#/schemas/InstanceSettings'
       users:
         type: array
         items:
@@ -262,8 +320,25 @@ schemas:
 
   UsersBatch:
     type: object
-    required: [users, links, revoke]
+    required: [users, links, revoke, settings, emails, removeEmails]
     properties:
+      emails:
+        type: array
+        maxItems: 100
+        description: Emails to approve (manage_users, ADR-133).
+        items:
+          $ref: '#/schemas/NewApprovedEmail'
+      removeEmails:
+        type: array
+        maxItems: 100
+        items:
+          type: string
+          format: uuid
+      settings:
+        allOf:
+          - $ref: '#/schemas/InstanceSettings'
+        nullable: true
+        description: New instance settings (manage_users); null leaves them.
       users:
         type: array
         maxItems: 500
@@ -294,8 +369,12 @@ schemas:
 
   UsersBatchSaved:
     type: object
-    required: [updated, created, revoked]
+    required: [updated, created, revoked, approved, removed]
     properties:
+      approved:
+        type: integer
+      removed:
+        type: integer
       updated:
         type: integer
       created:
@@ -307,16 +386,26 @@ schemas:
 
   LinkInfo:
     type: object
-    required: [purpose, expiresAt, username]
+    required: [purpose, expiresAt, username, displayName, invitedBy]
     properties:
       purpose:
-        $ref: '#/schemas/LinkPurpose'
+        type: string
+        enum: [join, claim, reset]
+        description: |
+          `join` registers a new user, `claim` registers as a placeholder
+          friend (ADR-016, ADR-132), `reset` sets a user's password.
       expiresAt:
         type: string
         format: date-time
       username:
         type: string
-        description: For a reset link, the user whose password it sets; empty for a join link.
+        description: For a reset link, the user whose password it sets; empty otherwise.
+      displayName:
+        type: string
+        description: For a claim link, the name the placeholder was given; empty otherwise.
+      invitedBy:
+        type: string
+        description: Who made the link (display name).
 
   JoinRequest:
     type: object

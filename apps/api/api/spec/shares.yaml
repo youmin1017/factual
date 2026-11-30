@@ -1,0 +1,136 @@
+# Read-only share links of a group's or a friend's splitting (ADR-134):
+# made on the 分帳 page (its batch), followed by anyone with the link.
+# Part of the API spec; spec/root.yaml lists every path. Bundled into
+# ../openapi.yaml by `mise run gen`.
+paths:
+  share:
+    parameters:
+      - name: token
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 128
+    get:
+      operationId: getShare
+      tags: [splitting]
+      summary: A group's or a friend's splitting, read through its share link
+      description: |
+        The shared expenses, each member's balance and the names of the
+        people in them; never anything from anyone's budget (accounts,
+        categories, their own notes). `link_invalid` (404) for a token that
+        does not exist or was revoked.
+      x-auth: public
+      responses:
+        '200':
+          description: The splitting
+          content:
+            application/json:
+              schema:
+                $ref: '#/schemas/SharedSplitting'
+        '404':
+          $ref: './common.yaml#/responses/NotFound'
+
+schemas:
+  ShareLink:
+    type: object
+    required: [id, token, createdAt]
+    properties:
+      id:
+        type: string
+        format: uuid
+      token:
+        type: string
+        nullable: true
+        description: |
+          The link's secret, the page being /s/<token>; null when the server
+          has no FACTUAL_ENCRYPTION_KEY to keep it (ADR-135).
+      createdAt:
+        type: string
+        format: date-time
+
+  ShareUpsert:
+    type: object
+    required: [id, partyId]
+    properties:
+      id:
+        type: string
+        format: uuid
+        description: The link's id, chosen by the client.
+      partyId:
+        type: string
+        format: uuid
+        description: The group (whose admin the caller is) or the friend it shows.
+
+  SharedMember:
+    type: object
+    required: [userId, displayName, paid, share, balance]
+    properties:
+      userId:
+        type: string
+        format: uuid
+      displayName:
+        type: string
+      paid:
+        type: integer
+        format: int64
+      share:
+        type: integer
+        format: int64
+      balance:
+        type: integer
+        format: int64
+        description: "paid - share: what they are owed (negative: what they owe)."
+
+  SharedEntry:
+    type: object
+    required: [id, kind, date, description, total, payers, shares]
+    properties:
+      id:
+        type: string
+        format: uuid
+      kind:
+        $ref: './friends.yaml#/schemas/SharedKind'
+      date:
+        type: string
+        format: date
+      description:
+        type: string
+      total:
+        type: integer
+        format: int64
+      payers:
+        type: array
+        items:
+          $ref: './friends.yaml#/schemas/SharedPayer'
+      shares:
+        type: array
+        items:
+          $ref: './friends.yaml#/schemas/SharedPayer'
+
+  SharedSplitting:
+    type: object
+    required: [kind, name, currency, minorUnits, members, expenses]
+    properties:
+      minorUnits:
+        type: integer
+        format: int32
+        description: Decimal places of the currency (ADR-056).
+      kind:
+        type: string
+        enum: [group, friend]
+      name:
+        type: string
+        description: The group's name, or the two people's names.
+      currency:
+        type: string
+      members:
+        type: array
+        description: Everyone in it, the admin (or the one who shared) first.
+        items:
+          $ref: '#/schemas/SharedMember'
+      expenses:
+        type: array
+        description: Oldest first.
+        items:
+          $ref: '#/schemas/SharedEntry'

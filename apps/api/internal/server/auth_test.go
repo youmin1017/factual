@@ -71,7 +71,7 @@ func newHarness(t *testing.T) *harness {
 		t.Fatalf("bootstrap admin: created=%v err=%v", created, err)
 	}
 	cal := calendar.New(pool)
-	led := ledger.New(pool, cal)
+	led := ledger.New(pool, cal, box)
 	led.SetClock(func() time.Time { return testToday })
 	e, err := New(Deps{DB: pool, Identity: svc, Ledger: led, Calendar: cal})
 	if err != nil {
@@ -724,7 +724,9 @@ func (f *fakeIdP) token(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	claims, _ := json.Marshal(map[string]any{
 		"iss": f.srv.URL, "sub": g.sub, "aud": f.clientID, "email": g.email, "nonce": g.nonce,
-		"iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
+		// Addresses starting "unverified" are not verified (ADR-133).
+		"email_verified": !strings.HasPrefix(g.email, "unverified"),
+		"iat":            now.Unix(), "exp": now.Add(time.Hour).Unix(),
 	})
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: jose.JSONWebKey{Key: f.key, KeyID: "k1"}},
 		(&jose.SignerOptions{}).WithType("JWT"))

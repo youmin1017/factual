@@ -39,6 +39,29 @@ var grants = map[Role][]Permission{
 	Member: {},
 }
 
+// Settings are the instance settings that grant members a permission too
+// (ADR-131), kept in instance_settings.
+type Settings struct {
+	// MembersCanInvite grants members Invite: they make join links too.
+	MembersCanInvite bool
+}
+
+// Grants reports whether the role grants p under the instance settings.
+func (r Role) Grants(p Permission, s Settings) bool {
+	return r.Can(p) || (r == Member && p == Invite && s.MembersCanInvite)
+}
+
+// PermissionsWith is what the role grants under the settings, in the order of All.
+func (r Role) PermissionsWith(s Settings) []Permission {
+	out := []Permission{}
+	for _, p := range All {
+		if r.Grants(p, s) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // Valid reports whether r is a role.
 func Valid(r Role) bool {
 	_, ok := grants[r]

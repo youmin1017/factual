@@ -6,55 +6,104 @@ import type { Friend, Group } from './split.ts'
 // with :w through POST /splitting/batch. Groups come first, then friends,
 // each by name; a group's members are picked as chips, typing to find a
 // friend or to add a new one (ADR-120), from the friend
-// lines (new ones included). Pure, tested with node.
+// lines (new ones included). A placeholder friend can be sent a link to
+// register as themselves (ADR-132): `:invite` makes one when the line is
+// saved and copies an open one, `:uninvite` revokes it. A registered user is asked
+// by their username: a new friend line named `@username` sends a request
+// on :w (ADR-139); requests sent and received are lines after the friends,
+// `:accept` accepting one received and `dd` declining (or withdrawing) one.
+// A group's admin, or anyone for a friend, can share the splitting
+// read-only (ADR-134): `:share` makes a link on :w (or copies the open
+// one), `:unshare` revokes it. The 帳本 column says which budget the
+// user's side with a friend or in a group is recorded in (ADR-129), picked
+// from the budgets they can write in of the right currency; moving one with
+// transactions opens its account there with the net position. Pure, tested
+// with node.
 
 export type SplittingBatch = Schemas['SplittingBatch']
 
-export type PartyKind = 'group' | 'friend'
+export type PartyKind = 'group' | 'friend' | 'request'
+
+export type FriendRequest = Schemas['FriendRequest']
 
 export type PartyColumn =
   | 'name'
   | 'kind'
   | 'members'
+  | 'budget'
   | 'count'
   | 'balance'
   | 'archived'
+  | 'invite'
+  | 'share'
 
 export const partyColumns: Array<PartyColumn> = [
   'name',
   'kind',
   'members',
+  'budget',
   'count',
   'balance',
   'archived',
+  'invite',
+  'share',
 ]
 
 export const partyLabels: Record<PartyColumn, string> = {
   name: '名稱',
   kind: '類型',
   members: '成員',
+  budget: '帳本',
   count: '筆數',
   balance: '往來',
   archived: '封存',
+  invite: '邀請',
+  share: '分享',
 }
 
 export const kindLabels: Record<PartyKind, string> = {
   group: '群組',
   friend: '朋友',
+  request: '邀請',
 }
 
+/** The kinds a new line can be (requests come from typing `@username`). */
+export const newKinds: Array<PartyKind> = ['group', 'friend']
+
 export interface PartyRow {
-  /** The friend's user id or the group's id; chosen here for new lines. */
+  /** The friend's user id or the group's id (a request's: the other user's); chosen here for new lines. */
   id: string
   kind: PartyKind
-  /** The saved friend or group; null for a line never saved. */
-  base: Friend | Group | null
+  /** The saved friend, group or open request; null for a line never saved. */
+  base: Friend | Group | FriendRequest | null
   deleted: boolean
   name: string
   /** A group's members besides the caller, by friend id. */
   members: Array<string>
   archived: boolean
+  /** A claim link to make (`new`, keyed by the id chosen here) or to revoke. */
+  invite: InviteMark | null
+  /** A request received, marked to be accepted on :w. */
+  accepted: boolean
+  /** A share link to make (`new`) or to revoke (ADR-134). */
+  share: InviteMark | null
+  /** The budget the caller's side is recorded in (ADR-129); null for their default budget. */
+  budgetId: string | null
 }
+
+export type BudgetChoice = Pick<
+  Schemas['Budget'],
+  'id' | 'name' | 'currency' | 'role' | 'isDefault'
+>
+
+export interface InviteMark {
+  /** A new link's id, or the open link's to revoke. */
+  id: string
+  action: 'new' | 'revoke'
+}
+
+export type ClaimInvite = Schemas['ClaimInvite']
+export type ShareLink = Schemas['ShareLink']
 
 export type PartyStatus = 'clean' | 'new' | 'changed' | 'deleted'
 
@@ -72,6 +121,10 @@ export function rowFromFriend(f: Friend): PartyRow {
     name: f.displayName,
     members: [],
     archived: false,
+    invite: null,
+    accepted: false,
+    share: null,
+    budgetId: f.budgetId,
   }
 }
 
@@ -84,18 +137,40 @@ export function rowFromGroup(g: Group, me: string): PartyRow {
     name: g.name,
     members: g.members.filter((m) => m.userId !== me).map((m) => m.userId),
     archived: g.archived,
+    invite: null,
+    accepted: false,
+    share: null,
+    budgetId: g.budgetId,
   }
 }
 
-/** The page's lines: groups (active first), then friends. */
+export function rowFromRequest(r: FriendRequest): PartyRow {
+  return {
+    id: r.userId,
+    kind: 'request',
+    base: r,
+    deleted: false,
+    name: r.displayName,
+    members: [],
+    archived: false,
+    invite: null,
+    accepted: false,
+    share: null,
+    budgetId: null,
+  }
+}
+
+/** The page's lines: groups (active first), then friends, then open friend requests. */
 export function partyRows(
   groups: Array<Group>,
   friends: Array<Friend>,
   me: string,
+  requests: Array<FriendRequest> = [],
 ): Array<PartyRow> {
   return [
     ...groups.map((g) => rowFromGroup(g, me)),
     ...friends.map(rowFromFriend),
+    ...requests.map(rowFromRequest),
   ]
 }
 
@@ -108,6 +183,10 @@ export function newPartyRow(id: string, kind: PartyKind): PartyRow {
     name: '',
     members: [],
     archived: false,
+    invite: null,
+    accepted: false,
+    share: null,
+    budgetId: null,
   }
 }
 
@@ -119,7 +198,11 @@ export function insertIndex(
 ): number {
   const first = rows.findIndex((r) => r.kind === kind)
   const last = rows.findLastIndex((r) => r.kind === kind)
-  if (first < 0) return kind === 'group' ? 0 : rows.length
+  if (first < 0) {
+    if (kind === 'group') return 0
+    const request = rows.findIndex((r) => r.kind === 'request')
+    return kind === 'friend' && request >= 0 ? request : rows.length
+  }
   return Math.max(first, Math.min(at, last + 1))
 }
 
@@ -142,6 +225,18 @@ function groupOf(row: PartyRow): Group | null {
   return row.base && row.kind === 'group' ? (row.base as Group) : null
 }
 
+/** The open friend request a line is, or null. */
+export function requestOf(row: PartyRow): FriendRequest | null {
+  return row.base && row.kind === 'request' ? (row.base as FriendRequest) : null
+}
+
+/** The username a new friend line asks (named `@username`), or null. */
+export function askedUsername(row: PartyRow): string | null {
+  if (row.base || row.kind !== 'friend') return null
+  const name = row.name.trim()
+  return name.startsWith('@') ? name.slice(1).trim() : null
+}
+
 /** A saved friend with an account of their own (not renamed here). */
 export function registered(row: PartyRow): boolean {
   return friendOf(row)?.placeholder === false
@@ -158,11 +253,18 @@ export function balanceOf(row: PartyRow): number {
 function inputOf(row: PartyRow): string {
   return JSON.stringify(
     row.kind === 'friend'
-      ? { name: row.name.trim() }
+      ? {
+          name: row.name.trim(),
+          invite: row.invite,
+          share: row.share,
+          budgetId: row.budgetId,
+        }
       : {
           name: row.name.trim(),
           members: row.members.toSorted(),
           archived: row.archived,
+          share: row.share,
+          budgetId: row.budgetId,
         },
   )
 }
@@ -170,6 +272,7 @@ function inputOf(row: PartyRow): string {
 export function partyStatus(row: PartyRow, me: string): PartyStatus {
   if (row.deleted) return 'deleted'
   if (!row.base) return 'new'
+  if (row.kind === 'request') return row.accepted ? 'changed' : 'clean'
   const saved =
     row.kind === 'friend'
       ? rowFromFriend(row.base as Friend)
@@ -184,8 +287,14 @@ export function toBatch(rows: Array<PartyRow>, me: string): SplittingBatch {
     return s === 'new' || s === 'changed'
   })
   return {
+    // A friend line whose link alone changed is not sent as a friend.
     friends: changed
-      .filter((r) => r.kind === 'friend')
+      .filter(
+        (r) =>
+          r.kind === 'friend' &&
+          askedUsername(r) === null &&
+          (!r.base || r.name.trim() !== friendOf(r)?.displayName),
+      )
       .map((r) => ({ id: r.id, displayName: r.name.trim() })),
     groups: changed
       .filter((r) => r.kind === 'group')
@@ -201,7 +310,216 @@ export function toBatch(rows: Array<PartyRow>, me: string): SplittingBatch {
     deleteGroups: rows
       .filter((r) => r.deleted && r.base && r.kind === 'group')
       .map((r) => r.id),
+    invites: rows
+      .filter((r) => !r.deleted && r.invite?.action === 'new')
+      .map((r) => ({ id: r.invite?.id ?? '', friendId: r.id })),
+    revokeInvites: rows
+      .filter((r) => !r.deleted && r.invite?.action === 'revoke')
+      .map((r) => r.invite?.id ?? ''),
+    requests: rows
+      .filter((r) => !r.deleted && askedUsername(r) !== null)
+      .map((r) => ({ id: r.id, username: askedUsername(r) ?? '' })),
+    acceptRequests: rows
+      .filter((r) => r.kind === 'request' && r.accepted && !r.deleted)
+      .map((r) => r.id),
+    declineRequests: rows
+      .filter((r) => r.kind === 'request' && r.deleted)
+      .map((r) => r.id),
+    shares: rows
+      .filter((r) => !r.deleted && r.share?.action === 'new')
+      .map((r) => ({ id: r.share?.id ?? '', partyId: r.id })),
+    revokeShares: rows
+      .filter((r) => !r.deleted && r.share?.action === 'revoke')
+      .map((r) => r.share?.id ?? ''),
+    budgets: rows
+      .filter(
+        (r) =>
+          !r.deleted &&
+          r.kind !== 'request' &&
+          askedUsername(r) === null &&
+          r.budgetId !== savedBudget(r),
+      )
+      .map((r) => ({ partyId: r.id, budgetId: r.budgetId })),
   }
+}
+
+// ---------- the budget a line is recorded in (ADR-129)
+
+/** The budget a saved line is recorded in (null for a new one: the default). */
+function savedBudget(row: PartyRow): string | null {
+  return (friendOf(row) ?? groupOf(row))?.budgetId ?? null
+}
+
+/** The budgets a line can be recorded in: writable, and of a saved group's currency. */
+export function budgetOptions(
+  row: PartyRow,
+  budgets: Array<BudgetChoice>,
+): Array<BudgetChoice> {
+  const currency = groupOf(row)?.currency
+  return budgets.filter(
+    (b) =>
+      (b.role === 'owner' || b.role === 'editor') &&
+      (!currency || b.currency === currency),
+  )
+}
+
+/** The 帳本 cell in words: the budget's name. */
+export function budgetText(
+  row: PartyRow,
+  budgets: Array<BudgetChoice>,
+): string {
+  if (row.kind === 'request' || askedUsername(row) !== null) return '—'
+  const b = row.budgetId
+    ? budgets.find((x) => x.id === row.budgetId)
+    : budgets.find((x) => x.isDefault)
+  return b?.name ?? (row.budgetId ? '?' : '')
+}
+
+/** The line recorded in the budget of that name, or why not. */
+export function budgetPatch(
+  row: PartyRow,
+  text: string,
+  budgets: Array<BudgetChoice>,
+): Partial<PartyRow> | string {
+  const name = text.trim()
+  const b = budgetOptions(row, budgets).find((x) => x.name === name)
+  if (!b) {
+    const currency = groupOf(row)?.currency
+    return currency
+      ? `請從清單選一個你能記帳、幣別是 ${currency} 的帳本`
+      : '請從清單選一個你能記帳的帳本'
+  }
+  return { budgetId: b.id }
+}
+
+// ---------- share links (ADR-134)
+
+/** The open share link saved for a line, or null. */
+export function openShare(row: PartyRow): ShareLink | null {
+  return (friendOf(row) ?? groupOf(row))?.share ?? null
+}
+
+/** Why a line cannot be shared, or null. */
+export function shareBlocked(row: PartyRow, me: string): string | null {
+  if (row.deleted) return '這一列已標記刪除'
+  if (row.kind === 'request') return '朋友邀請還沒有分帳可以分享'
+  if (askedUsername(row) !== null) return '對方接受邀請後才能分享'
+  const g = groupOf(row)
+  if (g && !g.members.some((m) => m.userId === me && m.role === 'admin'))
+    return '只有群組的管理者能分享'
+  return null
+}
+
+/** What `:share` does: `copy` the open link, a new one on :w, or why not. */
+export function shareLine(
+  row: PartyRow,
+  me: string,
+  newId: () => string,
+): 'copy' | Partial<PartyRow> | string {
+  const blocked = shareBlocked(row, me)
+  if (blocked) return blocked
+  if (row.share?.action === 'new') return '分享連結在儲存（:w）後產生'
+  if (openShare(row) && !row.share) return 'copy'
+  return { share: { id: newId(), action: 'new' } }
+}
+
+/** What `:unshare` does: the link revoked (or the new one dropped), or why not. */
+export function unshareLine(row: PartyRow): Partial<PartyRow> | string {
+  if (row.share?.action === 'new') return { share: null }
+  const open = openShare(row)
+  if (!open || row.share) return '沒有分享連結可以作廢'
+  return { share: { id: open.id, action: 'revoke' } }
+}
+
+/** The page a share link opens. */
+export function shareUrl(origin: string, token: string): string {
+  return `${origin}/s/${token}`
+}
+
+/** The 分享 cell in words. */
+export function shareText(row: PartyRow): string {
+  if (row.kind === 'request' || askedUsername(row) !== null) return '—'
+  if (row.share?.action === 'new') return '儲存後產生連結'
+  if (row.share?.action === 'revoke') return '將停止分享'
+  return openShare(row) ? '分享中' : ''
+}
+
+// ---------- friend requests (ADR-139)
+
+/** What `:accept` does on a line: the request marked accepted (or unmarked), or why not. */
+export function acceptLine(row: PartyRow): Partial<PartyRow> | string {
+  const r = requestOf(row)
+  if (!r) return '游標移到朋友邀請上再 :accept'
+  if (!r.incoming) return `這是你發給 ${row.name} 的邀請，等對方接受`
+  if (row.deleted) return '這一列已標記拒絕，按 u 復原或 dd 取消'
+  return { accepted: !row.accepted }
+}
+
+/** A request line's 往來 cell, in words. */
+export function requestText(row: PartyRow): string {
+  const r = requestOf(row)
+  if (!r) return ''
+  if (row.deleted) return r.incoming ? '將拒絕' : '將收回'
+  if (row.accepted) return '將接受'
+  return r.incoming ? '想加你為朋友（:accept）' : '等對方接受'
+}
+
+// ---------- claim links (ADR-132)
+
+/** The open claim link saved for a friend line, or null. */
+export function openInvite(row: PartyRow): ClaimInvite | null {
+  return friendOf(row)?.invite ?? null
+}
+
+/** Why a line has no claim link, or null when it can have one. */
+export function inviteBlocked(row: PartyRow): string | null {
+  if (row.deleted) return '這一列已標記刪除'
+  if (row.kind === 'group') return '群組沒有邀請連結；邀請群組裡的朋友'
+  if (row.kind === 'request') return '這是朋友邀請，對方已經有帳號'
+  if (askedUsername(row) !== null) return '有帳號的朋友不需要邀請連結'
+  if (registered(row)) return `${row.name} 已經有自己的帳號了`
+  return null
+}
+
+/**
+ * What `:invite` does on a line: `copy` when an open link stays (copy it),
+ * else the line with a new link to make on :w (its id from newId), or why
+ * not.
+ */
+export function inviteLine(
+  row: PartyRow,
+  newId: () => string,
+): 'copy' | Partial<PartyRow> | string {
+  const blocked = inviteBlocked(row)
+  if (blocked) return blocked
+  if (row.invite?.action === 'new') return '連結在儲存（:w）後產生'
+  if (openInvite(row) && !row.invite) return 'copy'
+  return { invite: { id: newId(), action: 'new' } }
+}
+
+/** What `:uninvite` does on a line: the link revoked (or the new one dropped), or why not. */
+export function uninviteLine(row: PartyRow): Partial<PartyRow> | string {
+  if (row.invite?.action === 'new') return { invite: null }
+  const open = openInvite(row)
+  if (!open || row.invite) return '沒有邀請連結可以作廢'
+  return { invite: { id: open.id, action: 'revoke' } }
+}
+
+/** The page a claim link opens: registering as this friend. */
+export function inviteUrl(origin: string, token: string): string {
+  return `${origin}/join/${token}`
+}
+
+/** The 邀請 cell in words. */
+export function inviteText(row: PartyRow): string {
+  if (row.kind !== 'friend' || askedUsername(row) !== null) return '—'
+  if (registered(row)) return '已加入'
+  if (row.invite?.action === 'new') return '儲存後產生連結'
+  if (row.invite?.action === 'revoke') return '將作廢'
+  const open = openInvite(row)
+  if (!open) return ''
+  const d = new Date(open.expiresAt)
+  return `連結 ${d.getMonth() + 1}/${d.getDate()} 前有效`
 }
 
 /** The friend lines a group can have as members (not deleted, without an account of their own unless already in it). */
@@ -213,6 +531,7 @@ export function memberChoices(
     (r) =>
       r.kind === 'friend' &&
       !r.deleted &&
+      askedUsername(r) === null &&
       (!registered(r) || group.members.includes(r.id)),
   )
 }
@@ -221,15 +540,31 @@ export function validateParty(
   row: PartyRow,
   rows: Array<PartyRow>,
 ): PartyProblem | null {
-  if (row.deleted) return null
+  if (row.deleted || row.kind === 'request') return null
   const name = row.name.trim()
   if (!name) return { field: 'name', message: '請輸入名稱' }
+  const asked = askedUsername(row)
+  if (asked !== null) {
+    if (!asked) return { field: 'name', message: '@ 後面接對方的帳號' }
+    if (/\s/.test(asked)) return { field: 'name', message: '帳號不能有空白' }
+    if (row.invite)
+      return { field: 'invite', message: '有帳號的朋友不需要邀請連結' }
+    const dup = rows.find(
+      (r) => r.id !== row.id && !r.deleted && askedUsername(r) === asked,
+    )
+    if (dup) return { field: 'name', message: `已經在邀請 @${asked}` }
+    return null
+  }
   if ([...name].length > 64)
     return { field: 'name', message: '名稱最多 64 個字' }
   // Every friend and group has an account in the budget, and account
   // names are unique there.
   if (rows.some((r) => r.id !== row.id && !r.deleted && r.name.trim() === name))
     return { field: 'name', message: `已經有叫「${name}」的朋友或群組` }
+  if (row.invite?.action === 'new') {
+    const blocked = inviteBlocked(row)
+    if (blocked) return { field: 'invite', message: blocked }
+  }
   if (row.kind === 'group') {
     if (row.members.length === 0)
       return { field: 'members', message: '群組至少要有一位朋友' }
@@ -263,7 +598,7 @@ export function deleteBlocked(
   row: PartyRow,
   rows: Array<PartyRow>,
 ): string | null {
-  if (!row.base) return null
+  if (!row.base || row.kind === 'request') return null
   if (expenseCount(row) > 0)
     return row.kind === 'friend'
       ? `還有和 ${row.name} 的分帳，刪掉那些分帳後才能刪除`
@@ -283,6 +618,10 @@ export function lockedReason(
   column: PartyColumn,
 ): string | null {
   if (row.deleted) return '這一列已標記刪除，按 u 復原或 dd 取消'
+  if (row.kind === 'request')
+    return requestOf(row)?.incoming
+      ? '朋友邀請：:accept 接受，dd 拒絕'
+      : '你發出的朋友邀請：dd 收回'
   switch (column) {
     case 'name':
       return registered(row) ? '朋友已經有自己的帳號，名字由他自己改' : null
@@ -295,11 +634,21 @@ export function lockedReason(
       return '筆數是分帳的數目，到朋友或群組的頁面（gx）新增'
     case 'balance':
       return '往來是分帳算出來的'
+    case 'invite':
+      return (
+        inviteBlocked(row) ??
+        '用 :invite 產生邀請連結（有連結時複製），:uninvite 作廢'
+      )
+    case 'share':
+      return '用 :share 產生唯讀的分享連結（有連結時複製），:unshare 停止分享'
+    case 'budget':
+      return askedUsername(row) !== null ? '對方接受邀請後才能選帳本' : null
   }
 }
 
 /** A balance in words: 小明欠我 300、群組欠我 300、我欠… 、已結清. */
 export function partyBalanceText(row: PartyRow, minorUnits: number): string {
+  if (row.kind === 'request') return requestText(row)
   const balance = balanceOf(row)
   const money = formatAmount(Math.abs(balance), minorUnits)
   const who = row.kind === 'group' ? '群組' : row.name
@@ -349,9 +698,7 @@ export function partyPatch(
       if ([...value].length > 64) return '名稱最多 64 個字'
       return { name: value }
     case 'kind': {
-      const kind = (Object.keys(kindLabels) as Array<PartyKind>).find(
-        (k) => kindLabels[k] === value,
-      )
+      const kind = newKinds.find((k) => kindLabels[k] === value)
       if (!kind) return '請從清單選：朋友或群組'
       return { kind }
     }
@@ -430,7 +777,8 @@ export function memberOptions(
     ...rows.filter((r) => !r.deleted).map((r) => r.name.trim()),
     ...pick.added.map((x) => x.name),
   ]
-  if (typed && !taken.includes(typed))
+  // Registered friends are asked (`@username`), not added to groups here.
+  if (typed && !typed.startsWith('@') && !taken.includes(typed))
     options.push({
       value: NEW_FRIEND + typed,
       label: `新增朋友「${typed}」`,
@@ -524,5 +872,13 @@ export const partyProblemMessages: Record<string, string> = {
   group_in_use: '群組還有分帳，不能刪除；可以改成封存',
   friend_in_use: '還有和這位朋友的分帳，刪掉那些分帳後才能刪除',
   friend_in_group: '這位朋友還在群組裡，先從群組移除',
+  user_not_found: '沒有這個帳號；請對方給你他登入用的帳號',
+  own_username: '這是你自己的帳號',
+  duplicate_request: '同一個人邀請了兩次',
+  already_friends: '你們已經是朋友了',
+  already_requested: '已經邀請過，等對方接受',
+  budget_currency: '帳本的幣別和分帳的不一樣',
+  budget_not_writable: '請選一個你能記帳的帳本',
   duplicate_id: '這一列重複出現',
+  duplicate: '這條連結已經存在，請重新整理',
 }

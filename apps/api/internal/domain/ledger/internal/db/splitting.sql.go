@@ -13,6 +13,56 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const acceptFriendship = `-- name: AcceptFriendship :execrows
+update friendships set status = 'accepted'
+ where user_a = least($1::uuid, $2::uuid)
+   and user_b = greatest($1::uuid, $2::uuid)
+   and status = 'pending' and requested_by = $2::uuid
+`
+
+type AcceptFriendshipParams struct {
+	UserID   uuid.UUID
+	FriendID uuid.UUID
+}
+
+// Accepts the request the friend sent the user.
+func (q *Queries) AcceptFriendship(ctx context.Context, arg AcceptFriendshipParams) (int64, error) {
+	result, err := q.db.Exec(ctx, acceptFriendship, arg.UserID, arg.FriendID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const createClaimLink = `-- name: CreateClaimLink :exec
+insert into links (id, token_hash, token_sealed, purpose, user_id, note, created_by, expires_at, created_at)
+values ($1, $2, $3, 'claim', $4, '',
+        $5, $6, $7)
+`
+
+type CreateClaimLinkParams struct {
+	ID          uuid.UUID
+	TokenHash   []byte
+	TokenSealed string
+	UserID      uuid.NullUUID
+	CreatedBy   uuid.UUID
+	ExpiresAt   time.Time
+	Now         time.Time
+}
+
+func (q *Queries) CreateClaimLink(ctx context.Context, arg CreateClaimLinkParams) error {
+	_, err := q.db.Exec(ctx, createClaimLink,
+		arg.ID,
+		arg.TokenHash,
+		arg.TokenSealed,
+		arg.UserID,
+		arg.CreatedBy,
+		arg.ExpiresAt,
+		arg.Now,
+	)
+	return err
+}
+
 const createExpensePayer = `-- name: CreateExpensePayer :exec
 insert into shared_expense_payers (expense_id, user_id, amount) values ($1, $2, $3)
 `
@@ -146,6 +196,16 @@ func (q *Queries) CreateSharedTransaction(ctx context.Context, arg CreateSharedT
 	return id, err
 }
 
+const deleteClaimLinks = `-- name: DeleteClaimLinks :exec
+delete from links where user_id = $1 and purpose = 'claim'
+`
+
+// The links of a placeholder about to be deleted, which reference it.
+func (q *Queries) DeleteClaimLinks(ctx context.Context, userID uuid.NullUUID) error {
+	_, err := q.db.Exec(ctx, deleteClaimLinks, userID)
+	return err
+}
+
 const deleteExpensePayers = `-- name: DeleteExpensePayers :exec
 delete from shared_expense_payers where expense_id = $1
 `
@@ -194,8 +254,43 @@ func (q *Queries) DeleteFriendship(ctx context.Context, arg DeleteFriendshipPara
 	return err
 }
 
+const deleteOpening = `-- name: DeleteOpening :exec
+delete from transactions where budget_id = $1 and id = $2 and is_opening
+`
+
+type DeleteOpeningParams struct {
+	BudgetID uuid.UUID
+	ID       uuid.UUID
+}
+
+func (q *Queries) DeleteOpening(ctx context.Context, arg DeleteOpeningParams) error {
+	_, err := q.db.Exec(ctx, deleteOpening, arg.BudgetID, arg.ID)
+	return err
+}
+
+const deletePendingFriendship = `-- name: DeletePendingFriendship :execrows
+delete from friendships
+ where user_a = least($1::uuid, $2::uuid)
+   and user_b = greatest($1::uuid, $2::uuid)
+   and status = 'pending'
+`
+
+type DeletePendingFriendshipParams struct {
+	UserID   uuid.UUID
+	FriendID uuid.UUID
+}
+
+// Declines a request received, or withdraws one sent.
+func (q *Queries) DeletePendingFriendship(ctx context.Context, arg DeletePendingFriendshipParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deletePendingFriendship, arg.UserID, arg.FriendID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deletePlaceholder = `-- name: DeletePlaceholder :exec
-delete from users where id = $1 and password_hash is null and created_by = $2
+delete from users where id = $1 and username is null and created_by = $2
 `
 
 type DeletePlaceholderParams struct {
@@ -220,6 +315,38 @@ type DeleteSharedTransactionParams struct {
 func (q *Queries) DeleteSharedTransaction(ctx context.Context, arg DeleteSharedTransactionParams) error {
 	_, err := q.db.Exec(ctx, deleteSharedTransaction, arg.BudgetID, arg.SharedExpenseID)
 	return err
+}
+
+const deleteSharedTransactionsElsewhere = `-- name: DeleteSharedTransactionsElsewhere :exec
+delete from transactions t
+ where t.shared_expense_id = $1::uuid and t.budget_id <> $2::uuid
+   and t.created_by = $3::uuid
+   and exists (select 1 from budget_members m where m.budget_id = t.budget_id and m.user_id = $3::uuid)
+`
+
+type DeleteSharedTransactionsElsewhereParams struct {
+	SharedExpenseID uuid.UUID
+	BudgetID        uuid.UUID
+	UserID          uuid.UUID
+}
+
+// The user's transactions of an expense in their other budgets (after its
+// friend or group moved, ADR-129): the expense is written again here.
+func (q *Queries) DeleteSharedTransactionsElsewhere(ctx context.Context, arg DeleteSharedTransactionsElsewhereParams) error {
+	_, err := q.db.Exec(ctx, deleteSharedTransactionsElsewhere, arg.SharedExpenseID, arg.BudgetID, arg.UserID)
+	return err
+}
+
+const findRegisteredUser = `-- name: FindRegisteredUser :one
+select id from users where lower(username) = lower($1::text) and disabled_at is null
+`
+
+// An enabled user by their exact username (letter case aside, as logins).
+func (q *Queries) FindRegisteredUser(ctx context.Context, username string) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, findRegisteredUser, username)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const getExpenseHeads = `-- name: GetExpenseHeads :many
@@ -273,6 +400,98 @@ func (q *Queries) GetExpenseHeads(ctx context.Context, arg GetExpenseHeadsParams
 	return items, nil
 }
 
+const getFriendBudget = `-- name: GetFriendBudget :one
+select b.id, b.currency, m.role
+  from users u
+  join friendships fs on fs.user_a = least(u.id, $1::uuid)
+                     and fs.user_b = greatest(u.id, $1::uuid)
+  join budgets b on b.id = coalesce(case when fs.user_a = u.id then fs.budget_a else fs.budget_b end, u.default_budget_id)
+  join budget_members m on m.budget_id = b.id and m.user_id = u.id
+ where u.id = $2::uuid
+`
+
+type GetFriendBudgetParams struct {
+	FriendID uuid.UUID
+	UserID   uuid.UUID
+}
+
+type GetFriendBudgetRow struct {
+	ID       uuid.UUID
+	Currency string
+	Role     BudgetRole
+}
+
+// The budget the user's side of a friendship is recorded in (ADR-129), and
+// their role in it.
+func (q *Queries) GetFriendBudget(ctx context.Context, arg GetFriendBudgetParams) (GetFriendBudgetRow, error) {
+	row := q.db.QueryRow(ctx, getFriendBudget, arg.FriendID, arg.UserID)
+	var i GetFriendBudgetRow
+	err := row.Scan(&i.ID, &i.Currency, &i.Role)
+	return i, err
+}
+
+const getFriendship = `-- name: GetFriendship :one
+select status, requested_by from friendships
+ where user_a = least($1::uuid, $2::uuid)
+   and user_b = greatest($1::uuid, $2::uuid)
+`
+
+type GetFriendshipParams struct {
+	UserID   uuid.UUID
+	FriendID uuid.UUID
+}
+
+type GetFriendshipRow struct {
+	Status      FriendshipStatus
+	RequestedBy uuid.UUID
+}
+
+func (q *Queries) GetFriendship(ctx context.Context, arg GetFriendshipParams) (GetFriendshipRow, error) {
+	row := q.db.QueryRow(ctx, getFriendship, arg.UserID, arg.FriendID)
+	var i GetFriendshipRow
+	err := row.Scan(&i.Status, &i.RequestedBy)
+	return i, err
+}
+
+const getGroupBudget = `-- name: GetGroupBudget :one
+select b.id, b.currency, m.role
+  from users u
+  join group_members gm on gm.user_id = u.id and gm.group_id = $1::uuid
+  join budgets b on b.id = coalesce(gm.budget_id, u.default_budget_id)
+  join budget_members m on m.budget_id = b.id and m.user_id = u.id
+ where u.id = $2::uuid
+`
+
+type GetGroupBudgetParams struct {
+	GroupID uuid.UUID
+	UserID  uuid.UUID
+}
+
+type GetGroupBudgetRow struct {
+	ID       uuid.UUID
+	Currency string
+	Role     BudgetRole
+}
+
+// The budget the user's membership of a group is recorded in (ADR-129).
+func (q *Queries) GetGroupBudget(ctx context.Context, arg GetGroupBudgetParams) (GetGroupBudgetRow, error) {
+	row := q.db.QueryRow(ctx, getGroupBudget, arg.GroupID, arg.UserID)
+	var i GetGroupBudgetRow
+	err := row.Scan(&i.ID, &i.Currency, &i.Role)
+	return i, err
+}
+
+const getGroupName = `-- name: GetGroupName :one
+select name from groups where id = $1
+`
+
+func (q *Queries) GetGroupName(ctx context.Context, id uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, getGroupName, id)
+	var name string
+	err := row.Scan(&name)
+	return name, err
+}
+
 const getSharedTransaction = `-- name: GetSharedTransaction :one
 select id from transactions where budget_id = $1 and shared_expense_id = $2
 `
@@ -284,6 +503,26 @@ type GetSharedTransactionParams struct {
 
 func (q *Queries) GetSharedTransaction(ctx context.Context, arg GetSharedTransactionParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, getSharedTransaction, arg.BudgetID, arg.SharedExpenseID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const getSplittingAccount = `-- name: GetSplittingAccount :one
+select id from accounts
+ where budget_id = $1
+   and (friend_user_id = $2::uuid or group_id = $3::uuid)
+`
+
+type GetSplittingAccountParams struct {
+	BudgetID uuid.UUID
+	FriendID uuid.NullUUID
+	GroupID  uuid.NullUUID
+}
+
+// The budget's account for a friend or for a group.
+func (q *Queries) GetSplittingAccount(ctx context.Context, arg GetSplittingAccountParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getSplittingAccount, arg.BudgetID, arg.FriendID, arg.GroupID)
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
@@ -314,6 +553,87 @@ func (q *Queries) GetSplittingBudget(ctx context.Context, id uuid.UUID) (GetSpli
 	var i GetSplittingBudgetRow
 	err := row.Scan(&i.ID, &i.Currency, &i.Role)
 	return i, err
+}
+
+const getUserDisplayName = `-- name: GetUserDisplayName :one
+select display_name from users where id = $1
+`
+
+func (q *Queries) GetUserDisplayName(ctx context.Context, id uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, getUserDisplayName, id)
+	var display_name string
+	err := row.Scan(&display_name)
+	return display_name, err
+}
+
+const listAccountNames = `-- name: ListAccountNames :many
+select name from accounts where budget_id = $1
+`
+
+func (q *Queries) ListAccountNames(ctx context.Context, budgetID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listAccountNames, budgetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listClaimLinks = `-- name: ListClaimLinks :many
+select l.id, l.user_id, l.token_sealed, l.expires_at
+  from links l
+ where l.created_by = $1 and l.purpose = 'claim'
+   and l.used_at is null and l.revoked_at is null and l.expires_at > $2::timestamptz
+ order by l.created_at desc, l.id
+`
+
+type ListClaimLinksParams struct {
+	CreatedBy uuid.UUID
+	Now       time.Time
+}
+
+type ListClaimLinksRow struct {
+	ID          uuid.UUID
+	UserID      uuid.NullUUID
+	TokenSealed string
+	ExpiresAt   time.Time
+}
+
+// The open links the user made for their placeholders to claim (ADR-132).
+func (q *Queries) ListClaimLinks(ctx context.Context, arg ListClaimLinksParams) ([]ListClaimLinksRow, error) {
+	rows, err := q.db.Query(ctx, listClaimLinks, arg.CreatedBy, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListClaimLinksRow
+	for rows.Next() {
+		var i ListClaimLinksRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.TokenSealed,
+			&i.ExpiresAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listEntryCleared = `-- name: ListEntryCleared :many
@@ -470,9 +790,53 @@ func (q *Queries) ListFriendExpenses(ctx context.Context, arg ListFriendExpenses
 	return items, nil
 }
 
+const listFriendRequests = `-- name: ListFriendRequests :many
+select o.id as user_id, coalesce(o.username, '')::text as username, o.display_name,
+       (fs.requested_by <> $1::uuid)::boolean as incoming, fs.created_at
+  from friendships fs
+  join users o on o.id = case when fs.user_a = $1::uuid then fs.user_b else fs.user_a end
+ where (fs.user_a = $1::uuid or fs.user_b = $1::uuid) and fs.status = 'pending'
+ order by fs.created_at desc, o.id
+`
+
+type ListFriendRequestsRow struct {
+	UserID      uuid.UUID
+	Username    string
+	DisplayName string
+	Incoming    bool
+	CreatedAt   time.Time
+}
+
+// Open requests between registered users involving the user (ADR-139).
+func (q *Queries) ListFriendRequests(ctx context.Context, userID uuid.UUID) ([]ListFriendRequestsRow, error) {
+	rows, err := q.db.Query(ctx, listFriendRequests, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListFriendRequestsRow
+	for rows.Next() {
+		var i ListFriendRequestsRow
+		if err := rows.Scan(
+			&i.UserID,
+			&i.Username,
+			&i.DisplayName,
+			&i.Incoming,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listFriends = `-- name: ListFriends :many
-select f.id, f.display_name, (f.password_hash is null)::boolean as placeholder,
-       me.default_budget_id as budget_id, a.id as account_id,
+select f.id, f.display_name, (f.username is null)::boolean as placeholder,
+       b.id as budget_id, a.id as account_id,
        coalesce(ab.balance, 0)::bigint as balance,
        (select count(*)
           from shared_expenses se
@@ -483,7 +847,10 @@ select f.id, f.display_name, (f.password_hash is null)::boolean as placeholder,
   from users me
   join friendships fs on (fs.user_a = me.id or fs.user_b = me.id) and fs.status = 'accepted'
   join users f on f.id = case when fs.user_a = me.id then fs.user_b else fs.user_a end
-  left join accounts a on a.budget_id = me.default_budget_id and a.friend_user_id = f.id
+  -- The caller's side's budget (ADR-129), or their default budget.
+  left join budgets b on b.id = coalesce(case when fs.user_a = me.id then fs.budget_a else fs.budget_b end,
+                                         me.default_budget_id)
+  left join accounts a on a.budget_id = b.id and a.friend_user_id = f.id
   left join account_balances ab on ab.account_id = a.id
  where me.id = $1
    and ($2::uuid is null or f.id = $2::uuid)
@@ -587,6 +954,250 @@ func (q *Queries) ListMySharedEntries(ctx context.Context, arg ListMySharedEntri
 	return items, nil
 }
 
+const listNetPositions = `-- name: ListNetPositions :many
+select x.group_id, x.friend_id::uuid as friend_id, x.currency::text as currency, sum(x.paid - x.share)::bigint as net
+  from (
+    select se.group_id, se.currency,
+           coalesce((select s.user_id from shared_expense_shares s
+                      where se.group_id is null and s.expense_id = se.id and s.user_id <> $1::uuid
+                      order by s.user_id limit 1),
+                    '00000000-0000-0000-0000-000000000000'::uuid) as friend_id,
+           coalesce((select sum(p.amount) from shared_expense_payers p
+                      where p.expense_id = se.id and p.user_id = $1::uuid), 0)::bigint as paid,
+           coalesce((select sum(s.amount) from shared_expense_shares s
+                      where s.expense_id = se.id and s.user_id = $1::uuid), 0)::bigint as share
+      from shared_expenses se
+     where se.deleted_at is null
+       and (exists (select 1 from shared_expense_shares s where s.expense_id = se.id and s.user_id = $1::uuid)
+            or exists (select 1 from shared_expense_payers p where p.expense_id = se.id and p.user_id = $1::uuid))
+  ) x
+ group by x.group_id, x.friend_id, x.currency
+`
+
+type ListNetPositionsRow struct {
+	GroupID  uuid.NullUUID
+	FriendID uuid.UUID
+	Currency string
+	Net      int64
+}
+
+// What all the shared expenses the user takes part in leave them (paid -
+// share), per friend (direct expenses) or group (ADR-129, ADR-138).
+func (q *Queries) ListNetPositions(ctx context.Context, userID uuid.UUID) ([]ListNetPositionsRow, error) {
+	rows, err := q.db.Query(ctx, listNetPositions, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListNetPositionsRow
+	for rows.Next() {
+		var i ListNetPositionsRow
+		if err := rows.Scan(
+			&i.GroupID,
+			&i.FriendID,
+			&i.Currency,
+			&i.Net,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPartyAccounts = `-- name: ListPartyAccounts :many
+select a.id, a.budget_id, a.friend_user_id, a.group_id, (a.closed_at is not null)::boolean as closed,
+       b.currency,
+       coalesce((select sum(e.amount) from entries e join transactions t on t.id = e.transaction_id
+                  where e.account_id = a.id and not t.is_opening), 0)::bigint as recorded,
+       exists (select 1 from entries e join transactions t on t.id = e.transaction_id
+                where e.account_id = a.id and not t.is_opening)::boolean as has_activity,
+       -- The nil uuid when there is no opening balance.
+       coalesce(o.transaction_id, '00000000-0000-0000-0000-000000000000'::uuid) as opening_tx,
+       coalesce(o.id, '00000000-0000-0000-0000-000000000000'::uuid) as opening_entry,
+       coalesce(o.amount, 0)::bigint as opening
+  from accounts a
+  join budgets b on b.id = a.budget_id
+  join budget_members m on m.budget_id = a.budget_id and m.user_id = $1::uuid
+  left join lateral (select e.transaction_id, e.id, e.amount
+                       from entries e join transactions t on t.id = e.transaction_id
+                      where e.account_id = a.id and t.is_opening
+                      order by t.created_at limit 1) o on true
+ where a.kind = 'friend'
+ order by a.budget_id, a.id
+`
+
+type ListPartyAccountsRow struct {
+	ID           uuid.UUID
+	BudgetID     uuid.UUID
+	FriendUserID uuid.NullUUID
+	GroupID      uuid.NullUUID
+	Closed       bool
+	Currency     string
+	Recorded     int64
+	HasActivity  bool
+	OpeningTx    uuid.UUID
+	OpeningEntry uuid.UUID
+	Opening      int64
+}
+
+// The user's friend and group accounts in every budget they belong to, with
+// what their transactions other than opening balances come to, and the
+// opening balance's transaction and entry when there is one.
+func (q *Queries) ListPartyAccounts(ctx context.Context, userID uuid.UUID) ([]ListPartyAccountsRow, error) {
+	rows, err := q.db.Query(ctx, listPartyAccounts, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPartyAccountsRow
+	for rows.Next() {
+		var i ListPartyAccountsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.BudgetID,
+			&i.FriendUserID,
+			&i.GroupID,
+			&i.Closed,
+			&i.Currency,
+			&i.Recorded,
+			&i.HasActivity,
+			&i.OpeningTx,
+			&i.OpeningEntry,
+			&i.Opening,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSplittingOpenings = `-- name: ListSplittingOpenings :many
+select t.id as transaction_id, e.id as entry_id, e.amount, a.id as account_id, a.friend_user_id, a.group_id
+  from transactions t
+  join entries e on e.transaction_id = t.id
+  join accounts a on a.id = e.account_id
+ where t.budget_id = $1 and t.is_opening and a.kind = 'friend'
+`
+
+type ListSplittingOpeningsRow struct {
+	TransactionID uuid.UUID
+	EntryID       uuid.UUID
+	Amount        int64
+	AccountID     uuid.UUID
+	FriendUserID  uuid.NullUUID
+	GroupID       uuid.NullUUID
+}
+
+// The opening balances of the budget's friend and group accounts (ADR-105).
+func (q *Queries) ListSplittingOpenings(ctx context.Context, budgetID uuid.UUID) ([]ListSplittingOpeningsRow, error) {
+	rows, err := q.db.Query(ctx, listSplittingOpenings, budgetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSplittingOpeningsRow
+	for rows.Next() {
+		var i ListSplittingOpeningsRow
+		if err := rows.Scan(
+			&i.TransactionID,
+			&i.EntryID,
+			&i.Amount,
+			&i.AccountID,
+			&i.FriendUserID,
+			&i.GroupID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSplittingUsers = `-- name: ListSplittingUsers :many
+select id from users
+ where id = any($1::uuid[]) and username is not null and default_budget_id is not null
+`
+
+// Of the users, those who can log in and have a default budget: whose
+// budgets an expense recorded by someone else reaches (ADR-138).
+func (q *Queries) ListSplittingUsers(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listSplittingUsers, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWritableBudgets = `-- name: ListWritableBudgets :many
+select b.id, b.currency
+  from budgets b
+  join budget_members m on m.budget_id = b.id and m.user_id = $1::uuid
+ where m.role in ('owner', 'editor')
+`
+
+type ListWritableBudgetsRow struct {
+	ID       uuid.UUID
+	Currency string
+}
+
+// The budgets the user can record in, with their currency.
+func (q *Queries) ListWritableBudgets(ctx context.Context, userID uuid.UUID) ([]ListWritableBudgetsRow, error) {
+	rows, err := q.db.Query(ctx, listWritableBudgets, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWritableBudgetsRow
+	for rows.Next() {
+		var i ListWritableBudgetsRow
+		if err := rows.Scan(&i.ID, &i.Currency); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const markTransactionForReview = `-- name: MarkTransactionForReview :exec
+update transactions set needs_review = true, updated_at = now() where budget_id = $1 and id = $2
+`
+
+type MarkTransactionForReviewParams struct {
+	BudgetID uuid.UUID
+	ID       uuid.UUID
+}
+
+func (q *Queries) MarkTransactionForReview(ctx context.Context, arg MarkTransactionForReviewParams) error {
+	_, err := q.db.Exec(ctx, markTransactionForReview, arg.BudgetID, arg.ID)
+	return err
+}
+
 const purgeDeletedExpensesWith = `-- name: PurgeDeletedExpensesWith :exec
 delete from shared_expenses se
  where se.group_id is null and se.deleted_at is not null
@@ -623,7 +1234,7 @@ func (q *Queries) RenameFriendAccount(ctx context.Context, arg RenameFriendAccou
 
 const renamePlaceholder = `-- name: RenamePlaceholder :execrows
 update users set display_name = $1
- where id = $2 and password_hash is null and created_by = $3
+ where id = $2 and username is null and created_by = $3
 `
 
 type RenamePlaceholderParams struct {
@@ -638,6 +1249,124 @@ func (q *Queries) RenamePlaceholder(ctx context.Context, arg RenamePlaceholderPa
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const requestFriendship = `-- name: RequestFriendship :exec
+insert into friendships (user_a, user_b, status, requested_by)
+values (least($1::uuid, $2::uuid),
+        greatest($1::uuid, $2::uuid), 'pending', $1::uuid)
+`
+
+type RequestFriendshipParams struct {
+	UserID   uuid.UUID
+	FriendID uuid.UUID
+}
+
+func (q *Queries) RequestFriendship(ctx context.Context, arg RequestFriendshipParams) error {
+	_, err := q.db.Exec(ctx, requestFriendship, arg.UserID, arg.FriendID)
+	return err
+}
+
+const revokeClaimLink = `-- name: RevokeClaimLink :execrows
+update links set revoked_at = $1::timestamptz
+ where id = $2 and created_by = $3 and purpose = 'claim'
+   and used_at is null and revoked_at is null
+`
+
+type RevokeClaimLinkParams struct {
+	Now       time.Time
+	ID        uuid.UUID
+	CreatedBy uuid.UUID
+}
+
+func (q *Queries) RevokeClaimLink(ctx context.Context, arg RevokeClaimLinkParams) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeClaimLink, arg.Now, arg.ID, arg.CreatedBy)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const revokeClaimLinksFor = `-- name: RevokeClaimLinksFor :exec
+update links set revoked_at = $1::timestamptz
+ where user_id = $2 and purpose = 'claim' and used_at is null and revoked_at is null
+`
+
+type RevokeClaimLinksForParams struct {
+	Now    time.Time
+	UserID uuid.NullUUID
+}
+
+// A placeholder has one open link: a new one replaces the last.
+func (q *Queries) RevokeClaimLinksFor(ctx context.Context, arg RevokeClaimLinksForParams) error {
+	_, err := q.db.Exec(ctx, revokeClaimLinksFor, arg.Now, arg.UserID)
+	return err
+}
+
+const setAccountClosed = `-- name: SetAccountClosed :exec
+update accounts set closed_at = case when $1::boolean then coalesce(closed_at, now()) end
+ where budget_id = $2 and id = $3
+`
+
+type SetAccountClosedParams struct {
+	Closed   bool
+	BudgetID uuid.UUID
+	ID       uuid.UUID
+}
+
+func (q *Queries) SetAccountClosed(ctx context.Context, arg SetAccountClosedParams) error {
+	_, err := q.db.Exec(ctx, setAccountClosed, arg.Closed, arg.BudgetID, arg.ID)
+	return err
+}
+
+const setFriendBudget = `-- name: SetFriendBudget :exec
+update friendships
+   set budget_a = case when user_a = $1::uuid then $2::uuid else budget_a end,
+       budget_b = case when user_b = $1::uuid then $2::uuid else budget_b end
+ where user_a = least($1::uuid, $3::uuid)
+   and user_b = greatest($1::uuid, $3::uuid)
+`
+
+type SetFriendBudgetParams struct {
+	UserID   uuid.UUID
+	BudgetID uuid.NullUUID
+	FriendID uuid.UUID
+}
+
+func (q *Queries) SetFriendBudget(ctx context.Context, arg SetFriendBudgetParams) error {
+	_, err := q.db.Exec(ctx, setFriendBudget, arg.UserID, arg.BudgetID, arg.FriendID)
+	return err
+}
+
+const setGroupBudget = `-- name: SetGroupBudget :exec
+update group_members set budget_id = $1::uuid
+ where group_id = $2::uuid and user_id = $3::uuid
+`
+
+type SetGroupBudgetParams struct {
+	BudgetID uuid.NullUUID
+	GroupID  uuid.UUID
+	UserID   uuid.UUID
+}
+
+func (q *Queries) SetGroupBudget(ctx context.Context, arg SetGroupBudgetParams) error {
+	_, err := q.db.Exec(ctx, setGroupBudget, arg.BudgetID, arg.GroupID, arg.UserID)
+	return err
+}
+
+const setOpeningAmount = `-- name: SetOpeningAmount :exec
+update entries set amount = $1 where budget_id = $2 and id = $3
+`
+
+type SetOpeningAmountParams struct {
+	Amount   int64
+	BudgetID uuid.UUID
+	ID       uuid.UUID
+}
+
+func (q *Queries) SetOpeningAmount(ctx context.Context, arg SetOpeningAmountParams) error {
+	_, err := q.db.Exec(ctx, setOpeningAmount, arg.Amount, arg.BudgetID, arg.ID)
+	return err
 }
 
 const softDeleteSharedExpense = `-- name: SoftDeleteSharedExpense :execrows

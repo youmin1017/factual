@@ -9,15 +9,44 @@ import type { Schemas } from './api'
 // The caller's own line is their profile: its username and display name
 // are typed, and under it fold their password and their sign-in accounts.
 // A link can be copied (`yy`, or its button) while it can be used: the
-// server keeps its token sealed (ADR-135); it never goes into a draft. Pure,
-// tested with node.
+// server keeps its token sealed (ADR-135); it never goes into a draft.
+// Whether members may make join links too is `:set invite` (ADR-131); a
+// member allowed to sees their own line and the join links they made.
+// Emails approved to register by signing in (ADR-133) are lines after the
+// links: `:approve <email> <note>` adds one, `dd` removes it. Pure, tested
+// with node.
 
 export type UserSummary = Schemas['UserSummary']
 export type OpenLink = Schemas['OpenLink']
 export type UsersBatch = Schemas['UsersBatch']
 export type InstanceRole = Schemas['InstanceRole']
+export type InstanceSettings = Schemas['InstanceSettings']
 
-export type UserRowKind = 'user' | 'join' | 'reset'
+/**
+ * What `:set invite` and `:set noinvite` make of the settings (members may
+ * make join links, ADR-131), or why not.
+ */
+export function settingCommand(
+  cmd: string,
+  settings: InstanceSettings,
+  manage: boolean,
+): InstanceSettings | string {
+  const m = /^set\s+(no)?invite$/.exec(cmd.trim())
+  if (!m)
+    return `不認得的設定：${cmd.replace(/^set\s*/, '')}（:set invite 或 :set noinvite）`
+  if (!manage) return '只有管理員能改這個設定'
+  return { ...settings, membersCanInvite: !m[1] }
+}
+
+/** The settings line of the page, in words. */
+export function settingsText(settings: InstanceSettings): string {
+  return settings.membersCanInvite
+    ? '一般使用者可以產生邀請連結（:set noinvite 關閉）'
+    : '只有管理員能產生邀請連結（:set invite 讓一般使用者也可以）'
+}
+
+export type UserRowKind = 'user' | 'join' | 'reset' | 'email'
+export type ApprovedEmail = Schemas['ApprovedEmail']
 
 export type UserColumn =
   | 'name'
@@ -54,13 +83,13 @@ export interface UserRow {
   /** The user's id, or the link's (chosen here for a new one). */
   id: string
   kind: UserRowKind
-  /** The saved user or link; null for a link not saved yet. */
-  base: UserSummary | OpenLink | null
+  /** The saved user, link or approved email; null for one not saved yet. */
+  base: UserSummary | OpenLink | ApprovedEmail | null
   /** A saved link marked to be revoked, or a new one to drop. */
   deleted: boolean
   role: InstanceRole
   active: boolean
-  /** A user's username and display name (only the caller's own are edited). */
+  /** A user's username and display name (only the caller's own are edited); an approved email's address. */
   username: string
   displayName: string
   /** A link's note: who it is for. */
@@ -80,8 +109,45 @@ function userOf(row: UserRow): UserSummary | null {
   return row.kind === 'user' && row.base ? (row.base as UserSummary) : null
 }
 
+/** Whether a line is a one-time link. */
+export function isLink(row: UserRow): boolean {
+  return row.kind === 'join' || row.kind === 'reset'
+}
+
 function linkOf(row: UserRow): OpenLink | null {
-  return row.kind !== 'user' && row.base ? (row.base as OpenLink) : null
+  return isLink(row) && row.base ? (row.base as OpenLink) : null
+}
+
+function emailOf(row: UserRow): ApprovedEmail | null {
+  return row.kind === 'email' && row.base ? (row.base as ApprovedEmail) : null
+}
+
+export function rowFromEmail(e: ApprovedEmail): UserRow {
+  return { ...newEmailRow(e.id, e.email, e.note), base: e }
+}
+
+export function newEmailRow(id: string, email = '', note = ''): UserRow {
+  return { ...newJoinRow(id, note), kind: 'email', username: email }
+}
+
+/** What `:approve <email> <note>` adds, or why not. */
+export function approveCommand(
+  cmd: string,
+  manage: boolean,
+  id: string,
+): UserRow | string {
+  if (!manage) return '只有管理員能預先核准 email'
+  const [, email = '', note = ''] =
+    /^approve(?:\s+(\S+))?(?:\s+(.*))?$/.exec(cmd.trim()) ?? []
+  return newEmailRow(id, email.toLowerCase(), note.trim())
+}
+
+/** Whether an address looks like an email (the server checks the same). */
+export function validEmail(email: string): boolean {
+  const at = email.lastIndexOf('@')
+  return (
+    at > 0 && at < email.length - 1 && email.length <= 254 && !/\s/.test(email)
+  )
 }
 
 export function rowFromUser(u: UserSummary): UserRow {
@@ -118,12 +184,16 @@ export function rowFromLink(l: OpenLink): UserRow {
 export function userRows(
   users: Array<UserSummary>,
   links: Array<OpenLink>,
+  emails: Array<ApprovedEmail> = [],
 ): Array<UserRow> {
   return [
     ...users.map(rowFromUser),
     ...links
       .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))
       .map(rowFromLink),
+    ...emails
+      .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map(rowFromEmail),
   ]
 }
 
@@ -174,9 +244,13 @@ export function profileChange(
   return { username: row.username, displayName: row.displayName }
 }
 
-/** What :w sends to POST /users/batch. */
-export function toBatch(rows: Array<UserRow>): UsersBatch {
+/** What :w sends to POST /users/batch; settings only when they changed. */
+export function toBatch(
+  rows: Array<UserRow>,
+  settings: InstanceSettings | null = null,
+): UsersBatch {
   return {
+    settings,
     users: rows
       .filter((r) => {
         const u = userOf(r)
@@ -184,7 +258,7 @@ export function toBatch(rows: Array<UserRow>): UsersBatch {
       })
       .map((r) => ({ id: r.id, role: r.role, active: r.active })),
     links: rows
-      .filter((r) => r.kind !== 'user' && !r.base && !r.deleted)
+      .filter((r) => isLink(r) && !r.base && !r.deleted)
       .map((r) => ({
         id: r.id,
         purpose: r.kind as 'join' | 'reset',
@@ -192,7 +266,17 @@ export function toBatch(rows: Array<UserRow>): UsersBatch {
         note: r.note.trim(),
       })),
     revoke: rows
-      .filter((r) => r.kind !== 'user' && r.base && r.deleted)
+      .filter((r) => isLink(r) && r.base && r.deleted)
+      .map((r) => r.id),
+    emails: rows
+      .filter((r) => r.kind === 'email' && !r.base && !r.deleted)
+      .map((r) => ({
+        id: r.id,
+        email: r.username.trim(),
+        note: r.note.trim(),
+      })),
+    removeEmails: rows
+      .filter((r) => r.kind === 'email' && r.base && r.deleted)
       .map((r) => r.id),
   }
 }
@@ -230,6 +314,11 @@ export function lockedReason(
         return '這一欄是記錄，不能改'
     }
   }
+  if (row.kind === 'email') {
+    if (column === 'name' || column === 'detail')
+      return row.base ? '核准後不能改；dd 刪掉再加一個' : null
+    return '預先核准的 email 只有地址和備註'
+  }
   if (column === 'detail')
     return row.base ? '連結建立後不能改備註；作廢再建一個' : null
   return row.kind === 'join' ? '邀請連結只能填備註' : '重設連結沒有可以改的地方'
@@ -238,7 +327,7 @@ export function lockedReason(
 export function userCellText(row: UserRow, column: UserColumn): string {
   switch (column) {
     case 'name':
-      return row.kind === 'user' ? row.username : ''
+      return row.kind === 'user' || row.kind === 'email' ? row.username : ''
     case 'detail':
       return row.kind === 'user' ? row.displayName : row.note
     case 'role':
@@ -264,6 +353,10 @@ export function userPatch(
       return { ...row, role }
     }
     case 'name':
+      if (row.kind === 'email') {
+        if (!validEmail(value)) return '請輸入 email，例如 hua@example.com'
+        return { ...row, username: value.toLowerCase() }
+      }
       if (!value || [...value].length > 64 || /\s/.test(value))
         return '帳號是 1 到 64 個字，不能有空白'
       return { ...row, username: value }
@@ -284,7 +377,21 @@ export function validateUserRow(
   row: UserRow,
   rows: Array<UserRow>,
 ): UserProblem | null {
-  if (row.deleted || row.kind !== 'reset' || row.base) return null
+  if (row.deleted || row.base) return null
+  if (row.kind === 'email') {
+    if (!validEmail(row.username.trim()))
+      return { field: 'name', message: '請輸入 email，例如 hua@example.com' }
+    const same = rows.find(
+      (r) =>
+        r.id !== row.id &&
+        r.kind === 'email' &&
+        !r.deleted &&
+        r.username.trim() === row.username.trim(),
+    )
+    if (same) return { field: 'name', message: '這個 email 已經核准了' }
+    return null
+  }
+  if (row.kind !== 'reset') return null
   const user = rows.find((r) => r.kind === 'user' && r.id === row.userId)
   if (!user) return { field: null, message: '找不到要重設密碼的使用者' }
   return null
@@ -306,6 +413,9 @@ export function linkUrl(origin: string, row: UserRow, token: string): string {
 export function whenText(row: UserRow): string {
   const user = userOf(row)
   if (user) return user.lastLoginAt ? dateText(user.lastLoginAt) : '還沒登入過'
+  const email = emailOf(row)
+  if (email) return `${dateText(email.createdAt)} 核准`
+  if (row.kind === 'email') return ':w 儲存後核准'
   const link = linkOf(row)
   return link ? `${dateText(link.expiresAt)} 前有效` : ':w 儲存後產生'
 }
@@ -315,6 +425,7 @@ export function loginText(row: UserRow): string {
   const user = userOf(row)
   if (row.kind === 'join') return '邀請連結'
   if (row.kind === 'reset') return '重設密碼連結'
+  if (row.kind === 'email') return '用第三方帳號登入即註冊'
   if (!user) return ''
   const ways = [
     ...(user.hasPassword ? ['密碼'] : []),
@@ -456,4 +567,7 @@ export function userProblemColumn(field: string): UserColumn | null {
 export const userProblemMessages: Record<string, string> = {
   not_found: '找不到，可能已在別處刪除',
   duplicate_id: '這一列重複出現',
+  invalid_email: '請輸入 email，例如 hua@example.com',
+  email_approved: '這個 email 已經核准了',
+  forbidden: '只有管理員能做這件事',
 }

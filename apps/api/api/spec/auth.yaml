@@ -98,6 +98,44 @@ paths:
         '401':
           $ref: './common.yaml#/responses/Unauthorized'
 
+  oidcJoin:
+    parameters:
+      - $ref: './common.yaml#/parameters/ProviderCode'
+      - name: token
+        in: query
+        required: true
+        description: The join or claim link's token (ADR-132).
+        schema:
+          type: string
+          maxLength: 128
+      - name: username
+        in: query
+        required: true
+        schema:
+          type: string
+          maxLength: 64
+      - name: displayName
+        in: query
+        required: true
+        schema:
+          type: string
+          maxLength: 64
+    get:
+      operationId: startOidcJoin
+      tags: [auth]
+      summary: Start registering through a join or claim link with an identity provider
+      description: |
+        Registering through a one-time link by linking a sign-in identity
+        instead of choosing a password (ADR-132; the link is the explicit
+        approval ADR-047 asks for). Checks the link and the names, sets the
+        flow cookie and redirects to the IdP, or to /join/<token>?error=<code>.
+        The callback makes the user (or claims the placeholder), links the
+        identity, uses the link and logs in.
+      x-auth: public
+      responses:
+        '302':
+          $ref: './common.yaml#/responses/Redirect'
+
   oidcCallback:
     get:
       operationId: oidcCallback
@@ -107,6 +145,7 @@ paths:
         Completes the flow from the flow cookie. Login: sets the session cookie
         and redirects to the requested page, or to /login?error=<code>. Link:
         redirects to /settings/users?linked=<provider> or /settings/users?error=<code>.
+        Join: sets the session cookie and redirects to /, or to /join/<token>?error=<code>.
       x-auth: public
       parameters:
         - name: code
@@ -442,8 +481,14 @@ schemas:
 
   OidcProvider:
     type: object
-    required: [id, code, name, kind, issuer, clientId, hasSecret, scopes, icon, sort, enabled, remark, createdAt, updatedAt]
+    required: [id, code, name, kind, issuer, clientId, hasSecret, scopes, icon, sort, enabled, remark, trustEmail, createdAt, updatedAt]
     properties:
+      trustEmail:
+        type: boolean
+        description: |
+          Whether the provider's verified emails are believed, so that one on
+          the approved list registers by signing in (ADR-133); off for a
+          provider whose users may type any address.
       id:
         type: string
         format: uuid
@@ -484,8 +529,10 @@ schemas:
 
   OidcProviderUpsert:
     type: object
-    required: [id, code, name, kind, issuer, clientId, clientSecret, scopes, icon, sort, enabled, remark]
+    required: [id, code, name, kind, issuer, clientId, clientSecret, scopes, icon, sort, enabled, remark, trustEmail]
     properties:
+      trustEmail:
+        type: boolean
       id:
         type: string
         format: uuid

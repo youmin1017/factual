@@ -140,6 +140,44 @@ paths:
           $ref: '#/components/responses/Redirect'
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /auth/oidc/{code}/join:
+    parameters:
+      - $ref: '#/components/parameters/ProviderCode'
+      - name: token
+        in: query
+        required: true
+        description: The join or claim link's token (ADR-132).
+        schema:
+          type: string
+          maxLength: 128
+      - name: username
+        in: query
+        required: true
+        schema:
+          type: string
+          maxLength: 64
+      - name: displayName
+        in: query
+        required: true
+        schema:
+          type: string
+          maxLength: 64
+    get:
+      operationId: startOidcJoin
+      tags:
+        - auth
+      summary: Start registering through a join or claim link with an identity provider
+      description: |
+        Registering through a one-time link by linking a sign-in identity
+        instead of choosing a password (ADR-132; the link is the explicit
+        approval ADR-047 asks for). Checks the link and the names, sets the
+        flow cookie and redirects to the IdP, or to /join/<token>?error=<code>.
+        The callback makes the user (or claims the placeholder), links the
+        identity, uses the link and logs in.
+      x-auth: public
+      responses:
+        '302':
+          $ref: '#/components/responses/Redirect'
   /auth/oidc/callback:
     get:
       operationId: oidcCallback
@@ -150,6 +188,7 @@ paths:
         Completes the flow from the flow cookie. Login: sets the session cookie
         and redirects to the requested page, or to /login?error=<code>. Link:
         redirects to /settings/users?linked=<provider> or /settings/users?error=<code>.
+        Join: sets the session cookie and redirects to /, or to /join/<token>?error=<code>.
       x-auth: public
       parameters:
         - name: code
@@ -256,7 +295,12 @@ paths:
       operationId: joinWithLink
       tags:
         - users
-      summary: Register through a join link, and log in
+      summary: Register through a join or claim link, and log in
+      description: |
+        A join link makes a new user. A claim link makes the placeholder it
+        names (ADR-016) a user who can log in, keeping its shared expenses;
+        their friend and group accounts open with the first budget they
+        make (ADR-105).
       x-auth: public
       requestBody:
         required: true
@@ -320,8 +364,11 @@ paths:
       description: |
         Users who can log in (with a password or a linked identity);
         placeholder friends are their creators' (ADR-104) and not listed.
-        Links are those not used, revoked or expired.
-      x-auth: permission:manage_users
+        Links are those not used, revoked or expired. Who may manage users
+        gets every user and link; who may only invite (members, when the
+        instance lets them, ADR-131) gets themselves and the join links they
+        made.
+      x-auth: permission:invite
       responses:
         '200':
           description: Users and links
@@ -341,11 +388,13 @@ paths:
       summary: Apply the users page's buffer in one database transaction (:w)
       description: |
         Changes users' roles and whether they may log in, makes new links
-        (keyed by ids the client chose; their tokens are returned once) and
-        revokes links. The caller cannot change their own role or disable
-        themselves, and an enabled admin always remains. All or nothing,
-        with problems per user or link (ADR-044).
-      x-auth: permission:manage_users
+        (keyed by ids the client chose; their tokens are returned once),
+        revokes links and changes the instance settings. The caller cannot
+        change their own role or disable themselves, and an enabled admin
+        always remains. Who may only invite makes and revokes their own join
+        links (`forbidden` for anything else). All or nothing, with problems
+        per user or link (ADR-044).
+      x-auth: permission:invite
       requestBody:
         required: true
         content:
@@ -1786,6 +1835,56 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '409':
           $ref: '#/components/responses/Conflict'
+  /shares/{token}:
+    parameters:
+      - name: token
+        in: path
+        required: true
+        schema:
+          type: string
+          maxLength: 128
+    get:
+      operationId: getShare
+      tags:
+        - splitting
+      summary: A group's or a friend's splitting, read through its share link
+      description: |
+        The shared expenses, each member's balance and the names of the
+        people in them; never anything from anyone's budget (accounts,
+        categories, their own notes). `link_invalid` (404) for a token that
+        does not exist or was revoked.
+      x-auth: public
+      responses:
+        '200':
+          description: The splitting
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SharedSplitting'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /friend-requests:
+    get:
+      operationId: listFriendRequests
+      tags:
+        - splitting
+      summary: The open friend requests the caller sent and received
+      description: |
+        Registered users become friends by request and acceptance (ADR-132,
+        ADR-139), a request naming the other's exact username; they are
+        made, accepted and declined through the 分帳 page's batch.
+      x-auth: authenticated
+      responses:
+        '200':
+          description: Open requests, newest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/FriendRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
   /friends/{friendId}:
     parameters:
       - $ref: '#/components/parameters/FriendId'
@@ -1910,9 +2009,13 @@ paths:
         New friends are placeholders (ADR-104) with a friend account in the
         caller's default budget; a group's members are friends, new ones of
         the same batch included, and replace its members (the caller stays
-        its admin). Applied in that order: friends, groups, deleted groups,
-        deleted friends. All or nothing, with problems reported per friend or
-        group (ADR-044); `name_taken` (409) when two accounts of the budget
+        its admin). New claim links let a placeholder the caller added
+        register as themselves (one open link each, ADR-132; their tokens
+        are returned once); revoking one ends it. Friend requests to
+        registered users go by exact username and are accepted or declined
+        here too (ADR-139). Applied in that order: friends, groups, deleted
+        groups, deleted friends (with their links), links, requests. All or nothing, with problems reported per friend, group or
+        link (ADR-044); `name_taken` (409) when two accounts of the budget
         would have one name.
       x-auth: authenticated
       requestBody:
@@ -2354,9 +2457,16 @@ components:
         - sort
         - enabled
         - remark
+        - trustEmail
         - createdAt
         - updatedAt
       properties:
+        trustEmail:
+          type: boolean
+          description: |
+            Whether the provider's verified emails are believed, so that one on
+            the approved list registers by signing in (ADR-133); off for a
+            provider whose users may type any address.
         id:
           type: string
           format: uuid
@@ -2426,7 +2536,10 @@ components:
         - sort
         - enabled
         - remark
+        - trustEmail
       properties:
+        trustEmail:
+          type: boolean
         id:
           type: string
           format: uuid
@@ -2524,27 +2637,36 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/BatchProblem'
-    LinkPurpose:
-      type: string
-      enum:
-        - join
-        - reset
-      description: '`join` registers a new user; `reset` sets a user''s password.'
     LinkInfo:
       type: object
       required:
         - purpose
         - expiresAt
         - username
+        - displayName
+        - invitedBy
       properties:
         purpose:
-          $ref: '#/components/schemas/LinkPurpose'
+          type: string
+          enum:
+            - join
+            - claim
+            - reset
+          description: |
+            `join` registers a new user, `claim` registers as a placeholder
+            friend (ADR-016, ADR-132), `reset` sets a user's password.
         expiresAt:
           type: string
           format: date-time
         username:
           type: string
-          description: For a reset link, the user whose password it sets; empty for a join link.
+          description: For a reset link, the user whose password it sets; empty otherwise.
+        displayName:
+          type: string
+          description: For a claim link, the name the placeholder was given; empty otherwise.
+        invitedBy:
+          type: string
+          description: Who made the link (display name).
     JoinRequest:
       type: object
       required:
@@ -2581,6 +2703,36 @@ components:
           type: string
           minLength: 8
           maxLength: 256
+    ApprovedEmail:
+      type: object
+      required:
+        - id
+        - email
+        - note
+        - createdBy
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+        note:
+          type: string
+        createdBy:
+          type: string
+          description: Who added it (display name).
+        createdAt:
+          type: string
+          format: date-time
+    InstanceSettings:
+      type: object
+      required:
+        - membersCanInvite
+      properties:
+        membersCanInvite:
+          type: boolean
+          description: Members may make join links too (the invite permission, ADR-131).
     UserSummary:
       type: object
       required:
@@ -2619,6 +2771,12 @@ components:
         createdAt:
           type: string
           format: date-time
+    LinkPurpose:
+      type: string
+      enum:
+        - join
+        - reset
+      description: '`join` registers a new user; `reset` sets a user''s password.'
     OpenLink:
       type: object
       required:
@@ -2663,7 +2821,16 @@ components:
       required:
         - users
         - links
+        - settings
+        - emails
       properties:
+        emails:
+          type: array
+          description: Approved emails not used yet (ADR-133); empty for who may only invite.
+          items:
+            $ref: '#/components/schemas/ApprovedEmail'
+        settings:
+          $ref: '#/components/schemas/InstanceSettings'
         users:
           type: array
           items:
@@ -2672,6 +2839,23 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/OpenLink'
+    NewApprovedEmail:
+      type: object
+      required:
+        - id
+        - email
+        - note
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          minLength: 3
+          maxLength: 254
+        note:
+          type: string
+          maxLength: 255
     UserChange:
       type: object
       required:
@@ -2714,7 +2898,27 @@ components:
         - users
         - links
         - revoke
+        - settings
+        - emails
+        - removeEmails
       properties:
+        emails:
+          type: array
+          maxItems: 100
+          description: Emails to approve (manage_users, ADR-133).
+          items:
+            $ref: '#/components/schemas/NewApprovedEmail'
+        removeEmails:
+          type: array
+          maxItems: 100
+          items:
+            type: string
+            format: uuid
+        settings:
+          allOf:
+            - $ref: '#/components/schemas/InstanceSettings'
+          nullable: true
+          description: New instance settings (manage_users); null leaves them.
         users:
           type: array
           maxItems: 500
@@ -2749,7 +2953,13 @@ components:
         - updated
         - created
         - revoked
+        - approved
+        - removed
       properties:
+        approved:
+          type: integer
+        removed:
+          type: integer
         updated:
           type: integer
         created:
@@ -4676,6 +4886,44 @@ components:
         deleted:
           type: integer
           format: int32
+    ClaimInvite:
+      type: object
+      required:
+        - id
+        - token
+        - expiresAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        token:
+          type: string
+          nullable: true
+          description: |
+            The link's secret, the page being /join/<token>; null when the
+            server has no FACTUAL_ENCRYPTION_KEY to keep it (ADR-135).
+        expiresAt:
+          type: string
+          format: date-time
+    ShareLink:
+      type: object
+      required:
+        - id
+        - token
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        token:
+          type: string
+          nullable: true
+          description: |
+            The link's secret, the page being /s/<token>; null when the server
+            has no FACTUAL_ENCRYPTION_KEY to keep it (ADR-135).
+        createdAt:
+          type: string
+          format: date-time
     Friend:
       type: object
       required:
@@ -4686,6 +4934,8 @@ components:
         - accountId
         - balance
         - expenseCount
+        - invite
+        - share
       properties:
         id:
           type: string
@@ -4700,7 +4950,7 @@ components:
           type: string
           format: uuid
           nullable: true
-          description: The caller's default budget, which holds the friend account.
+          description: The budget the caller's side is recorded in (ADR-129; their default budget unless they chose another), which holds the friend account.
         accountId:
           type: string
           format: uuid
@@ -4714,6 +4964,16 @@ components:
           type: integer
           format: int32
           description: Shared expenses and settlements between the two (a friend with none can be removed).
+        invite:
+          allOf:
+            - $ref: '#/components/schemas/ClaimInvite'
+          nullable: true
+          description: The open link that lets this placeholder register as themselves (ADR-132); only its creator sees it.
+        share:
+          allOf:
+            - $ref: '#/components/schemas/ShareLink'
+          nullable: true
+          description: The open read-only link of the caller's splitting with this friend (ADR-134).
     FriendInput:
       type: object
       required:
@@ -4723,12 +4983,137 @@ components:
           type: string
           minLength: 1
           maxLength: 64
+    SharedMember:
+      type: object
+      required:
+        - userId
+        - displayName
+        - paid
+        - share
+        - balance
+      properties:
+        userId:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+        paid:
+          type: integer
+          format: int64
+        share:
+          type: integer
+          format: int64
+        balance:
+          type: integer
+          format: int64
+          description: 'paid - share: what they are owed (negative: what they owe).'
     SharedKind:
       type: string
       enum:
         - expense
         - settlement
       description: A settlement is money paid back; its payer pays the whole amount and the receiver's share is all of it (ADR-034).
+    SharedPayer:
+      type: object
+      required:
+        - userId
+        - amount
+      properties:
+        userId:
+          type: string
+          format: uuid
+        amount:
+          type: integer
+          format: int64
+    SharedEntry:
+      type: object
+      required:
+        - id
+        - kind
+        - date
+        - description
+        - total
+        - payers
+        - shares
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/SharedKind'
+        date:
+          type: string
+          format: date
+        description:
+          type: string
+        total:
+          type: integer
+          format: int64
+        payers:
+          type: array
+          items:
+            $ref: '#/components/schemas/SharedPayer'
+        shares:
+          type: array
+          items:
+            $ref: '#/components/schemas/SharedPayer'
+    SharedSplitting:
+      type: object
+      required:
+        - kind
+        - name
+        - currency
+        - minorUnits
+        - members
+        - expenses
+      properties:
+        minorUnits:
+          type: integer
+          format: int32
+          description: Decimal places of the currency (ADR-056).
+        kind:
+          type: string
+          enum:
+            - group
+            - friend
+        name:
+          type: string
+          description: The group's name, or the two people's names.
+        currency:
+          type: string
+        members:
+          type: array
+          description: Everyone in it, the admin (or the one who shared) first.
+          items:
+            $ref: '#/components/schemas/SharedMember'
+        expenses:
+          type: array
+          description: Oldest first.
+          items:
+            $ref: '#/components/schemas/SharedEntry'
+    FriendRequest:
+      type: object
+      required:
+        - userId
+        - username
+        - displayName
+        - incoming
+        - createdAt
+      properties:
+        userId:
+          type: string
+          format: uuid
+          description: The other user.
+        username:
+          type: string
+        displayName:
+          type: string
+        incoming:
+          type: boolean
+          description: They asked the caller (who may accept or decline); false when the caller asked them.
+        createdAt:
+          type: string
+          format: date-time
     ForeignAmount:
       type: object
       required:
@@ -4753,18 +5138,6 @@ components:
         - exact
         - percent
         - shares
-    SharedPayer:
-      type: object
-      required:
-        - userId
-        - amount
-      properties:
-        userId:
-          type: string
-          format: uuid
-        amount:
-          type: integer
-          format: int64
     SharedShare:
       type: object
       required:
@@ -4997,6 +5370,63 @@ components:
             format: uuid
         archived:
           type: boolean
+    InviteUpsert:
+      type: object
+      required:
+        - id
+        - friendId
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The link's id, chosen by the client.
+        friendId:
+          type: string
+          format: uuid
+          description: The placeholder friend it makes a user of (new ones of the batch too).
+    FriendRequestInput:
+      type: object
+      required:
+        - id
+        - username
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The line's id, chosen by the client; problems are reported under it.
+        username:
+          type: string
+          minLength: 1
+          maxLength: 64
+    ShareUpsert:
+      type: object
+      required:
+        - id
+        - partyId
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The link's id, chosen by the client.
+        partyId:
+          type: string
+          format: uuid
+          description: The group (whose admin the caller is) or the friend it shows.
+    PartyBudget:
+      type: object
+      required:
+        - partyId
+        - budgetId
+      properties:
+        partyId:
+          type: string
+          format: uuid
+          description: The friend or the group.
+        budgetId:
+          type: string
+          format: uuid
+          nullable: true
+          description: The budget; null for the caller's default budget.
     SplittingBatch:
       type: object
       required:
@@ -5004,6 +5434,14 @@ components:
         - deleteFriends
         - groups
         - deleteGroups
+        - invites
+        - revokeInvites
+        - requests
+        - acceptRequests
+        - declineRequests
+        - shares
+        - revokeShares
+        - budgets
       properties:
         friends:
           type: array
@@ -5027,11 +5465,79 @@ components:
           items:
             type: string
             format: uuid
+        invites:
+          type: array
+          maxItems: 100
+          description: New links for placeholder friends the caller added to claim (ADR-132).
+          items:
+            $ref: '#/components/schemas/InviteUpsert'
+        revokeInvites:
+          type: array
+          maxItems: 100
+          description: Open claim links to revoke, by id.
+          items:
+            type: string
+            format: uuid
+        requests:
+          type: array
+          maxItems: 100
+          description: |
+            Friend requests to registered users, by exact username (ADR-139);
+            one to someone who already asked the caller accepts theirs.
+          items:
+            $ref: '#/components/schemas/FriendRequestInput'
+        acceptRequests:
+          type: array
+          maxItems: 100
+          description: Requests received to accept, by the user who sent them.
+          items:
+            type: string
+            format: uuid
+        declineRequests:
+          type: array
+          maxItems: 100
+          description: Requests received to decline, or sent to withdraw, by the other user.
+          items:
+            type: string
+            format: uuid
+        shares:
+          type: array
+          maxItems: 100
+          description: |
+            New read-only links of a group (its admin) or of the caller's
+            splitting with a friend (ADR-134); one replaces the open one.
+          items:
+            $ref: '#/components/schemas/ShareUpsert'
+        revokeShares:
+          type: array
+          maxItems: 100
+          description: Open share links to revoke, by id.
+          items:
+            type: string
+            format: uuid
+        budgets:
+          type: array
+          maxItems: 500
+          description: |
+            Which budget the caller's side with a friend or in a group is
+            recorded in (ADR-129), new friends and groups of the batch
+            included; a budget they can write in, of the group's currency (a
+            friend's: of the expenses with them). Moving one that has
+            transactions opens its account in the new budget with the net
+            position and closes the old one with its history.
+          items:
+            $ref: '#/components/schemas/PartyBudget'
     SplittingBatchSaved:
       type: object
       required:
         - upserted
         - deleted
+        - invites
+        - revoked
+        - requested
+        - accepted
+        - declined
+        - shares
       properties:
         upserted:
           type: integer
@@ -5039,6 +5545,29 @@ components:
         deleted:
           type: integer
           format: int32
+        invites:
+          type: array
+          description: The new links' tokens, shown once.
+          items:
+            $ref: '#/components/schemas/CreatedLink'
+        revoked:
+          type: integer
+          format: int32
+        requested:
+          type: integer
+          format: int32
+        accepted:
+          type: integer
+          format: int32
+          description: Requests accepted, those a new request answered included.
+        declined:
+          type: integer
+          format: int32
+        shares:
+          type: array
+          description: The new share links' tokens (the page is /s/<token>).
+          items:
+            $ref: '#/components/schemas/CreatedLink'
     GroupRole:
       type: string
       enum:
@@ -5090,7 +5619,13 @@ components:
         - accountId
         - balance
         - expenseCount
+        - share
       properties:
+        share:
+          allOf:
+            - $ref: '#/components/schemas/ShareLink'
+          nullable: true
+          description: The group's open read-only link (ADR-134); only its admin sees it.
         id:
           type: string
           format: uuid
@@ -5113,7 +5648,7 @@ components:
           type: string
           format: uuid
           nullable: true
-          description: The caller's default budget, which holds the group account.
+          description: The budget the caller's membership is recorded in (ADR-129; their default budget unless they chose another), which holds the group account.
         accountId:
           type: string
           format: uuid

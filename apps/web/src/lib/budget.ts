@@ -183,6 +183,9 @@ export function holidaysQuery(year: number) {
 /** The user's friends, with what each owes (M12, ADR-106). */
 export const friendsQuery = $api.queryOptions('get', '/friends')
 
+/** Friend requests sent and received (ADR-139). */
+export const friendRequestsQuery = $api.queryOptions('get', '/friend-requests')
+
 /** The shared expenses with one friend; the friend's page owns them once loaded. */
 export function friendExpensesQuery(friendId: string) {
   return $api.queryOptions('get', '/friends/{friendId}/expenses', {

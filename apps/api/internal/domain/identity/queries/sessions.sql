@@ -9,7 +9,8 @@ select s.user_id,
        coalesce(u.username, '')::text       as username,
        u.display_name,
        u.role,
-       (u.disabled_at is not null)::boolean as disabled
+       (u.disabled_at is not null)::boolean as disabled,
+       (select members_can_invite from instance_settings)::boolean as members_can_invite
   from sessions s
   join users u on u.id = s.user_id
  where s.token_hash = $1;

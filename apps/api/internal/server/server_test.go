@@ -146,7 +146,8 @@ func TestCrossSiteWriteRejected(t *testing.T) {
 }
 
 // Every operation in the spec declares who may call it, and nothing but the
-// login flow, logout and the health check is public.
+// login flow, logout, the health check and reading a share link (whose
+// token is the access, ADR-134) is public.
 func TestEveryOperationDeclaresAccess(t *testing.T) {
 	spec, err := api.GetSwagger()
 	if err != nil {
@@ -163,8 +164,9 @@ func TestEveryOperationDeclaresAccess(t *testing.T) {
 		if op.Access != apispec.Public {
 			continue
 		}
-		if op.Route != "/api/healthz" && !strings.HasPrefix(op.Route, "/api/auth/") {
-			t.Errorf("%s %s is public; only /api/healthz and /api/auth/* may be", op.Method, op.Route)
+		share := op.Method == http.MethodGet && op.Route == "/api/shares/:token"
+		if op.Route != "/api/healthz" && !strings.HasPrefix(op.Route, "/api/auth/") && !share {
+			t.Errorf("%s %s is public; only /api/healthz, /api/auth/* and GET /api/shares/:token may be", op.Method, op.Route)
 		}
 	}
 }

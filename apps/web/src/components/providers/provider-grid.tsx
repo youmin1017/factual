@@ -6,8 +6,10 @@ import {
   XIcon,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { CommandLine } from '#/components/command-line'
 import { api } from '#/lib/api'
 import { errorCodeMessage } from '#/lib/apiError'
+import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
 import {
   draftRows,
@@ -70,6 +72,7 @@ const widths: Record<ProviderColumn, number> = {
   code: 140,
   icon: 180,
   enabled: 56,
+  trust: 88,
 }
 // The icon column takes the room left, keeping 名稱, 類型 and ID together.
 const stretch: Partial<Record<ProviderColumn, number>> = { icon: 1 }
@@ -184,6 +187,9 @@ interface Props {
   /** Fetches the providers again (after :w). */
   reload: () => Promise<Array<Provider>>
 }
+
+/** The `:` commands of the page, from its `?` reference. */
+const COMMANDS = commandsOf(providerKeys)
 
 export function ProviderGrid({ providers, keymap, reload }: Props) {
   const iconSlugs = useIconSlugs()
@@ -430,6 +436,16 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
       )
   }
 
+  /** `i` on 信任 email: whether a verified email on the approved list registers (ADR-133). */
+  function toggleTrust(row: ProviderRow) {
+    patchRows([row.id], () => ({ trustEmail: !row.trustEmail }))
+    say(
+      row.trustEmail
+        ? `不再信任 ${row.name || '這個登入方式'} 的 email（:w 儲存）`
+        : `信任 ${row.name || '這個登入方式'} 驗證過的 email：在使用者頁預先核准的 email 用它登入就會建立帳號；只在對方不能隨意填 email 時打開（:w 儲存）`,
+    )
+  }
+
   /** Alt-j / Alt-k (and :m): moves lines among those kept; `to` says where the first goes. */
   function moveLines(range: Range, to: (from: number, kept: number) => number) {
     const block = rows.slice(range.from, range.to + 1)
@@ -505,6 +521,7 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
     const reason = lockedReason(row, col)
     if (reason) return say(reason, 'error')
     if (col === 'enabled') return toggleEnabled({ from: index, to: index })
+    if (col === 'trust') return toggleTrust(row)
     setSub(null)
     setSubEdit(false)
     setEdit(clear || col === 'kind' ? '' : providerCellText(row, col))
@@ -611,7 +628,7 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
         return leaveInsert()
       }
       const c = columns[col]
-      if (c !== 'enabled' && !lockedReason(row, c)) break
+      if (c !== 'enabled' && c !== 'trust' && !lockedReason(row, c)) break
     }
     setCursor((c) => ({ ...c, col }))
     setEdit(columns[col] === 'kind' ? '' : providerCellText(row, columns[col]))
@@ -1313,7 +1330,7 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
                   role="columnheader"
                   className={cn(
                     'flex items-center px-2',
-                    c === 'enabled' && 'justify-center',
+                    (c === 'enabled' || c === 'trust') && 'justify-center',
                   )}
                 >
                   {providerLabels[c]}
@@ -1507,17 +1524,12 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
 
       <div className="flex h-8 shrink-0 items-center font-mono text-sm">
         {mode === 'command' ? (
-          <label className="flex w-full items-center">
-            <span className="text-kraft">:</span>
-            <input
-              autoFocus
-              value={command}
-              aria-label="指令"
-              onChange={(e) => setCommand(e.target.value)}
-              onKeyDown={feed.onTextKeyDown}
-              className="flex-1 bg-transparent px-1 outline-none"
-            />
-          </label>
+          <CommandLine
+            value={command}
+            onChange={setCommand}
+            onKeyDown={feed.onTextKeyDown}
+            commands={COMMANDS}
+          />
         ) : saving ? (
           <span className="text-muted-foreground">儲存中…</span>
         ) : line ? (
@@ -1640,6 +1652,21 @@ function ProviderLine({
           >
             {row.enabled && (
               <CheckIcon className="size-4 text-foreground" aria-label="啟用" />
+            )}
+          </span>
+        )
+      case 'trust':
+        return (
+          <span
+            key={c}
+            data-col={col}
+            className={cn(cell, 'justify-center', muted, bad)}
+          >
+            {row.trustEmail && (
+              <CheckIcon
+                className="size-4 text-foreground"
+                aria-label="信任 email"
+              />
             )}
           </span>
         )

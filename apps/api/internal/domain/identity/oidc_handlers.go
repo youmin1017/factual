@@ -47,6 +47,7 @@ func (r redirectResponse) visit(w http.ResponseWriter) error {
 func (r redirectResponse) VisitStartOidcLoginResponse(w http.ResponseWriter) error { return r.visit(w) }
 func (r redirectResponse) VisitStartOidcLinkResponse(w http.ResponseWriter) error  { return r.visit(w) }
 func (r redirectResponse) VisitOidcCallbackResponse(w http.ResponseWriter) error   { return r.visit(w) }
+func (r redirectResponse) VisitStartOidcJoinResponse(w http.ResponseWriter) error  { return r.visit(w) }
 
 func withError(page, code string, cookies ...*http.Cookie) redirectResponse {
 	return redirectResponse{location: page + "?error=" + url.QueryEscape(code), cookies: cookies}
@@ -91,6 +92,27 @@ func (h *Handlers) StartOidcLink(ctx context.Context, req api.StartOidcLinkReque
 	return redirectResponse{location: authURL, cookies: []*http.Cookie{h.s.FlowCookie(sealed)}}, nil
 }
 
+// joinPage is where a link registers (ADR-132), and where its errors go.
+func joinPage(token string) string { return "/join/" + url.PathEscape(token) }
+
+func (h *Handlers) StartOidcJoin(ctx context.Context, req api.StartOidcJoinRequestObject) (api.StartOidcJoinResponseObject, error) {
+	p := req.Params
+	page := joinPage(p.Token)
+	if !h.s.oidcOn() {
+		return withError(page, "oidc_unavailable"), nil
+	}
+	join := JoinFlow{Token: p.Token, Username: strings.TrimSpace(p.Username), DisplayName: strings.TrimSpace(p.DisplayName)}
+	if _, code := h.s.checkJoin(ctx, join); code != "" {
+		return withError(page, code), nil
+	}
+	authURL, sealed, err := h.s.oidc.StartJoin(ctx, req.Code, join, page)
+	if err != nil {
+		slog.Warn("start oidc join", "provider", req.Code, "err", err)
+		return withError(page, "oidc_unavailable"), nil
+	}
+	return redirectResponse{location: authURL, cookies: []*http.Cookie{h.s.FlowCookie(sealed)}}, nil
+}
+
 func (h *Handlers) OidcCallback(ctx context.Context, req api.OidcCallbackRequestObject) (api.OidcCallbackResponseObject, error) {
 	if !h.s.oidcOn() {
 		return withError(loginPage, "oidc_unavailable"), nil
@@ -102,8 +124,12 @@ func (h *Handlers) OidcCallback(ctx context.Context, req api.OidcCallbackRequest
 		return withError(loginPage, "oidc_flow_invalid", clearFlow), nil
 	}
 	page := loginPage
-	if mode == FlowLink {
+	switch mode {
+	case FlowLink:
 		page = profilePage
+	case FlowJoin:
+		_, page, _ = h.s.oidc.FlowInfo(sealed)
+		page = safePath(page)
 	}
 	if req.Params.Error != nil {
 		return withError(page, "oidc_cancelled", clearFlow), nil
@@ -124,11 +150,24 @@ func (h *Handlers) OidcCallback(ctx context.Context, req api.OidcCallbackRequest
 		return withError(page, code, clearFlow), nil
 	}
 
-	if mode == FlowLink {
+	switch mode {
+	case FlowLink:
 		return h.finishLink(ctx, id, clearFlow), nil
+	case FlowJoin:
+		return h.finishJoin(ctx, id, page, clearFlow)
 	}
 
 	u, err := h.s.oidc.LinkedUser(ctx, id)
+	if errors.Is(err, ErrNotLinked) {
+		// An approved email registers by signing in (ADR-133).
+		userID, ok, rerr := h.s.registerApproved(ctx, id)
+		if rerr != nil {
+			slog.Error("register approved email", "err", rerr)
+		}
+		if ok {
+			u, err = db.GetIdentityUserRow{UserID: userID}, nil
+		}
+	}
 	if err != nil {
 		code := "oidc_failed"
 		switch {
@@ -228,7 +267,7 @@ func oidcProviderResponse(p db.OidcProvider) api.OidcProvider {
 	return api.OidcProvider{
 		Id: p.ID, Code: p.Code, Name: p.Name, Kind: api.OidcProviderKind(p.Kind), Issuer: p.Issuer,
 		ClientId: p.ClientID, HasSecret: p.ClientSecret != "", Scopes: scopes, Icon: p.Icon,
-		Sort: p.Sort, Enabled: p.Enabled, Remark: p.Remark, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
+		Sort: p.Sort, Enabled: p.Enabled, Remark: p.Remark, TrustEmail: p.TrustEmail, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}
 }
 

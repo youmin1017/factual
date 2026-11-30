@@ -2,27 +2,42 @@ package ledger
 
 import (
 	"context"
+	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 
 	"factual/apps/api/internal/api"
 	"factual/apps/api/internal/domain/ledger/internal/db"
+	"factual/apps/api/internal/shared/apperr"
+	"factual/apps/api/internal/shared/linktoken"
 	"factual/apps/api/internal/shared/reqctx"
 )
 
 // The 分帳 page saves its buffer of friends and groups in one request (:w,
 // ADR-116), as the accounts page does (ADR-108): new placeholder friends
 // and their friend accounts, renames, groups with their members and
-// whether they are archived, and deleting either. Each change is checked
+// whether they are archived, deleting either, the links that let a
+// placeholder register as themselves (ADR-132), and friend requests between
+// registered users (friend_requests.go, ADR-139). Each change is checked
 // as the single-item endpoints check it (friends.go, groups.go), and
 // problems are reported per friend or group.
 
 func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingRequestObject) (api.SaveSplittingResponseObject, error) {
 	caller := reqctx.Caller(ctx).UserID
 	b := req.Body
-	budget, err := h.s.splittingBudget(ctx, caller)
-	if err != nil {
-		return nil, err
+	// Friends and groups have accounts in the default budget; links and
+	// friend requests alone need none (an account opens when it is needed).
+	var (
+		budget db.GetSplittingBudgetRow
+		err    error
+	)
+	if len(b.Friends)+len(b.Groups)+len(b.DeleteFriends)+len(b.DeleteGroups) > 0 {
+		if budget, err = h.s.splittingBudget(ctx, caller); err != nil {
+			return nil, err
+		}
+	} else if def, err := h.s.splittingBudget(ctx, caller); err == nil {
+		budget = def
 	}
 	friendRows, err := h.s.q.ListFriends(ctx, db.ListFriendsParams{UserID: caller})
 	if err != nil {
@@ -270,11 +285,84 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 			probs.add(id, "", "friend_in_group", "this friend is still a member of a group")
 		}
 	}
+	// Claim links (ADR-132): for placeholders the caller added, new ones of
+	// this batch included; a new link replaces the open one.
+	for _, l := range b.Invites {
+		if !once(l.Id) {
+			continue
+		}
+		placeholder, ok := isFriend(l.FriendId)
+		switch {
+		case !ok:
+			probs.add(l.FriendId, "", "not_found", "friend not found")
+		case !placeholder:
+			probs.add(l.FriendId, "", "not_placeholder", "the friend already has an account")
+		}
+	}
+	for _, id := range b.RevokeInvites {
+		once(id)
+	}
+	requests, err := h.s.planRequests(ctx, caller, *b, &probs, once)
+	if err != nil {
+		return nil, err
+	}
+	// Share links (ADR-134): a group the caller administers, or a friend
+	// (new ones of this batch included); not one this batch deletes.
+	shareGroup := map[uuid.UUID]bool{}
+	for _, l := range b.Shares {
+		if !once(l.Id) {
+			continue
+		}
+		g, isGroup := groups[l.PartyId]
+		_, isFriend := isFriend(l.PartyId)
+		switch {
+		case isGroup && !deletedGroup[l.PartyId] && isAdmin(g, caller):
+			shareGroup[l.PartyId] = true
+		case isGroup && !deletedGroup[l.PartyId]:
+			probs.add(l.PartyId, "", "forbidden", "only the group's admin shares it")
+		case isFriend:
+		case newGroupIn(b, l.PartyId) && !deletedGroup[l.PartyId]:
+			shareGroup[l.PartyId] = true
+		default:
+			probs.add(l.PartyId, "", "not_found", "friend or group not found")
+		}
+	}
+	for _, id := range b.RevokeShares {
+		once(id)
+	}
+	chosen, err := h.s.planBudgets(ctx, caller, b, friends, groups, isFriend, &probs)
+	if err != nil {
+		return nil, err
+	}
+	// The budget a friend or group is recorded in after the batch, and the
+	// one its account is in now (ADR-129).
+	accountBudget := func(k partyKey) uuid.UUID {
+		if k.group != uuid.Nil {
+			if g, ok := groups[k.group]; ok && g.BudgetId != nil {
+				return *g.BudgetId
+			}
+		} else if f, ok := friends[k.friend]; ok && f.BudgetID.Valid {
+			return f.BudgetID.UUID
+		}
+		return budget.ID
+	}
+	budgetOf := func(k partyKey) uuid.UUID {
+		if c, ok := chosen[k]; ok && c.id != uuid.Nil {
+			return c.id
+		}
+		if _, ok := chosen[k]; ok {
+			return budget.ID // back to the default budget
+		}
+		return accountBudget(k)
+	}
 	if len(probs) > 0 {
 		return api.SaveSplitting422JSONResponse{Errors: probs}, nil
 	}
 
-	var saved api.SplittingBatchSaved
+	// Links expire by the wall clock, as the identity domain reads them,
+	// not by the ledger's day (SetClock).
+	now := time.Now().UTC()
+	saved := api.SplittingBatchSaved{Invites: []api.CreatedLink{}, Shares: []api.CreatedLink{}}
 	err = h.s.inTx(ctx, func(q *db.Queries) error {
 		creator := uuid.NullUUID{UUID: caller, Valid: true}
 		for _, f := range friendPlans {
@@ -286,7 +374,7 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 					return err
 				}
 				if _, err := q.CreateFriendAccount(ctx, db.CreateFriendAccountParams{
-					BudgetID: budget.ID, Name: f.name, FriendUserID: uuid.NullUUID{UUID: f.id, Valid: true},
+					BudgetID: budgetOf(partyKey{friend: f.id}), Name: f.name, FriendUserID: uuid.NullUUID{UUID: f.id, Valid: true},
 				}); err != nil {
 					return err
 				}
@@ -307,13 +395,18 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 		for _, g := range groupPlans {
 			group := uuid.NullUUID{UUID: g.in.Id, Valid: true}
 			if g.new {
-				if err := q.CreateGroupWithID(ctx, db.CreateGroupWithIDParams{ID: g.in.Id, Name: g.name, Currency: budget.Currency, CreatedBy: caller}); err != nil {
+				// The group's currency is that of the budget it is recorded in.
+				currency := budget.Currency
+				if c, ok := chosen[partyKey{group: g.in.Id}]; ok && c.currency != "" {
+					currency = c.currency
+				}
+				if err := q.CreateGroupWithID(ctx, db.CreateGroupWithIDParams{ID: g.in.Id, Name: g.name, Currency: currency, CreatedBy: caller}); err != nil {
 					return err
 				}
 				if err := q.AddGroupMember(ctx, db.AddGroupMemberParams{GroupID: g.in.Id, UserID: caller, Role: db.GroupRoleAdmin}); err != nil {
 					return err
 				}
-				if _, err := q.CreateGroupAccount(ctx, db.CreateGroupAccountParams{BudgetID: budget.ID, Name: g.name, GroupID: group}); err != nil {
+				if _, err := q.CreateGroupAccount(ctx, db.CreateGroupAccountParams{BudgetID: budgetOf(partyKey{group: g.in.Id}), Name: g.name, GroupID: group}); err != nil {
 					return err
 				}
 			} else {
@@ -334,10 +427,14 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 			if err := q.SetGroupArchived(ctx, db.SetGroupArchivedParams{ID: g.in.Id, Archived: g.in.Archived}); err != nil {
 				return err
 			}
-			if err := q.RenameGroupAccount(ctx, db.RenameGroupAccountParams{BudgetID: budget.ID, GroupID: group, Name: g.name}); err != nil {
+			at := accountBudget(partyKey{group: g.in.Id})
+			if g.new {
+				at = budgetOf(partyKey{group: g.in.Id})
+			}
+			if err := q.RenameGroupAccount(ctx, db.RenameGroupAccountParams{BudgetID: at, GroupID: group, Name: g.name}); err != nil {
 				return err
 			}
-			if err := q.SetGroupAccountClosed(ctx, db.SetGroupAccountClosedParams{BudgetID: budget.ID, GroupID: group, Closed: g.in.Archived}); err != nil {
+			if err := q.SetGroupAccountClosed(ctx, db.SetGroupAccountClosedParams{BudgetID: at, GroupID: group, Closed: g.in.Archived}); err != nil {
 				return err
 			}
 			saved.Upserted++
@@ -350,7 +447,7 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 			if err := q.PurgeDeletedGroupExpenses(ctx, group); err != nil {
 				return err
 			}
-			if err := q.DeleteGroupAccount(ctx, db.DeleteGroupAccountParams{BudgetID: budget.ID, GroupID: group}); err != nil {
+			if err := q.DeleteGroupAccount(ctx, db.DeleteGroupAccountParams{BudgetID: accountBudget(partyKey{group: id}), GroupID: group}); err != nil {
 				return err
 			}
 			if err := q.DeleteGroup(ctx, id); err != nil {
@@ -374,13 +471,83 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 			if err := q.DeleteFriendship(ctx, db.DeleteFriendshipParams{UserID: caller, FriendID: id}); err != nil {
 				return err
 			}
+			if err := q.DeleteClaimLinks(ctx, uuid.NullUUID{UUID: id, Valid: true}); err != nil {
+				return err
+			}
 			if err := q.DeletePlaceholder(ctx, db.DeletePlaceholderParams{ID: id, CreatedBy: uuid.NullUUID{UUID: caller, Valid: true}}); err != nil {
 				return err
 			}
 			saved.Deleted++
 		}
-		return nil
+		for _, id := range b.RevokeInvites {
+			n, err := q.RevokeClaimLink(ctx, db.RevokeClaimLinkParams{ID: id, CreatedBy: caller, Now: now})
+			if err != nil {
+				return err
+			}
+			saved.Revoked += int32(n)
+		}
+		for _, l := range b.Invites {
+			friend := uuid.NullUUID{UUID: l.FriendId, Valid: true}
+			if err := q.RevokeClaimLinksFor(ctx, db.RevokeClaimLinksForParams{UserID: friend, Now: now}); err != nil {
+				return err
+			}
+			token, hash := linktoken.New()
+			if err := q.CreateClaimLink(ctx, db.CreateClaimLinkParams{
+				ID: l.Id, TokenHash: hash, TokenSealed: linktoken.Seal(h.s.box, token), UserID: friend,
+				CreatedBy: caller, ExpiresAt: now.Add(linktoken.TTL), Now: now,
+			}); err != nil {
+				return err
+			}
+			saved.Invites = append(saved.Invites, api.CreatedLink{Id: l.Id, Token: token})
+		}
+		for _, id := range b.RevokeShares {
+			if _, err := q.RevokeShareLink(ctx, db.RevokeShareLinkParams{ID: id, CreatedBy: caller}); err != nil {
+				return err
+			}
+		}
+		for _, l := range b.Shares {
+			party := uuid.NullUUID{UUID: l.PartyId, Valid: true}
+			params := db.CreateShareLinkParams{ID: l.Id, CreatedBy: caller}
+			revoke := db.RevokeShareLinksOfParams{CreatedBy: caller}
+			if shareGroup[l.PartyId] {
+				params.GroupID, revoke.GroupID = party, party
+			} else {
+				params.FriendID, revoke.FriendID = party, party
+			}
+			if err := q.RevokeShareLinksOf(ctx, revoke); err != nil {
+				return err
+			}
+			token, hash := linktoken.New()
+			params.TokenHash, params.TokenSealed = hash, linktoken.Seal(h.s.box, token)
+			if err := q.CreateShareLink(ctx, params); err != nil {
+				return err
+			}
+			saved.Shares = append(saved.Shares, api.CreatedLink{Id: l.Id, Token: token})
+		}
+		if err := h.s.applyRequests(ctx, q, caller, budget.ID, requests, &saved); err != nil {
+			return err
+		}
+		if len(chosen) == 0 {
+			return nil
+		}
+		for k, c := range chosen {
+			budget := uuid.NullUUID{UUID: c.id, Valid: c.id != uuid.Nil}
+			var err error
+			if k.group != uuid.Nil {
+				err = q.SetGroupBudget(ctx, db.SetGroupBudgetParams{UserID: caller, GroupID: k.group, BudgetID: budget})
+			} else {
+				err = q.SetFriendBudget(ctx, db.SetFriendBudgetParams{UserID: caller, FriendID: k.friend, BudgetID: budget})
+			}
+			if err != nil {
+				return err
+			}
+		}
+		// Accounts move to their budgets with opening balances (ADR-129).
+		return h.s.syncOpenings(ctx, q, caller, caller, false)
 	})
+	if isUniqueViolationOn(err, "links") || isUniqueViolationOn(err, "share_links") {
+		return nil, apperr.New(http.StatusConflict, "duplicate", "a link with this id exists")
+	}
 	if isUniqueViolation(err) {
 		return nil, nameTaken()
 	}
@@ -390,6 +557,16 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 	return api.SaveSplitting200JSONResponse(saved), nil
 }
 
+// newGroupIn reports whether the batch makes a group of that id.
+func newGroupIn(b *api.SplittingBatch, id uuid.UUID) bool {
+	for _, g := range b.Groups {
+		if g.Id == id {
+			return true
+		}
+	}
+	return false
+}
+
 func isAdmin(g api.Group, userID uuid.UUID) bool {
 	for _, m := range g.Members {
 		if m.UserId == userID && m.Role == api.GroupRoleAdmin {
@@ -397,4 +574,95 @@ func isAdmin(g api.Group, userID uuid.UUID) bool {
 		}
 	}
 	return false
+}
+
+// chosenBudget is a budget picked for a friend or group (ADR-129); the nil
+// id is the default budget.
+type chosenBudget struct {
+	id       uuid.UUID
+	currency string
+}
+
+// planBudgets checks the budgets the batch picks: one the caller can write
+// in, of the currency of the friend's expenses or the group's (a new
+// group takes its budget's), for a friend or group of theirs after the
+// batch.
+func (s *Service) planBudgets(ctx context.Context, caller uuid.UUID, b *api.SplittingBatch,
+	friends map[uuid.UUID]db.ListFriendsRow, groups map[uuid.UUID]api.Group,
+	isFriend func(uuid.UUID) (bool, bool), probs *problems,
+) (map[partyKey]chosenBudget, error) {
+	out := map[partyKey]chosenBudget{}
+	if len(b.Budgets) == 0 {
+		return out, nil
+	}
+	writable, err := s.q.ListWritableBudgets(ctx, caller)
+	if err != nil {
+		return nil, err
+	}
+	currencyOf := map[uuid.UUID]string{}
+	for _, w := range writable {
+		currencyOf[w.ID] = w.Currency
+	}
+	nets, err := s.q.ListNetPositions(ctx, caller)
+	if err != nil {
+		return nil, err
+	}
+	expenses := map[uuid.UUID]string{} // a friend's expenses' currency
+	for _, n := range nets {
+		if !n.GroupID.Valid {
+			expenses[n.FriendID] = n.Currency
+		}
+	}
+	def, _ := s.q.GetSplittingBudget(ctx, caller)
+	newGroup := map[uuid.UUID]bool{}
+	for _, g := range b.Groups {
+		if _, ok := groups[g.Id]; !ok {
+			newGroup[g.Id] = true
+		}
+	}
+	seen := map[uuid.UUID]bool{}
+	for _, c := range b.Budgets {
+		if seen[c.PartyId] {
+			probs.add(c.PartyId, "budget", "duplicate_id", "the budget is picked twice")
+			continue
+		}
+		seen[c.PartyId] = true
+		currency := def.Currency // null: the default budget
+		if c.BudgetId != nil {
+			cur, ok := currencyOf[*c.BudgetId]
+			if !ok {
+				probs.add(c.PartyId, "budget", "budget_not_writable", "pick a budget you can record in")
+				continue
+			}
+			currency = cur
+		}
+		g, isGroup := groups[c.PartyId]
+		_, friend := isFriend(c.PartyId)
+		var want string
+		switch {
+		case isGroup:
+			// Every member picks their own side's budget.
+			want = g.Currency
+		case newGroup[c.PartyId]:
+		case friend:
+			want = expenses[c.PartyId]
+		default:
+			probs.add(c.PartyId, "budget", "not_found", "friend or group not found")
+			continue
+		}
+		if want != "" && currency != "" && want != currency {
+			probs.add(c.PartyId, "budget", "budget_currency", "pick a budget in "+want)
+			continue
+		}
+		k := partyKey{friend: c.PartyId}
+		if isGroup || newGroup[c.PartyId] {
+			k = partyKey{group: c.PartyId}
+		}
+		chosen := chosenBudget{currency: currency}
+		if c.BudgetId != nil {
+			chosen.id = *c.BudgetId
+		}
+		out[k] = chosen
+	}
+	return out, nil
 }

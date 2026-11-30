@@ -98,13 +98,13 @@ func (h *Handlers) ChangePassword(ctx context.Context, req api.ChangePasswordReq
 func currentUser(u User) api.CurrentUser {
 	return api.CurrentUser{
 		Id: u.ID, Username: u.Username, DisplayName: u.DisplayName, Email: u.Email,
-		Role: api.InstanceRole(u.Role), Permissions: permissionsOf(roles.Role(u.Role)), HasPassword: u.PasswordHash != "",
+		Role: api.InstanceRole(u.Role), Permissions: permissionsOf(roles.Role(u.Role), roles.Settings{MembersCanInvite: u.MembersCanInvite}), HasPassword: u.PasswordHash != "",
 	}
 }
 
-func permissionsOf(r roles.Role) []api.Permission {
+func permissionsOf(r roles.Role, s roles.Settings) []api.Permission {
 	out := []api.Permission{}
-	for _, p := range r.Permissions() {
+	for _, p := range r.PermissionsWith(s) {
 		out = append(out, api.Permission(p))
 	}
 	return out

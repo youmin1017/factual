@@ -1,24 +1,39 @@
 import { Link, useNavigate } from '@tanstack/react-router'
 import { ArrowUpRightIcon, CheckIcon, LockIcon, XIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { CommandLine } from '#/components/command-line'
+import { CopyButton } from '#/components/copy-button'
 import { api } from '#/lib/api'
 import { errorCodeMessage } from '#/lib/apiError'
+import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
 import { movePane, windowDirection } from '#/lib/panes'
 import { rankCell } from '#/lib/register'
 import {
+  acceptLine,
   applyMemberPick,
+  askedUsername,
+  balanceOf,
+  budgetOptions,
+  budgetPatch,
+  budgetText,
   deleteBlocked,
   dropMember,
   expenseCount,
   insertIndex,
+  inviteLine,
+  inviteText,
+  inviteUrl,
   kindLabels,
   lockedReason,
   memberLocked,
   memberName,
   memberOptions,
   membersText,
+  newKinds,
   newPartyRow,
+  openInvite,
+  openShare,
   partyBalanceText,
   partyCellText,
   partyColumns,
@@ -30,8 +45,14 @@ import {
   partyStatus,
   placeByKind,
   registered,
+  requestOf,
+  shareLine,
+  shareText,
+  shareUrl,
   takeMember,
   toBatch,
+  uninviteLine,
+  unshareLine,
   validateParty,
 } from '#/lib/splitting'
 import { cn } from '#/lib/utils'
@@ -41,6 +62,8 @@ import { useKeyFeed } from '../register/use-key-feed'
 import type { Key, Keymap } from '#/lib/keymap'
 import type { Friend, Group } from '#/lib/split'
 import type {
+  BudgetChoice,
+  FriendRequest,
   MemberPick,
   PartyColumn,
   PartyKind,
@@ -52,7 +75,10 @@ import type { Suggestion } from '../register/cell-editor'
 
 // The 分帳 page (ADR-116): groups and friends as one grid, edited as the
 // accounts page is (ADR-108) and saved with :w in one request; gx opens a
-// friend's or group's expenses. Drafts kept locally (ADR-043).
+// friend's or group's expenses. A placeholder friend's 邀請 cell holds the
+// link that lets them register as themselves (ADR-132): :invite makes or
+// copies it, :uninvite revokes it. Drafts kept locally (ADR-043); a link's
+// token never goes into one.
 
 const ROW_HEIGHT = 32
 const GUTTER = 28
@@ -60,9 +86,12 @@ const widths: Record<PartyColumn, number> = {
   name: 160,
   kind: 64,
   members: 200,
+  budget: 112,
   count: 64,
   balance: 160,
   archived: 56,
+  invite: 168,
+  share: 112,
 }
 const stretch: Partial<Record<PartyColumn, number>> = {
   name: 0.4,
@@ -142,6 +171,12 @@ function writeDraft(rows: Array<PartyRow> | null): void {
   }
 }
 
+/** The budget a draft's saved line was recorded in (drafts from before the 帳本 column). */
+function savedBudgetOf(row: PartyRow): string | null {
+  const base = row.base as { budgetId?: string | null } | null
+  return base?.budgetId ?? null
+}
+
 /** The saved lines, with a draft's changes on top (saved lines it no longer has are kept). */
 function initialRows(
   saved: Array<PartyRow>,
@@ -150,7 +185,16 @@ function initialRows(
   if (!draft) return saved
   const fresh = new Map(saved.map((r) => [r.id, r]))
   const out: Array<PartyRow> = []
-  for (const d of draft.rows) {
+  for (const draftRow of draft.rows) {
+    // Drafts written before lines had a link or could be accepted lack them.
+    const older: Partial<PartyRow> = draftRow
+    const d: PartyRow = {
+      ...draftRow,
+      invite: older.invite ?? null,
+      accepted: older.accepted ?? false,
+      share: older.share ?? null,
+      budgetId: older.budgetId ?? savedBudgetOf(draftRow),
+    }
     if (!d.base) out.push(d)
     else {
       const now = fresh.get(d.id)
@@ -169,10 +213,18 @@ interface Props {
   me: string
   groups: Array<Group>
   friends: Array<Friend>
+  /** Open friend requests sent and received (ADR-139). */
+  requests: Array<FriendRequest>
+  /** The caller's budgets, for the 帳本 column (ADR-129). */
+  budgets: Array<BudgetChoice>
   minorUnits: number
   keymap: Keymap
-  /** Fetches the groups and friends again (after :w). */
-  reload: () => Promise<{ groups: Array<Group>; friends: Array<Friend> }>
+  /** Fetches the groups, friends and requests again (after :w). */
+  reload: () => Promise<{
+    groups: Array<Group>
+    friends: Array<Friend>
+    requests: Array<FriendRequest>
+  }>
 }
 
 /**
@@ -181,10 +233,15 @@ interface Props {
  */
 let lastSpot: { id: string; col: number } | null = null
 
+/** The `:` commands of the page, from its `?` reference. */
+const COMMANDS = commandsOf(splittingKeys)
+
 export function SplittingGrid({
   me,
   groups,
   friends,
+  requests,
+  budgets,
   minorUnits,
   keymap,
   reload,
@@ -194,7 +251,7 @@ export function SplittingGrid({
   const layout = layoutOf(room)
   const columns = partyColumns
   const [rows, setRows] = useState<Array<PartyRow>>(() =>
-    initialRows(partyRows(groups, friends, me), readDraft()),
+    initialRows(partyRows(groups, friends, me, requests), readDraft()),
   )
   const [cursor, setCursor] = useState(() => {
     const row = rows.findIndex((r) => r.id === lastSpot?.id)
@@ -214,6 +271,18 @@ export function SplittingGrid({
   const [help, setHelp] = useState(false)
   /** The members picker (ADR-120), while a group's 成員 cell is edited. */
   const [picker, setPicker] = useState<MemberPick | null>(null)
+  /**
+   * Tokens of the links made here, by link id (the server shows them once;
+   * without an encryption key it does not keep them, ADR-135). Used only
+   * while the server still lists the link open.
+   */
+  const [tokens, setTokens] = useState<ReadonlyMap<string, string>>(new Map())
+  /** The line and link last copied, for its button to show it (a new `at` each time). */
+  const [copied, setCopied] = useState<{
+    id: string
+    what: 'invite' | 'share'
+    at: number
+  } | null>(null)
 
   const gridRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -321,10 +390,120 @@ export function SplittingGrid({
     })
   }
 
+  // ---------- claim links (ADR-132)
+
+  /** A friend line's open link token: as made here, or as the server keeps it (ADR-135). */
+  function tokenOf(row: PartyRow): string | null {
+    const open = openInvite(row)
+    if (row.invite || !open) return null
+    return open.token ?? tokens.get(open.id) ?? null
+  }
+
+  /** `:invite`: a new link on :w, or the open one copied. */
+  function invite(row: PartyRow | undefined) {
+    if (!row) return
+    const result = inviteLine(row, () => crypto.randomUUID())
+    if (result === 'copy') return void copyInvite(row)
+    if (typeof result === 'string') return say(result, 'error')
+    patchRow(row.id, result)
+    say(`${row.name} 的邀請連結會在 :w 儲存後產生，並自動複製`)
+  }
+
+  /** `:uninvite`: revokes the open link (or drops the one not saved yet). */
+  function uninvite(row: PartyRow | undefined) {
+    if (!row) return
+    const result = uninviteLine(row)
+    if (typeof result === 'string') return say(result, 'error')
+    patchRow(row.id, result)
+    say(
+      result.invite
+        ? `${row.name} 的邀請連結 :w 儲存後作廢`
+        : '已取消新的邀請連結',
+    )
+  }
+
+  async function copyInvite(row: PartyRow) {
+    const token = tokenOf(row)
+    if (!token)
+      return say(
+        '伺服器沒有設定 FACTUAL_ENCRYPTION_KEY，連結只能在建立時複製；要再給就 :invite 換一條新的',
+        'error',
+      )
+    await copy(inviteUrl(window.location.origin, token), row.id, 'invite')
+  }
+
+  // ---------- share links (ADR-134)
+
+  function shareTokenOf(row: PartyRow): string | null {
+    const open = openShare(row)
+    if (row.share || !open) return null
+    return open.token ?? tokens.get(open.id) ?? null
+  }
+
+  /** `:share`: a new read-only link on :w, or the open one copied. */
+  function share(row: PartyRow | undefined) {
+    if (!row) return
+    const result = shareLine(row, me, () => crypto.randomUUID())
+    if (result === 'copy') return void copyShare(row)
+    if (typeof result === 'string') return say(result, 'error')
+    patchRow(row.id, result)
+    say(
+      `拿到分享連結的人都能看到「${row.name}」的分帳和裡面每個人的名字（包括還沒有帳號的朋友），看不到你的帳本；:w 後產生並複製`,
+    )
+  }
+
+  /** `:unshare`: revokes the open link (or drops the one not saved yet). */
+  function unshare(row: PartyRow | undefined) {
+    if (!row) return
+    const result = unshareLine(row)
+    if (typeof result === 'string') return say(result, 'error')
+    patchRow(row.id, result)
+    say(
+      result.share
+        ? `「${row.name}」的分享連結 :w 儲存後停用`
+        : '已取消新的分享連結',
+    )
+  }
+
+  async function copyShare(row: PartyRow) {
+    const token = shareTokenOf(row)
+    if (!token)
+      return say(
+        '伺服器沒有設定 FACTUAL_ENCRYPTION_KEY，連結只能在建立時複製；要再給就 :share 換一條新的',
+        'error',
+      )
+    await copy(shareUrl(window.location.origin, token), row.id, 'share')
+  }
+
+  /** Copies a line's link; its button shows the copy when it worked. */
+  async function copy(url: string, id: string, what: 'invite' | 'share') {
+    const name = what === 'share' ? '分享連結' : '邀請連結'
+    try {
+      await navigator.clipboard.writeText(url)
+      setCopied({ id, what, at: Date.now() })
+      say(`已複製${name}：${url}`)
+    } catch {
+      say(`複製不了，請自己選取：${url}`)
+    }
+  }
+
+  /** `:accept`: marks a request received to be accepted on :w (again to unmark). */
+  function accept(row: PartyRow | undefined) {
+    if (!row) return
+    const result = acceptLine(row)
+    if (typeof result === 'string') return say(result, 'error')
+    patchRow(row.id, result)
+    say(
+      result.accepted
+        ? `${row.name} 的朋友邀請會在 :w 儲存後接受`
+        : '已取消接受',
+    )
+  }
+
   // ---------- line commands
 
   function openRow(after: boolean) {
-    const kind: PartyKind = current?.kind ?? 'friend'
+    const kind: PartyKind = current?.kind === 'group' ? 'group' : 'friend'
     const row = newPartyRow(crypto.randomUUID(), kind)
     const at = insertIndex(
       rows,
@@ -341,7 +520,7 @@ export function SplittingGrid({
     say(
       kind === 'group'
         ? '輸入群組名稱；Tab 到類型（可改成朋友）、成員'
-        : '輸入朋友的名字；Tab 到類型可改成群組',
+        : '輸入朋友的名字（有帳號的朋友打 @帳號，對方接受後成為朋友）；Tab 到類型可改成群組',
     )
   }
 
@@ -400,6 +579,8 @@ export function SplittingGrid({
   /** `gx` / :open: the friend's or group's expenses. */
   function openPage(row: PartyRow | undefined) {
     if (!row) return
+    if (row.kind === 'request')
+      return say('朋友邀請還沒有分帳；接受後才有', 'error')
     if (!row.base) return say('先 :w 儲存，才能打開它的分帳', 'error')
     if (row.kind === 'friend')
       void navigate({ to: '/friends/$friendId', params: { friendId: row.id } })
@@ -416,7 +597,7 @@ export function SplittingGrid({
     if (reason) return say(reason, 'error')
     if (col === 'archived') return toggleArchived(row)
     if (col === 'members') return openMembers(row)
-    setEdit(clear ? '' : partyCellText(row, col, rows))
+    setEdit(clear || col === 'budget' ? '' : partyCellText(row, col, rows))
     setPick(0)
     setNavigated(false)
     setMode('insert')
@@ -543,9 +724,20 @@ export function SplittingGrid({
 
   function suggestions(): Array<Suggestion> {
     if (picker) return memberChoicesNow()
+    if (mode === 'insert' && current && column === 'budget')
+      return rankCell(
+        budgetOptions(current, budgets).map((b) => ({
+          value: b.name,
+          label: b.name,
+          hint: b.isDefault ? '預設' : undefined,
+        })),
+        edit,
+        budgetText(current, budgets),
+        (o) => o.value,
+      )
     if (mode !== 'insert' || !current || column !== 'kind') return []
     return rankCell(
-      (Object.keys(kindLabels) as Array<PartyKind>).map((k) => ({
+      newKinds.map((k) => ({
         value: kindLabels[k],
         label: kindLabels[k],
       })),
@@ -571,7 +763,10 @@ export function SplittingGrid({
   function commitCell(text: string): boolean {
     if (!current) return false
     opened.current = null
-    const patch = partyPatch(column, text)
+    const patch =
+      column === 'budget'
+        ? budgetPatch(current, text, budgets)
+        : partyPatch(column, text)
     if (typeof patch === 'string') {
       say(patch, 'error')
       return false
@@ -631,10 +826,17 @@ export function SplittingGrid({
     if (found.size > 0) return reportProblems(found)
     const body = toBatch(rows, me)
     const count =
+      body.requests.length +
+      body.acceptRequests.length +
+      body.declineRequests.length +
       body.friends.length +
       body.groups.length +
       body.deleteFriends.length +
-      body.deleteGroups.length
+      body.deleteGroups.length +
+      body.invites.length +
+      body.revokeInvites.length +
+      body.shares.length +
+      body.revokeShares.length
     if (count === 0) {
       say('沒有需要儲存的變更')
       return true
@@ -662,13 +864,45 @@ export function SplittingGrid({
         return false
       }
       const fresh = await reload()
-      const next = partyRows(fresh.groups, fresh.friends, me)
+      const next = partyRows(fresh.groups, fresh.friends, me, fresh.requests)
+      const friendOfLink = new Map(body.invites.map((l) => [l.id, l.friendId]))
+      const partyOfLink = new Map(body.shares.map((l) => [l.id, l.partyId]))
+      const made = new Map(tokens)
+      for (const l of [...data.invites, ...data.shares]) made.set(l.id, l.token)
       writeDraft(null)
       history.current = { undo: [], redo: [] }
+      setTokens(made)
       setRows(next)
       setProblems(new Map())
       setCursor((c) => ({ ...c, row: clamp(c.row, next.length) }))
-      say(`已儲存：${data.upserted} 個新增或修改，${data.deleted} 個刪除`)
+      const links =
+        (data.invites.length || data.revoked
+          ? `，${data.invites.length} 條邀請連結、作廢 ${data.revoked} 條`
+          : '') +
+        (data.requested || data.accepted || data.declined
+          ? `，送出 ${data.requested} 個朋友邀請、接受 ${data.accepted} 個、拒絕或收回 ${data.declined} 個`
+          : '')
+      const summary = `已儲存：${data.upserted} 個新增或修改，${data.deleted} 個刪除${links}`
+      // The first new link goes to the clipboard at once.
+      const first = data.invites.at(0)
+      const firstShare = data.shares.at(0)
+      if (!first && firstShare) {
+        await copy(
+          shareUrl(window.location.origin, firstShare.token),
+          partyOfLink.get(firstShare.id) ?? '',
+          'share',
+        )
+        if (data.shares.length > 1)
+          say(`${summary}；第一條分享連結已複製，其他的用 :share 複製`)
+      } else if (first) {
+        await copy(
+          inviteUrl(window.location.origin, first.token),
+          friendOfLink.get(first.id) ?? '',
+          'invite',
+        )
+        if (data.invites.length > 1)
+          say(`${summary}；第一條連結已複製，其他的用 :invite 複製`)
+      } else say(summary)
       return true
     } catch {
       say('無法連線至伺服器；變更仍保留在草稿裡', 'error')
@@ -679,7 +913,7 @@ export function SplittingGrid({
   }
 
   function discard() {
-    const fresh = partyRows(groups, friends, me)
+    const fresh = partyRows(groups, friends, me, requests)
     writeDraft(null)
     change(fresh)
     setProblems(new Map())
@@ -694,6 +928,11 @@ export function SplittingGrid({
     if (cmd === 'w') await save()
     else if (cmd === 'e!') discard()
     else if (cmd === 'open') openPage(current)
+    else if (cmd === 'invite') invite(current)
+    else if (cmd === 'uninvite') uninvite(current)
+    else if (cmd === 'accept') accept(current)
+    else if (cmd === 'share') share(current)
+    else if (cmd === 'unshare') unshare(current)
     else if (cmd === 'archive' || cmd === 'unarchive') {
       if (current && current.archived !== (cmd === 'archive'))
         toggleArchived(current)
@@ -1035,7 +1274,22 @@ export function SplittingGrid({
                   state={states[index]}
                   problem={problems.get(row.id)}
                   minorUnits={minorUnits}
+                  budgetName={budgetText(row, budgets)}
                   first={index > 0 && rows[index - 1].kind !== row.kind}
+                  canCopy={tokenOf(row) !== null}
+                  onCopy={() => void copyInvite(row)}
+                  canCopyShare={shareTokenOf(row) !== null}
+                  onCopyShare={() => void copyShare(row)}
+                  copiedInvite={
+                    copied?.id === row.id && copied.what === 'invite'
+                      ? copied.at
+                      : 0
+                  }
+                  copiedShare={
+                    copied?.id === row.id && copied.what === 'share'
+                      ? copied.at
+                      : 0
+                  }
                   onPick={(col, enter) => {
                     if (mode === 'insert') {
                       if (picker ? !applyMembers() : !commitCell(chosenText()))
@@ -1120,17 +1374,12 @@ export function SplittingGrid({
 
       <div className="flex h-8 shrink-0 items-center font-mono text-sm">
         {mode === 'command' ? (
-          <label className="flex w-full items-center">
-            <span className="text-kraft">:</span>
-            <input
-              autoFocus
-              value={command}
-              aria-label="指令"
-              onChange={(e) => setCommand(e.target.value)}
-              onKeyDown={feed.onTextKeyDown}
-              className="flex-1 bg-transparent px-1 outline-none"
-            />
-          </label>
+          <CommandLine
+            value={command}
+            onChange={setCommand}
+            onKeyDown={feed.onTextKeyDown}
+            commands={COMMANDS}
+          />
         ) : saving ? (
           <span className="text-muted-foreground">儲存中…</span>
         ) : line ? (
@@ -1158,7 +1407,7 @@ export function SplittingGrid({
 }
 
 function balanceOfRow(row: PartyRow): number {
-  return row.base?.balance ?? 0
+  return balanceOf(row)
 }
 
 function PartyLine({
@@ -1169,7 +1418,14 @@ function PartyLine({
   state,
   problem,
   minorUnits,
+  budgetName,
   first,
+  canCopy,
+  onCopy,
+  canCopyShare,
+  onCopyShare,
+  copiedInvite,
+  copiedShare,
   onPick,
 }: {
   row: PartyRow
@@ -1179,8 +1435,19 @@ function PartyLine({
   state: PartyStatus
   problem: PartyProblem | undefined
   minorUnits: number
+  /** The 帳本 cell: the budget the line is recorded in. */
+  budgetName: string
   /** The first line of its kind after the other kind's: a rule above it. */
   first: boolean
+  /** Whether the line's claim link can be copied. */
+  canCopy: boolean
+  onCopy: () => void
+  /** Whether the line's share link can be copied. */
+  canCopyShare: boolean
+  onCopyShare: () => void
+  /** When the line's links were last copied (0: not just now), for the buttons. */
+  copiedInvite: number
+  copiedShare: number
   onPick: (col: number, enter: boolean) => void
 }) {
   const marker = problem
@@ -1197,13 +1464,23 @@ function PartyLine({
         return (
           <span key={c} data-col={col} className={cn(cell, bad)}>
             <span className="truncate">{row.name}</span>
+            {requestOf(row) && (
+              <span className="ml-2 shrink-0 font-mono text-xs text-muted-foreground">
+                @{requestOf(row)?.username}
+              </span>
+            )}
+            {askedUsername(row) !== null && (
+              <span className="ml-2 shrink-0 text-xs text-muted-foreground">
+                朋友邀請
+              </span>
+            )}
             {registered(row) && (
               <span className="ml-2 shrink-0 text-xs text-muted-foreground">
                 有帳號
               </span>
             )}
             {/* The mouse's way to the expenses, as gx is the keyboard's. */}
-            {row.base && !row.deleted && (
+            {row.base && row.kind !== 'request' && !row.deleted && (
               <Link
                 {...(row.kind === 'friend'
                   ? { to: '/friends/$friendId', params: { friendId: row.id } }
@@ -1252,6 +1529,19 @@ function PartyLine({
             )}
           </span>
         )
+      case 'budget':
+        return (
+          <span key={c} data-col={col} className={cn(cell, bad)}>
+            <span
+              className={cn(
+                'truncate',
+                (budgetName === '—' || !row.budgetId) && muted,
+              )}
+            >
+              {budgetName}
+            </span>
+          </span>
+        )
       case 'count':
         return (
           <span
@@ -1263,7 +1553,7 @@ function PartyLine({
               muted,
             )}
           >
-            {row.base ? expenseCount(row) : ''}
+            {row.base && row.kind !== 'request' ? expenseCount(row) : ''}
           </span>
         )
       case 'balance':
@@ -1274,7 +1564,7 @@ function PartyLine({
             className={cn(
               cell,
               'amount justify-end',
-              !row.base || row.deleted
+              !row.base || row.deleted || row.kind === 'request'
                 ? muted
                 : balance > 0
                   ? 'text-positive'
@@ -1286,6 +1576,48 @@ function PartyLine({
             {row.base ? partyBalanceText(row, minorUnits) : ''}
           </span>
         )
+      case 'invite':
+        return (
+          <span
+            key={c}
+            data-col={col}
+            className={cn(cell, 'gap-2', muted, bad)}
+          >
+            <span className="truncate">{inviteText(row)}</span>
+            {/* The mouse's way to copy, as :invite is the keyboard's. */}
+            {canCopy && !row.deleted && (
+              <CopyButton
+                title="複製邀請連結（:invite）"
+                copied={copiedInvite}
+                onCopy={() => {
+                  onPick(col, false)
+                  onCopy()
+                }}
+              />
+            )}
+          </span>
+        )
+      case 'share':
+        return (
+          <span
+            key={c}
+            data-col={col}
+            className={cn(cell, 'gap-2', muted, bad)}
+          >
+            <span className="truncate">{shareText(row)}</span>
+            {/* The mouse's way to copy, as :share is the keyboard's. */}
+            {canCopyShare && !row.deleted && (
+              <CopyButton
+                title="複製分享連結（:share）"
+                copied={copiedShare}
+                onCopy={() => {
+                  onPick(col, false)
+                  onCopyShare()
+                }}
+              />
+            )}
+          </span>
+        )
       case 'archived':
         return (
           <span
@@ -1293,7 +1625,7 @@ function PartyLine({
             data-col={col}
             className={cn(cell, 'justify-center', muted, bad)}
           >
-            {row.kind === 'friend' ? (
+            {row.kind !== 'group' ? (
               '—'
             ) : row.archived ? (
               <CheckIcon

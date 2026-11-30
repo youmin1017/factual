@@ -28,4 +28,5 @@ type OidcProvider struct {
 	UpdatedBy    pgtype.UUID
 	Kind         string
 	Icon         string
+	TrustEmail   bool
 }

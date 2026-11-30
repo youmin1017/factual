@@ -5,8 +5,10 @@ import {
   RedoIcon,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { CommandLine } from '#/components/command-line'
 import { api } from '#/lib/api'
 import { errorCodeMessage } from '#/lib/apiError'
+import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
 import { movePane, windowDirection } from '#/lib/panes'
 import {
@@ -206,6 +208,9 @@ function initialRows(
   }
   return [...fresh, ...saved]
 }
+
+/** The `:` commands of the page, from its `?` reference. */
+const COMMANDS = commandsOf(scheduleKeys)
 
 export function ScheduleGrid({
   budgetId,
@@ -1502,17 +1507,12 @@ export function ScheduleGrid({
 
       <div className="flex h-8 shrink-0 items-center font-mono text-sm">
         {mode === 'command' ? (
-          <label className="flex w-full items-center">
-            <span className="text-kraft">:</span>
-            <input
-              autoFocus
-              value={command}
-              aria-label="指令"
-              onChange={(e) => setCommand(e.target.value)}
-              onKeyDown={feed.onTextKeyDown}
-              className="flex-1 bg-transparent px-1 outline-none"
-            />
-          </label>
+          <CommandLine
+            value={command}
+            onChange={setCommand}
+            onKeyDown={feed.onTextKeyDown}
+            commands={COMMANDS}
+          />
         ) : saving ? (
           <span className="text-muted-foreground">儲存中…</span>
         ) : line ? (

@@ -36,6 +36,17 @@ export function oidcLoginUrl(code: string, redirect: string): string {
   return `/api/auth/oidc/${encodeURIComponent(code)}/login?redirect=${encodeURIComponent(redirect)}`
 }
 
+/** Where the browser goes to register through a join or claim link with an identity (ADR-132). */
+export function oidcJoinUrl(
+  code: string,
+  token: string,
+  username: string,
+  displayName: string,
+): string {
+  const query = new URLSearchParams({ token, username, displayName })
+  return `/api/auth/oidc/${encodeURIComponent(code)}/join?${query.toString()}`
+}
+
 /** Where the browser goes to link an identity to the logged-in user. */
 export function oidcLinkUrl(code: string): string {
   return `/api/auth/oidc/${encodeURIComponent(code)}/link`

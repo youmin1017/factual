@@ -1,6 +1,7 @@
 import { EllipsisIcon, LockIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Amount } from '#/components/amount'
+import { CommandLine } from '#/components/command-line'
 import { CellEditor, eraseBeforeCaret } from '#/components/register/cell-editor'
 import { KeyHelp, budgetKeys } from '#/components/register/key-help'
 import { useKeyFeed } from '#/components/register/use-key-feed'
@@ -27,6 +28,7 @@ import {
   siblingsOf,
   topDown,
 } from '#/lib/budget-month'
+import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
 import { amountInputValue, formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
@@ -137,6 +139,10 @@ export type LineAction =
  * `p` act on the cursor's column. Every change waits in the page's buffer
  * until :w saves them all (ADR-109); `u` and Ctrl-r undo and redo in it.
  */
+
+/** The `:` commands of the page, from its `?` reference. */
+const COMMANDS = commandsOf(budgetKeys)
+
 export function BudgetGrid({
   months,
   categories,
@@ -1784,19 +1790,13 @@ export function BudgetGrid({
       {/* The command line, under the buffer like Vim's. */}
       <div className="flex h-8 shrink-0 items-center font-mono text-sm">
         {mode === 'command' ? (
-          <label className="flex w-full items-center">
-            <span className="text-kraft">
-              :{commandLines.current ? "'<,'>" : ''}
-            </span>
-            <input
-              autoFocus
-              value={command}
-              aria-label="指令"
-              onChange={(e) => setCommand(e.target.value)}
-              onKeyDown={feed.onTextKeyDown}
-              className="flex-1 bg-transparent px-1 outline-none"
-            />
-          </label>
+          <CommandLine
+            value={command}
+            onChange={setCommand}
+            onKeyDown={feed.onTextKeyDown}
+            commands={COMMANDS}
+            prompt={`:${commandLines.current ? "'<,'>" : ''}`}
+          />
         ) : saving ? (
           <span className="text-muted-foreground">儲存中…</span>
         ) : message ? (

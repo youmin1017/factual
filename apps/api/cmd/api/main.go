@@ -80,7 +80,7 @@ func run() error {
 	go identitySvc.RunCleanup(ctx, time.Hour)
 
 	cal := calendar.New(pool)
-	ledgerSvc := ledger.New(pool, cal)
+	ledgerSvc := ledger.New(pool, cal, box)
 	go ledgerSvc.RunScheduler(ctx, time.Hour)
 
 	web := webui.FS()

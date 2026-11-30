@@ -231,7 +231,7 @@ func (h *Handlers) SaveGroupExpenses(ctx context.Context, req api.SaveGroupExpen
 	if g.Archived {
 		return nil, apperr.New(http.StatusConflict, "group_archived", "unarchive the group to change its expenses")
 	}
-	budget, err := h.s.splittingBudget(ctx, caller)
+	budget, err := h.s.partyBudget(ctx, caller, partyKey{group: g.Id})
 	if err != nil {
 		return nil, err
 	}
@@ -257,9 +257,8 @@ func (h *Handlers) SaveGroupExpenses(ctx context.Context, req api.SaveGroupExpen
 			if g.AccountId != nil && g.BudgetId != nil && *g.BudgetId == budget.ID {
 				return *g.AccountId, nil
 			}
-			return q.CreateGroupAccount(ctx, db.CreateGroupAccountParams{
-				BudgetID: budget.ID, Name: g.Name, GroupID: uuid.NullUUID{UUID: g.Id, Valid: true},
-			})
+			// A name made unique among the budget's accounts (ADR-129).
+			return h.s.splittingAccount(ctx, q, budget.ID, partyKey{group: g.Id})
 		},
 	}
 	saved, probs, err := h.s.saveExpenses(ctx, caller, budget, place, *req.Body)
@@ -364,6 +363,10 @@ func (s *Service) groups(ctx context.Context, userID uuid.UUID, id *uuid.UUID) (
 	if err != nil {
 		return nil, err
 	}
+	shares, err := s.shareLinks(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 	byGroup := map[uuid.UUID][]api.GroupMember{}
 	for _, m := range members {
 		byGroup[m.GroupID] = append(byGroup[m.GroupID], api.GroupMember{
@@ -380,7 +383,7 @@ func (s *Service) groups(ctx context.Context, userID uuid.UUID, id *uuid.UUID) (
 		out = append(out, api.Group{
 			Id: r.ID, Name: r.Name, Currency: r.Currency, Archived: r.Archived, CreatedBy: r.CreatedBy,
 			Members: ms, BudgetId: idPtr(r.BudgetID), AccountId: idPtr(r.AccountID), Balance: r.Balance,
-			ExpenseCount: r.ExpenseCount,
+			ExpenseCount: r.ExpenseCount, Share: shares.groups[r.ID],
 		})
 	}
 	return out, nil

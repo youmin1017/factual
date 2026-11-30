@@ -13,7 +13,13 @@ export type ProviderKind = Schemas['OidcProviderKind']
 export type ProviderBatch = Schemas['OidcProviderBatch']
 export type ProviderUpsert = Schemas['OidcProviderUpsert']
 
-export type ProviderColumn = 'name' | 'kind' | 'code' | 'icon' | 'enabled'
+export type ProviderColumn =
+  | 'name'
+  | 'kind'
+  | 'code'
+  | 'icon'
+  | 'enabled'
+  | 'trust'
 
 export const providerColumns: Array<ProviderColumn> = [
   'name',
@@ -21,6 +27,7 @@ export const providerColumns: Array<ProviderColumn> = [
   'code',
   'icon',
   'enabled',
+  'trust',
 ]
 
 export const providerLabels: Record<ProviderColumn, string> = {
@@ -29,6 +36,7 @@ export const providerLabels: Record<ProviderColumn, string> = {
   code: 'ID',
   icon: '圖示',
   enabled: '啟用',
+  trust: '信任 email',
 }
 
 /**
@@ -69,6 +77,8 @@ export interface ProviderRow {
   icon: string
   clientId: string
   enabled: boolean
+  /** Whether the provider's verified emails register approved addresses (ADR-133). */
+  trustEmail: boolean
   /** The OIDC issuer, or GitHub's or Discord's address. */
   issuer: string
   /** A new client secret typed; '' keeps the stored one. Never kept in drafts. */
@@ -234,6 +244,7 @@ export function rowFromProvider(p: Provider): ProviderRow {
     icon: p.icon,
     clientId: p.clientId,
     enabled: p.enabled,
+    trustEmail: p.trustEmail,
     issuer: p.issuer,
     secret: '',
     scopes: p.scopes,
@@ -260,6 +271,7 @@ export function newProviderRow(id: string): ProviderRow {
     icon: '',
     clientId: '',
     enabled: true,
+    trustEmail: false,
     issuer: '',
     secret: '',
     scopes: [],
@@ -276,6 +288,7 @@ function inputOf(row: ProviderRow): string {
     icon: row.icon,
     clientId: row.clientId.trim(),
     enabled: row.enabled,
+    trustEmail: row.trustEmail,
     issuer: row.issuer.trim(),
     secret: row.secret,
     scopes: row.scopes,
@@ -305,6 +318,7 @@ export function toUpsert(row: ProviderRow, sort: number): ProviderUpsert {
     icon: row.icon,
     sort,
     enabled: row.enabled,
+    trustEmail: row.trustEmail,
     remark: row.remark.trim(),
   }
 }
@@ -424,6 +438,8 @@ export function providerCellText(
       return row.icon
     case 'enabled':
       return row.enabled ? '啟用' : '停用'
+    case 'trust':
+      return row.trustEmail ? '信任' : '不信任'
   }
 }
 
@@ -468,6 +484,8 @@ export function providerPatch(
     }
     case 'enabled':
       return { ...row, enabled: !row.enabled }
+    case 'trust':
+      return { ...row, trustEmail: !row.trustEmail }
   }
 }
 

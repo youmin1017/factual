@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"factual/apps/api/internal/domain/ledger/internal/db"
+	"factual/apps/api/internal/secretbox"
 	"factual/apps/api/internal/shared/apperr"
 )
 
@@ -61,13 +62,15 @@ type Service struct {
 	pool *pgxpool.Pool
 	q    *db.Queries
 	cal  Calendar
-	now  func() time.Time
+	// box seals the tokens of the links that claim a placeholder (ADR-135).
+	box *secretbox.Box
+	now func() time.Time
 }
 
 // New builds the service on the app database; cal says which days are off
-// for schedules (ADR-087).
-func New(pool *pgxpool.Pool, cal Calendar) *Service {
-	return &Service{pool: pool, q: db.New(pool), cal: cal, now: time.Now}
+// for schedules (ADR-087), box keeps claim links' tokens (nil: not kept).
+func New(pool *pgxpool.Pool, cal Calendar, box *secretbox.Box) *Service {
+	return &Service{pool: pool, q: db.New(pool), cal: cal, box: box, now: time.Now}
 }
 
 // SetClock replaces the clock that says what day it is (tests).
@@ -109,6 +112,12 @@ func isNoRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }
 func isForeignKeyViolation(err error) bool {
 	var pe *pgconn.PgError
 	return errors.As(err, &pe) && pe.Code == "23503"
+}
+
+// isUniqueViolationOn reports whether err is a duplicate key of the table.
+func isUniqueViolationOn(err error, table string) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && pe.Code == "23505" && pe.TableName == table
 }
 
 func notFound(what string) error {

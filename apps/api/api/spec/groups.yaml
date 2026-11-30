@@ -13,9 +13,13 @@ paths:
         New friends are placeholders (ADR-104) with a friend account in the
         caller's default budget; a group's members are friends, new ones of
         the same batch included, and replace its members (the caller stays
-        its admin). Applied in that order: friends, groups, deleted groups,
-        deleted friends. All or nothing, with problems reported per friend or
-        group (ADR-044); `name_taken` (409) when two accounts of the budget
+        its admin). New claim links let a placeholder the caller added
+        register as themselves (one open link each, ADR-132; their tokens
+        are returned once); revoking one ends it. Friend requests to
+        registered users go by exact username and are accepted or declined
+        here too (ADR-139). Applied in that order: friends, groups, deleted
+        groups, deleted friends (with their links), links, requests. All or nothing, with problems reported per friend, group or
+        link (ADR-044); `name_taken` (409) when two accounts of the budget
         would have one name.
       x-auth: authenticated
       requestBody:
@@ -253,7 +257,7 @@ schemas:
 
   SplittingBatch:
     type: object
-    required: [friends, deleteFriends, groups, deleteGroups]
+    required: [friends, deleteFriends, groups, deleteGroups, invites, revokeInvites, requests, acceptRequests, declineRequests, shares, revokeShares, budgets]
     properties:
       friends:
         type: array
@@ -277,10 +281,112 @@ schemas:
         items:
           type: string
           format: uuid
+      invites:
+        type: array
+        maxItems: 100
+        description: New links for placeholder friends the caller added to claim (ADR-132).
+        items:
+          $ref: '#/schemas/InviteUpsert'
+      revokeInvites:
+        type: array
+        maxItems: 100
+        description: Open claim links to revoke, by id.
+        items:
+          type: string
+          format: uuid
+      requests:
+        type: array
+        maxItems: 100
+        description: |
+          Friend requests to registered users, by exact username (ADR-139);
+          one to someone who already asked the caller accepts theirs.
+        items:
+          $ref: '#/schemas/FriendRequestInput'
+      acceptRequests:
+        type: array
+        maxItems: 100
+        description: Requests received to accept, by the user who sent them.
+        items:
+          type: string
+          format: uuid
+      declineRequests:
+        type: array
+        maxItems: 100
+        description: Requests received to decline, or sent to withdraw, by the other user.
+        items:
+          type: string
+          format: uuid
+      shares:
+        type: array
+        maxItems: 100
+        description: |
+          New read-only links of a group (its admin) or of the caller's
+          splitting with a friend (ADR-134); one replaces the open one.
+        items:
+          $ref: './shares.yaml#/schemas/ShareUpsert'
+      revokeShares:
+        type: array
+        maxItems: 100
+        description: Open share links to revoke, by id.
+        items:
+          type: string
+          format: uuid
+      budgets:
+        type: array
+        maxItems: 500
+        description: |
+          Which budget the caller's side with a friend or in a group is
+          recorded in (ADR-129), new friends and groups of the batch
+          included; a budget they can write in, of the group's currency (a
+          friend's: of the expenses with them). Moving one that has
+          transactions opens its account in the new budget with the net
+          position and closes the old one with its history.
+        items:
+          $ref: '#/schemas/PartyBudget'
+
+  PartyBudget:
+    type: object
+    required: [partyId, budgetId]
+    properties:
+      partyId:
+        type: string
+        format: uuid
+        description: The friend or the group.
+      budgetId:
+        type: string
+        format: uuid
+        nullable: true
+        description: The budget; null for the caller's default budget.
+
+  FriendRequestInput:
+    type: object
+    required: [id, username]
+    properties:
+      id:
+        type: string
+        format: uuid
+        description: The line's id, chosen by the client; problems are reported under it.
+      username:
+        type: string
+        minLength: 1
+        maxLength: 64
+
+  InviteUpsert:
+    type: object
+    required: [id, friendId]
+    properties:
+      id:
+        type: string
+        format: uuid
+        description: The link's id, chosen by the client.
+      friendId:
+        type: string
+        format: uuid
+        description: The placeholder friend it makes a user of (new ones of the batch too).
 
   SplittingBatchSaved:
     type: object
-    required: [upserted, deleted]
+    required: [upserted, deleted, invites, revoked, requested, accepted, declined, shares]
     properties:
       upserted:
         type: integer
@@ -288,6 +394,29 @@ schemas:
       deleted:
         type: integer
         format: int32
+      invites:
+        type: array
+        description: The new links' tokens, shown once.
+        items:
+          $ref: './users.yaml#/schemas/CreatedLink'
+      revoked:
+        type: integer
+        format: int32
+      requested:
+        type: integer
+        format: int32
+      accepted:
+        type: integer
+        format: int32
+        description: Requests accepted, those a new request answered included.
+      declined:
+        type: integer
+        format: int32
+      shares:
+        type: array
+        description: The new share links' tokens (the page is /s/<token>).
+        items:
+          $ref: './users.yaml#/schemas/CreatedLink'
 
   GroupRole:
     type: string
@@ -322,8 +451,13 @@ schemas:
 
   Group:
     type: object
-    required: [id, name, currency, archived, createdBy, members, budgetId, accountId, balance, expenseCount]
+    required: [id, name, currency, archived, createdBy, members, budgetId, accountId, balance, expenseCount, share]
     properties:
+      share:
+        allOf:
+          - $ref: './shares.yaml#/schemas/ShareLink'
+        nullable: true
+        description: The group's open read-only link (ADR-134); only its admin sees it.
       id:
         type: string
         format: uuid
@@ -346,7 +480,7 @@ schemas:
         type: string
         format: uuid
         nullable: true
-        description: The caller's default budget, which holds the group account.
+        description: The budget the caller's membership is recorded in (ADR-129; their default budget unless they chose another), which holds the group account.
       accountId:
         type: string
         format: uuid

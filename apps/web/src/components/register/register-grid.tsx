@@ -8,9 +8,11 @@ import {
   SplitIcon,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { CommandLine } from '#/components/command-line'
 import { api } from '#/lib/api'
 import { errorCodeMessage } from '#/lib/apiError'
 import { billingText, deferPlan } from '#/lib/card'
+import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
 import { formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
@@ -42,7 +44,7 @@ import {
 import { installmentPlan, scheduleFromRow } from '#/lib/schedules'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from './cell-editor'
-import { KeyHelp } from './key-help'
+import { KeyHelp, registerKeys } from './key-help'
 import { SplitEditor } from './split-editor'
 import { useKeyFeed } from './use-key-feed'
 import type { CardStatements } from '#/lib/card'
@@ -277,6 +279,9 @@ function initialRows(
   }
   return { rows: [...fresh, ...saved], conflicts }
 }
+
+/** The `:` commands of the page, from its `?` reference. */
+const COMMANDS = commandsOf(registerKeys)
 
 export function RegisterGrid({
   budgetId,
@@ -2028,17 +2033,12 @@ export function RegisterGrid({
       {/* The command line, under the buffer like Vim's. */}
       <div className="flex h-8 shrink-0 items-center font-mono text-sm">
         {mode === 'command' ? (
-          <label className="flex w-full items-center">
-            <span className="text-kraft">:</span>
-            <input
-              autoFocus
-              value={command}
-              aria-label="指令"
-              onChange={(e) => setCommand(e.target.value)}
-              onKeyDown={feed.onTextKeyDown}
-              className="flex-1 bg-transparent px-1 outline-none"
-            />
-          </label>
+          <CommandLine
+            value={command}
+            onChange={setCommand}
+            onKeyDown={feed.onTextKeyDown}
+            commands={COMMANDS}
+          />
         ) : saving ? (
           <span className="text-muted-foreground">儲存中…</span>
         ) : line ? (

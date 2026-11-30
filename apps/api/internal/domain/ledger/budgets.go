@@ -67,8 +67,23 @@ func (h *Handlers) CreateBudget(ctx context.Context, req api.CreateBudgetRequest
 		}); err != nil {
 			return err
 		}
-		return seedCategories(ctx, q, id, b.StarterCategories)
+		if err := seedCategories(ctx, q, id, b.StarterCategories); err != nil {
+			return err
+		}
+		// The first budget of a claimed placeholder (ADR-132) opens its
+		// friend and group accounts from the shared expenses so far (ADR-105).
+		def, err := q.GetSplittingBudget(ctx, userID)
+		if err != nil || def.ID != id {
+			return err
+		}
+		if err := checkSplittingCurrency(ctx, q, userID, b.Currency); err != nil {
+			return err
+		}
+		return h.s.syncOpenings(ctx, q, userID, userID, false)
 	})
+	if _, ok := apperr.As(err); ok {
+		return nil, err
+	}
 	if err != nil {
 		return nil, apperr.FromDB(err)
 	}
