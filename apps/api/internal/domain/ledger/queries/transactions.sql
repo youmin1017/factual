@@ -26,9 +26,11 @@ select id, on_budget, (closed_at is not null)::boolean as closed,
 -- name: ListTransactionShapes :many
 -- What a transaction generated from a shared expense says, to tell a register
 -- edit that only clears or recategorizes it from one that changes it.
-select t.id, t.date, t.note, e.account_id, (e.category_id is not null)::boolean as categorized, e.amount
+select t.id, t.date, t.note, e.account_id, (e.category_id is not null)::boolean as categorized, e.amount,
+       (a.kind = 'suspense')::boolean as suspense
   from transactions t
   join entries e on e.transaction_id = t.id
+  join accounts a on a.id = e.account_id
  where t.id = any(sqlc.arg(ids)::uuid[]);
 
 -- name: ListCategoryRefs :many

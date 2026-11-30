@@ -123,7 +123,7 @@ func (h *Handlers) UpdateAccount(ctx context.Context, req api.UpdateAccountReque
 	if err != nil {
 		return nil, err
 	}
-	if cur.Kind == db.AccountKindFriend {
+	if splittingAccountKind(cur.Kind) {
 		return nil, friendAccount()
 	}
 	if b.Closed && !cur.Closed && cur.Balance != 0 {
@@ -166,7 +166,7 @@ func (h *Handlers) DeleteAccount(ctx context.Context, req api.DeleteAccountReque
 	if err != nil {
 		return nil, err
 	}
-	if cur.Kind == db.AccountKindFriend {
+	if splittingAccountKind(cur.Kind) {
 		return nil, friendAccount()
 	}
 	if cur.HasActivity {
@@ -266,7 +266,7 @@ func (s *Service) account(ctx context.Context, budgetID, id uuid.UUID) (api.Acco
 func accountResponse(r db.GetAccountRow) api.Account {
 	return api.Account{
 		Id: r.ID, Name: r.Name, Kind: api.AccountKind(r.Kind), OnBudget: r.OnBudget, Closed: r.Closed,
-		SortOrder: r.SortOrder, Balance: r.Balance, ClearedBalance: r.ClearedBalance, HasActivity: r.HasActivity,
+		SortOrder: r.SortOrder, Balance: r.Balance, ClearedBalance: r.ClearedBalance, HasActivity: r.HasActivity, ReviewCount: r.ReviewCount,
 		FriendId: idPtr(r.FriendUserID), GroupId: idPtr(r.GroupID),
 	}
 }
@@ -276,4 +276,10 @@ func accountResponse(r db.GetAccountRow) api.Account {
 // (ADR-106).
 func friendAccount() error {
 	return apperr.New(http.StatusConflict, "friend_account", "a friend account is changed on the friend's page")
+}
+
+// splittingAccountKind reports whether an account is kept by splitting, not
+// by hand: a friend or group account, or the suspense account (ADR-038).
+func splittingAccountKind(k db.AccountKind) bool {
+	return k == db.AccountKindFriend || k == db.AccountKindSuspense
 }

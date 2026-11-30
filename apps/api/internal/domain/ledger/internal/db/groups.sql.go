@@ -13,8 +13,29 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const acceptGroupInvite = `-- name: AcceptGroupInvite :execrows
+update group_members set pending = false, joined_at = now()
+ where group_id = $1 and user_id = $2 and pending
+`
+
+type AcceptGroupInviteParams struct {
+	GroupID uuid.UUID
+	UserID  uuid.UUID
+}
+
+func (q *Queries) AcceptGroupInvite(ctx context.Context, arg AcceptGroupInviteParams) (int64, error) {
+	result, err := q.db.Exec(ctx, acceptGroupInvite, arg.GroupID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const addGroupMember = `-- name: AddGroupMember :exec
-insert into group_members (group_id, user_id, role) values ($1, $2, $3)
+insert into group_members (group_id, user_id, role, pending)
+values ($1, $2, $3,
+        $3::group_role <> 'admin'
+        and exists (select 1 from users u where u.id = $2 and u.username is not null))
 `
 
 type AddGroupMemberParams struct {
@@ -23,6 +44,8 @@ type AddGroupMemberParams struct {
 	Role    GroupRole
 }
 
+// A registered user other than the admin is invited until they accept
+// (M15); placeholders cannot answer and are members at once.
 func (q *Queries) AddGroupMember(ctx context.Context, arg AddGroupMemberParams) error {
 	_, err := q.db.Exec(ctx, addGroupMember, arg.GroupID, arg.UserID, arg.Role)
 	return err
@@ -85,6 +108,23 @@ func (q *Queries) CreateGroupWithID(ctx context.Context, arg CreateGroupWithIDPa
 		arg.CreatedBy,
 	)
 	return err
+}
+
+const declineGroupInvite = `-- name: DeclineGroupInvite :execrows
+delete from group_members where group_id = $1 and user_id = $2 and pending
+`
+
+type DeclineGroupInviteParams struct {
+	GroupID uuid.UUID
+	UserID  uuid.UUID
+}
+
+func (q *Queries) DeclineGroupInvite(ctx context.Context, arg DeclineGroupInviteParams) (int64, error) {
+	result, err := q.db.Exec(ctx, declineGroupInvite, arg.GroupID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteGroup = `-- name: DeleteGroup :exec
@@ -201,7 +241,7 @@ func (q *Queries) GetUsersExist(ctx context.Context, ids []uuid.UUID) ([]uuid.UU
 
 const listGroupExpenses = `-- name: ListGroupExpenses :many
 select se.id, se.kind, se.date, se.description, se.note, se.currency, se.total_amount,
-       se.orig_currency, se.orig_amount, se.fx_rate, se.split_method, se.created_by
+       se.orig_currency, se.orig_amount, se.fx_rate, se.split_method, se.created_by, se.updated_by
   from shared_expenses se
  where se.group_id = $1 and se.deleted_at is null
  order by se.date, se.created_at, se.id
@@ -220,6 +260,7 @@ type ListGroupExpensesRow struct {
 	FxRate       pgtype.Numeric
 	SplitMethod  SplitMethod
 	CreatedBy    uuid.UUID
+	UpdatedBy    uuid.NullUUID
 }
 
 func (q *Queries) ListGroupExpenses(ctx context.Context, groupID uuid.NullUUID) ([]ListGroupExpensesRow, error) {
@@ -244,6 +285,51 @@ func (q *Queries) ListGroupExpenses(ctx context.Context, groupID uuid.NullUUID) 
 			&i.FxRate,
 			&i.SplitMethod,
 			&i.CreatedBy,
+			&i.UpdatedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGroupInvites = `-- name: ListGroupInvites :many
+select g.id, g.name, g.currency, c.display_name as invited_by, gm.joined_at
+  from group_members gm
+  join groups g on g.id = gm.group_id
+  join users c on c.id = g.created_by
+ where gm.user_id = $1 and gm.pending and gm.left_at is null and g.archived_at is null
+ order by gm.joined_at desc, g.id
+`
+
+type ListGroupInvitesRow struct {
+	ID        uuid.UUID
+	Name      string
+	Currency  string
+	InvitedBy string
+	JoinedAt  time.Time
+}
+
+// The groups the user is invited to and has not answered.
+func (q *Queries) ListGroupInvites(ctx context.Context, userID uuid.UUID) ([]ListGroupInvitesRow, error) {
+	rows, err := q.db.Query(ctx, listGroupInvites, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListGroupInvitesRow
+	for rows.Next() {
+		var i ListGroupInvitesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Currency,
+			&i.InvitedBy,
+			&i.JoinedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -256,7 +342,7 @@ func (q *Queries) ListGroupExpenses(ctx context.Context, groupID uuid.NullUUID) 
 }
 
 const listGroupMembers = `-- name: ListGroupMembers :many
-select gm.group_id, u.id as user_id, u.display_name, (u.username is null)::boolean as placeholder, gm.role,
+select gm.group_id, u.id as user_id, u.display_name, (u.username is null)::boolean as placeholder, gm.role, gm.pending,
        coalesce((select sum(p.amount) from shared_expense_payers p
                    join shared_expenses se on se.id = p.expense_id
                   where se.group_id = gm.group_id and se.deleted_at is null and p.user_id = u.id), 0)::bigint as paid,
@@ -279,6 +365,7 @@ type ListGroupMembersRow struct {
 	DisplayName string
 	Placeholder bool
 	Role        GroupRole
+	Pending     bool
 	Paid        int64
 	Share       int64
 	InUse       bool
@@ -301,6 +388,7 @@ func (q *Queries) ListGroupMembers(ctx context.Context, groupIds []uuid.UUID) ([
 			&i.DisplayName,
 			&i.Placeholder,
 			&i.Role,
+			&i.Pending,
 			&i.Paid,
 			&i.Share,
 			&i.InUse,
@@ -317,13 +405,13 @@ func (q *Queries) ListGroupMembers(ctx context.Context, groupIds []uuid.UUID) ([
 
 const listGroups = `-- name: ListGroups :many
 
-select g.id, g.name, g.currency, (g.archived_at is not null)::boolean as archived, g.created_by,
+select g.id, g.name, g.currency, (g.archived_at is not null)::boolean as archived, g.created_by, g.edit_policy,
        b.id as budget_id, a.id as account_id,
        coalesce(ab.balance, 0)::bigint as balance,
        (select count(*) from shared_expenses se
          where se.group_id = g.id and se.deleted_at is null)::integer as expense_count
   from users me
-  join group_members gm on gm.user_id = me.id and gm.left_at is null
+  join group_members gm on gm.user_id = me.id and gm.left_at is null and not gm.pending
   join groups g on g.id = gm.group_id
   -- The caller's membership's budget (ADR-129), or their default budget.
   left join budgets b on b.id = coalesce(gm.budget_id, me.default_budget_id)
@@ -345,6 +433,7 @@ type ListGroupsRow struct {
 	Currency     string
 	Archived     bool
 	CreatedBy    uuid.UUID
+	EditPolicy   string
 	BudgetID     uuid.NullUUID
 	AccountID    uuid.NullUUID
 	Balance      int64
@@ -371,6 +460,7 @@ func (q *Queries) ListGroups(ctx context.Context, arg ListGroupsParams) ([]ListG
 			&i.Currency,
 			&i.Archived,
 			&i.CreatedBy,
+			&i.EditPolicy,
 			&i.BudgetID,
 			&i.AccountID,
 			&i.Balance,
@@ -468,5 +558,20 @@ type SetGroupArchivedParams struct {
 
 func (q *Queries) SetGroupArchived(ctx context.Context, arg SetGroupArchivedParams) error {
 	_, err := q.db.Exec(ctx, setGroupArchived, arg.Archived, arg.ID)
+	return err
+}
+
+const setGroupEditPolicy = `-- name: SetGroupEditPolicy :exec
+update groups set edit_policy = $1 where id = $2
+`
+
+type SetGroupEditPolicyParams struct {
+	EditPolicy string
+	ID         uuid.UUID
+}
+
+// Who may change the group's expenses (ADR-128).
+func (q *Queries) SetGroupEditPolicy(ctx context.Context, arg SetGroupEditPolicyParams) error {
+	_, err := q.db.Exec(ctx, setGroupEditPolicy, arg.EditPolicy, arg.ID)
 	return err
 }

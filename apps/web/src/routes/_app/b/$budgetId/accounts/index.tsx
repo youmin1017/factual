@@ -1,14 +1,16 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, createFileRoute } from '@tanstack/react-router'
+import { createFileRoute } from '@tanstack/react-router'
 import { useState } from 'react'
 import { AccountGrid } from '#/components/accounts/account-grid'
 import { Amount } from '#/components/amount'
 import { AlignStep } from '#/components/loans/loan-dialog'
+import { PageTitle } from '#/components/page-title'
 import { apiErrorMessage } from '#/lib/apiError'
 import {
   accountsQuery,
   categoriesQuery,
   loanQuery,
+  splittingKind,
   summaryQuery,
 } from '#/lib/budget'
 import { checkGap } from '#/lib/loan'
@@ -47,7 +49,7 @@ function AccountsPage() {
   if (!accounts.data) {
     return <p className="text-sm text-muted-foreground">載入中…</p>
   }
-  const mine = accounts.data.filter((a) => a.kind !== 'friend')
+  const mine = accounts.data.filter((a) => !splittingKind(a.kind))
   const friends = accounts.data.length - mine.length
 
   async function reload() {
@@ -61,7 +63,7 @@ function AccountsPage() {
       ...accountsQuery(budget.id),
       staleTime: 0,
     })
-    return fresh.filter((a) => a.kind !== 'friend')
+    return fresh.filter((a) => !splittingKind(a.kind))
   }
 
   // Saved terms the account disagrees with are offered to align (ADR-098).
@@ -84,22 +86,22 @@ function AccountsPage() {
     <div className="flex h-full flex-col gap-4">
       <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-2 border-b pb-4">
         <div className="min-w-0">
-          <h1 className="text-2xl font-semibold">帳戶</h1>
-          <p className="text-sm text-muted-foreground">
-            o 新增、i 改名或設定、za 展開貸款條件、ddp 調整順序、x 關閉，:w
-            儲存。
-            {budget.role !== 'owner' && '只有帳本的擁有者能修改帳戶。'}
-            {friends > 0 && (
+          <PageTitle
+            title="帳戶"
+            hint={
               <>
-                {' '}
-                另有 {friends} 個和朋友的往來帳戶，在
-                <Link to="/friends" className="underline underline-offset-4">
-                  分帳
-                </Link>
-                頁記錄。
+                o 新增、i 改名或設定、za 展開貸款條件、ddp 調整順序、x 關閉，:w
+                儲存。
+                {friends > 0 &&
+                  ` 另有 ${friends} 個和朋友的往來帳戶，在分帳頁記錄。`}
               </>
-            )}
-          </p>
+            }
+          />
+          {budget.role !== 'owner' && (
+            <p className="text-sm text-muted-foreground">
+              只有帳本的擁有者能修改帳戶。
+            </p>
+          )}
         </div>
         {summary.data && (
           <dl className="flex gap-6 text-sm">

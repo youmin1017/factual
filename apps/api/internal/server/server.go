@@ -119,7 +119,11 @@ func New(d Deps) (*echo.Echo, error) {
 	// Registers and month responses are JSON that compresses about fivefold;
 	// the fastest level keeps nearly all of that (20 MB in ~90 ms) while the
 	// default level takes twice as long for 10% less.
-	g.Use(middleware.GzipWithConfig(middleware.GzipConfig{Level: gzip.BestSpeed, MinLength: 1024}))
+	g.Use(middleware.GzipWithConfig(middleware.GzipConfig{
+		Level: gzip.BestSpeed, MinLength: 1024,
+		// Server-sent events go out as they happen, not buffered (M15).
+		Skipper: func(c echo.Context) bool { return c.Request().URL.Path == apispec.BaseURL+"/events" },
+	}))
 	g.Use(echomw.OapiRequestValidatorWithOptions(swagger, &echomw.Options{
 		SilenceServersWarning: true,
 		Skipper: func(c echo.Context) bool {

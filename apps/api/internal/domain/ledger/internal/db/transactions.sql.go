@@ -379,9 +379,11 @@ func (q *Queries) ListScopeTransactions(ctx context.Context, arg ListScopeTransa
 }
 
 const listTransactionShapes = `-- name: ListTransactionShapes :many
-select t.id, t.date, t.note, e.account_id, (e.category_id is not null)::boolean as categorized, e.amount
+select t.id, t.date, t.note, e.account_id, (e.category_id is not null)::boolean as categorized, e.amount,
+       (a.kind = 'suspense')::boolean as suspense
   from transactions t
   join entries e on e.transaction_id = t.id
+  join accounts a on a.id = e.account_id
  where t.id = any($1::uuid[])
 `
 
@@ -392,6 +394,7 @@ type ListTransactionShapesRow struct {
 	AccountID   uuid.UUID
 	Categorized bool
 	Amount      int64
+	Suspense    bool
 }
 
 // What a transaction generated from a shared expense says, to tell a register
@@ -412,6 +415,7 @@ func (q *Queries) ListTransactionShapes(ctx context.Context, ids []uuid.UUID) ([
 			&i.AccountID,
 			&i.Categorized,
 			&i.Amount,
+			&i.Suspense,
 		); err != nil {
 			return nil, err
 		}

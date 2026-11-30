@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { PageTitle } from '#/components/page-title'
 import { ScheduleGrid } from '#/components/schedules/schedule-grid'
 import { apiErrorMessage } from '#/lib/apiError'
 import {
@@ -8,6 +9,7 @@ import {
   holidaysQuery,
   payeesQuery,
   schedulesQuery,
+  splittingKind,
   summaryQuery,
 } from '#/lib/budget'
 import { useKeymap } from '#/lib/preferences'
@@ -68,7 +70,7 @@ function SchedulesPage() {
         onBudget: a.onBudget,
         // Friend accounts move only through shared expenses (ADR-106):
         // shown by name, never offered for an entry.
-        closed: a.closed || a.kind === 'friend',
+        closed: a.closed || splittingKind(a.kind),
       },
     ]),
   )
@@ -104,10 +106,10 @@ function SchedulesPage() {
     <div className="flex h-full flex-col gap-4">
       <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-2 border-b pb-4">
         <div className="min-w-0">
-          <h1 className="text-2xl font-semibold">排程</h1>
-          <p className="text-sm text-muted-foreground">
-            訂閱、房租、帳單：到期當天自動入帳。預算方式決定它怎麼算進預算的目標（:fill）。
-          </p>
+          <PageTitle
+            title="排程"
+            hint="訂閱、房租、帳單：到期當天自動入帳。預算方式決定它怎麼算進預算的目標（:fill）。"
+          />
         </div>
       </div>
       <ScheduleGrid

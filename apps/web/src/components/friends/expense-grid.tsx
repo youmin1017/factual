@@ -1,3 +1,4 @@
+import { LockIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
 import { api } from '#/lib/api'
@@ -24,11 +25,13 @@ import {
 import {
   applySplitForm,
   balanceText,
+  changedByText,
   currencyUnits,
   derivedSplitColumns,
   describeLine,
   effectOf,
   formColumns,
+  lineLocked,
   memberBalanceText,
   memberBalances,
   myShareOf,
@@ -402,6 +405,18 @@ export function ExpenseGrid({
     return readOnly !== null
   }
 
+  /** Says why one of the lines may not be changed by the caller (ADR-128), when one may not. */
+  function linesLocked(lines: Array<SplitRow>): boolean {
+    for (const r of lines) {
+      const reason = lineLocked(r, people)
+      if (reason) {
+        say(reason, 'error')
+        return true
+      }
+    }
+    return false
+  }
+
   function clamp(row: number, length = rows.length) {
     return Math.max(0, Math.min(row, length - 1))
   }
@@ -524,7 +539,7 @@ export function ExpenseGrid({
    * lines are removed. `dd` on lines already marked takes the mark off.
    */
   function deleteRange({ from, to }: Range) {
-    if (locked()) return
+    if (locked() || linesLocked(rows.slice(from, to + 1))) return
     const targets = rows.slice(from, to + 1)
     if (targets.length === 0) return
     const restore = targets.every((t) => t.deleted)
@@ -601,7 +616,7 @@ export function ExpenseGrid({
   }
 
   function changeSelection(range: Range) {
-    if (locked()) return
+    if (locked() || linesLocked(rows.slice(range.from, range.to + 1))) return
     if (derivedSplitColumns.has(column))
       return say('這一欄是算出來的，不能修改', 'error')
     const usable = rows
@@ -681,7 +696,7 @@ export function ExpenseGrid({
   }
 
   function startInsertAt(index: number, colIndex: number, clear = false) {
-    if (locked()) return
+    if (locked() || linesLocked(rows.slice(index, index + 1))) return
     const row = rows.at(index)
     const col = columns[colIndex]
     if (!row) return say('還沒有分帳，按 o 新增一筆')
@@ -1611,6 +1626,17 @@ function ExpenseLine({
         return (
           <span key={c} data-col={col} className={cn(cell, bad)}>
             <span className="truncate">{row.description}</span>
+            {changedByText(row, people) && (
+              <span className="ml-2 shrink-0 text-xs text-muted-foreground">
+                {changedByText(row, people)}
+              </span>
+            )}
+            {lineLocked(row, people) && (
+              <LockIcon
+                aria-label={lineLocked(row, people) ?? undefined}
+                className="ml-auto size-3 shrink-0 text-muted-foreground"
+              />
+            )}
           </span>
         )
       case 'amount':

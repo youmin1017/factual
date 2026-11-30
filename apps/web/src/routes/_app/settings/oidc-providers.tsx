@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import { CopyIcon, TriangleAlertIcon } from 'lucide-react'
 import { toast } from 'sonner'
+import { PageTitle } from '#/components/page-title'
 import { ProviderGrid } from '#/components/providers/provider-grid'
 import { Alert, AlertDescription, AlertTitle } from '#/components/ui/alert'
 import { Button } from '#/components/ui/button'
@@ -60,11 +61,12 @@ function OidcProvidersPage() {
   return (
     <div className="flex h-full flex-col gap-4">
       <div className="border-b pb-4">
-        <h1 className="text-2xl font-semibold">第三方登入</h1>
-        <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-          用 Google、GitHub、Discord，或任何 OpenID Connect 服務（Authentik、
-          Keycloak、Authelia…）登入。使用者先用密碼登入，再到「個人資料」連結自己的帳號，之後才能用它登入。在服務那邊建立應用程式時，重新導向
-          URI 填這個回呼網址：
+        <PageTitle
+          title="第三方登入"
+          hint="用 Google、GitHub、Discord，或任何 OpenID Connect 服務（Authentik、Keycloak、Authelia…）登入。使用者先用密碼登入，再到「我的帳號」連結自己的帳號，之後才能用它登入；預先核准的 email 用勾了「信任 email」的方式登入就會建立帳號。"
+        />
+        <p className="mt-1 text-sm text-muted-foreground">
+          在服務那邊建立應用程式時，重新導向 URI 填這個回呼網址：
         </p>
         <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
           <code

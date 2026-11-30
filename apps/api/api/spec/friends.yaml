@@ -2,6 +2,59 @@
 # Part of the API spec; spec/root.yaml lists every path. Bundled into
 # ../openapi.yaml by `mise run gen`.
 paths:
+  notifications:
+    get:
+      operationId: listNotifications
+      tags: [splitting]
+      summary: The caller's notifications, newest first (the latest 50)
+      description: |
+        What others did that concerns the caller (the events of GET
+        /events), kept to read again; the newest 200 are kept.
+      x-auth: authenticated
+      responses:
+        '200':
+          description: Notifications and how many are unread
+          content:
+            application/json:
+              schema:
+                $ref: '#/schemas/Notifications'
+        '401':
+          $ref: './common.yaml#/responses/Unauthorized'
+
+  notificationsRead:
+    post:
+      operationId: markNotificationsRead
+      tags: [splitting]
+      summary: Mark all the caller's notifications read
+      x-auth: authenticated
+      responses:
+        '204':
+          description: Marked
+        '401':
+          $ref: './common.yaml#/responses/Unauthorized'
+
+  events:
+    get:
+      operationId: streamEvents
+      tags: [splitting]
+      summary: What others do that concerns the caller, as server-sent events (M15)
+      description: |
+        A stream of `text/event-stream` messages, each data line a
+        SplittingEvent in JSON: shared expenses someone else recorded,
+        changed or deleted, friend requests and group invites received, and
+        requests accepted. A comment line keeps the connection open; the
+        browser reconnects by itself.
+      x-auth: authenticated
+      responses:
+        '200':
+          description: The stream; each `data:` line is one SplittingEvent.
+          content:
+            text/event-stream:
+              schema:
+                $ref: '#/schemas/SplittingEvent'
+        '401':
+          $ref: './common.yaml#/responses/Unauthorized'
+
   # --- Friends and shared expenses (M12, ADR-103, ADR-104, ADR-106)
   friends:
     get:
@@ -192,8 +245,14 @@ paths:
 schemas:
   Friend:
     type: object
-    required: [id, displayName, placeholder, budgetId, accountId, balance, expenseCount, invite, share]
+    required: [id, displayName, placeholder, budgetId, accountId, balance, expenseCount, invite, share, iAllow, allowsMe]
     properties:
+      iAllow:
+        type: boolean
+        description: The caller lets this friend change the expenses the caller recorded (ADR-128).
+      allowsMe:
+        type: boolean
+        description: This friend lets the caller change the expenses they recorded.
       id:
         type: string
         format: uuid
@@ -351,8 +410,18 @@ schemas:
 
   SharedExpense:
     type: object
-    required: [id, kind, date, description, note, currency, total, foreign, splitMethod, payers, shares, recordedBy, mine]
+    required: [id, kind, date, description, note, currency, total, foreign, splitMethod, payers, shares, recordedBy, mine, updatedBy, editable]
     properties:
+      updatedBy:
+        type: string
+        format: uuid
+        nullable: true
+        description: Who changed it last when that is not who recorded it (ADR-128; 由 X 修改).
+      editable:
+        type: boolean
+        description: |
+          The caller may change or delete it: they recorded it, or the
+          recorder (a friend) allows them, or the group's rule does (ADR-128).
       id:
         type: string
         format: uuid
@@ -492,5 +561,46 @@ schemas:
         type: integer
         format: int32
       deleted:
+        type: integer
+        format: int32
+
+  SplittingEvent:
+    type: object
+    required: [kind, text]
+    properties:
+      kind:
+        type: string
+        enum: [expenses, friend_request, friend_accepted, group_invite]
+      text:
+        type: string
+        description: What happened, in words to show (zh-TW).
+
+  Notification:
+    type: object
+    required: [id, kind, text, createdAt, read]
+    properties:
+      id:
+        type: string
+        format: uuid
+      kind:
+        type: string
+        enum: [expenses, friend_request, friend_accepted, group_invite]
+      text:
+        type: string
+      createdAt:
+        type: string
+        format: date-time
+      read:
+        type: boolean
+
+  Notifications:
+    type: object
+    required: [items, unread]
+    properties:
+      items:
+        type: array
+        items:
+          $ref: '#/schemas/Notification'
+      unread:
         type: integer
         format: int32

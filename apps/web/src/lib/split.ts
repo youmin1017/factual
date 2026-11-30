@@ -154,6 +154,24 @@ export function nameOf(people: People, id: string): string {
   return people.members.find((m) => m.id === id)?.name ?? '（已不在群組）'
 }
 
+/**
+ * Why the caller may not change a saved line (ADR-128): someone else
+ * recorded it and neither they nor the group's rule let the caller; null
+ * when they may.
+ */
+export function lineLocked(row: SplitRow, people: People): string | null {
+  if (!row.base || row.base.editable) return null
+  return `${nameOf(people, row.base.recordedBy)} 記的分帳，你不能修改${
+    people.friend ? '（對方沒有允許你修改）' : '（群組的規則不允許）'
+  }`
+}
+
+/** 由 X 修改: who changed a line last, when not who recorded it (ADR-128). */
+export function changedByText(row: SplitRow, people: People): string {
+  const by = row.base?.updatedBy
+  return by ? `由 ${nameOf(people, by)} 修改` : ''
+}
+
 /** The ids in member order; ids of people no longer members last. */
 function inOrder(people: People, ids: Iterable<string>): Array<string> {
   const set = new Set(ids)
@@ -1247,6 +1265,7 @@ export const splitProblemMessages: Record<string, string> = {
   unknown_category: '類別不存在',
   not_found: '找不到這筆分帳，可能已在別處刪除',
   not_recorder: '只有記這筆分帳的人能修改',
+  not_allowed: '你不能修改這筆分帳：記錄的人沒有允許你，或群組的規則不允許',
   duplicate_id: '這筆分帳重複出現',
 }
 

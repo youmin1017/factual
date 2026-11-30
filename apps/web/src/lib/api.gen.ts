@@ -1331,6 +1331,91 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/notifications': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * The caller's notifications, newest first (the latest 50)
+     * @description What others did that concerns the caller (the events of GET
+     *     /events), kept to read again; the newest 200 are kept.
+     */
+    get: operations['listNotifications']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/notifications/read': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /** Mark all the caller's notifications read */
+    post: operations['markNotificationsRead']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/events': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * What others do that concerns the caller, as server-sent events (M15)
+     * @description A stream of `text/event-stream` messages, each data line a
+     *     SplittingEvent in JSON: shared expenses someone else recorded,
+     *     changed or deleted, friend requests and group invites received, and
+     *     requests accepted. A comment line keeps the connection open; the
+     *     browser reconnects by itself.
+     */
+    get: operations['streamEvents']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/group-invites': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * The groups the caller is invited to and has not answered
+     * @description A registered user added to a group is invited until they accept
+     *     (M15). They accept or decline through the 分帳 page's batch
+     *     (`acceptRequests`, `declineRequests` with the group's id), choosing
+     *     the budget it is recorded in with `budgets` (ADR-129).
+     */
+    get: operations['listGroupInvites']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/friend-requests': {
     parameters: {
       query?: never
@@ -2192,7 +2277,10 @@ export interface components {
     }
     /**
      * @description `friend` accounts hold what a friend owes (ADR-036); they are created
-     *     with the friend and changed only through shared expenses.
+     *     with the friend and changed only through shared expenses. The
+     *     `suspense` account holds payments of shared expenses someone else
+     *     recorded until their owner says which account paid (ADR-038); it is
+     *     opened when first needed.
      * @enum {string}
      */
     AccountKind:
@@ -2202,6 +2290,7 @@ export interface components {
       | 'loan'
       | 'investment'
       | 'friend'
+      | 'suspense'
     CardSettings: {
       /**
        * Format: int32
@@ -2222,6 +2311,13 @@ export interface components {
       autopayAccountId: string | null
     }
     Account: {
+      /**
+       * Format: int32
+       * @description Its transactions marked for review: generated from shared
+       *     expenses someone else recorded or changed (M15), or posted by a
+       *     schedule with an estimated amount.
+       */
+      reviewCount: number
       /** Format: uuid */
       id: string
       name: string
@@ -3019,6 +3115,10 @@ export interface components {
       createdAt: string
     }
     Friend: {
+      /** @description The caller lets this friend change the expenses the caller recorded (ADR-128). */
+      iAllow: boolean
+      /** @description This friend lets the caller change the expenses they recorded. */
+      allowsMe: boolean
       /**
        * Format: uuid
        * @description The friend's user id.
@@ -3108,6 +3208,37 @@ export interface components {
       /** @description Oldest first. */
       expenses: components['schemas']['SharedEntry'][]
     }
+    Notification: {
+      /** Format: uuid */
+      id: string
+      /** @enum {string} */
+      kind: 'expenses' | 'friend_request' | 'friend_accepted' | 'group_invite'
+      text: string
+      /** Format: date-time */
+      createdAt: string
+      read: boolean
+    }
+    Notifications: {
+      items: components['schemas']['Notification'][]
+      /** Format: int32 */
+      unread: number
+    }
+    SplittingEvent: {
+      /** @enum {string} */
+      kind: 'expenses' | 'friend_request' | 'friend_accepted' | 'group_invite'
+      /** @description What happened, in words to show (zh-TW). */
+      text: string
+    }
+    GroupInvite: {
+      /** Format: uuid */
+      groupId: string
+      name: string
+      currency: string
+      /** @description The group's admin (display name). */
+      invitedBy: string
+      /** Format: date-time */
+      createdAt: string
+    }
     FriendRequest: {
       /**
        * Format: uuid
@@ -3162,6 +3293,16 @@ export interface components {
       categoryId: string | null
     }
     SharedExpense: {
+      /**
+       * Format: uuid
+       * @description Who changed it last when that is not who recorded it (ADR-128; 由 X 修改).
+       */
+      updatedBy: string | null
+      /**
+       * @description The caller may change or delete it: they recorded it, or the
+       *     recorder (a friend) allows them, or the group's rule does (ADR-128).
+       */
+      editable: boolean
       /** Format: uuid */
       id: string
       kind: components['schemas']['SharedKind']
@@ -3294,6 +3435,23 @@ export interface components {
        */
       budgetId: string | null
     }
+    /**
+     * @description Who may change and delete a group's expenses (ADR-128): who recorded
+     *     each, that one and the group's admin, or every member.
+     * @enum {string}
+     */
+    EditPolicy: 'recorder' | 'recorder_admin' | 'members'
+    EditRule: {
+      /**
+       * Format: uuid
+       * @description The friend or the group.
+       */
+      partyId: string
+      /** @description For a friend, whether they may change the expenses the caller recorded. */
+      allow: boolean | null
+      /** @description For a group (its admin only), who may change its expenses. */
+      policy: components['schemas']['EditPolicy'] | null
+    }
     SplittingBatch: {
       friends: components['schemas']['FriendUpsert'][]
       deleteFriends: string[]
@@ -3308,9 +3466,9 @@ export interface components {
        *     one to someone who already asked the caller accepts theirs.
        */
       requests: components['schemas']['FriendRequestInput'][]
-      /** @description Requests received to accept, by the user who sent them. */
+      /** @description Requests received to accept, by the user who sent them; or group invites, by the group (M15). */
       acceptRequests: string[]
-      /** @description Requests received to decline, or sent to withdraw, by the other user. */
+      /** @description Requests received to decline, or sent to withdraw, by the other user; or group invites, by the group. */
       declineRequests: string[]
       /**
        * @description New read-only links of a group (its admin) or of the caller's
@@ -3328,6 +3486,8 @@ export interface components {
        *     position and closes the old one with its history.
        */
       budgets: components['schemas']['PartyBudget'][]
+      /** @description Who may change the expenses of a friend or group (ADR-128). */
+      editRules: components['schemas']['EditRule'][]
     }
     SplittingBatchSaved: {
       /** Format: int32 */
@@ -3353,6 +3513,8 @@ export interface components {
     /** @enum {string} */
     GroupRole: 'admin' | 'member'
     GroupMember: {
+      /** @description Invited and not answered yet (a registered user, M15); not in the group's expenses. */
+      pending: boolean
       /** Format: uuid */
       userId: string
       displayName: string
@@ -3376,6 +3538,7 @@ export interface components {
       balance: number
     }
     Group: {
+      editPolicy: components['schemas']['EditPolicy']
       /** @description The group's open read-only link (ADR-134); only its admin sees it. */
       share: components['schemas']['ShareLink'] | null
       /** Format: uuid */
@@ -5364,6 +5527,88 @@ export interface operations {
         }
       }
       404: components['responses']['NotFound']
+    }
+  }
+  listNotifications: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Notifications and how many are unread */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['Notifications']
+        }
+      }
+      401: components['responses']['Unauthorized']
+    }
+  }
+  markNotificationsRead: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Marked */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      401: components['responses']['Unauthorized']
+    }
+  }
+  streamEvents: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The stream; each `data:` line is one SplittingEvent. */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'text/event-stream': components['schemas']['SplittingEvent']
+        }
+      }
+      401: components['responses']['Unauthorized']
+    }
+  }
+  listGroupInvites: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Open invites, newest first */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['GroupInvite'][]
+        }
+      }
+      401: components['responses']['Unauthorized']
     }
   }
   listFriendRequests: {

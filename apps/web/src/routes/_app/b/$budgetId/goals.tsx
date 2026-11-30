@@ -1,8 +1,14 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { GoalGrid } from '#/components/goals/goal-grid'
+import { PageTitle } from '#/components/page-title'
 import { apiErrorMessage } from '#/lib/apiError'
-import { accountsQuery, categoriesQuery, goalsQuery } from '#/lib/budget'
+import {
+  accountsQuery,
+  categoriesQuery,
+  goalsQuery,
+  splittingKind,
+} from '#/lib/budget'
 import { envelopeMap } from '#/lib/goals'
 import { useKeymap } from '#/lib/preferences'
 import { categoryRefs } from '#/lib/register'
@@ -47,7 +53,7 @@ function GoalsPage() {
           onBudget: a.onBudget,
           // Friend accounts move only through shared expenses (ADR-106):
           // shown by name, never offered for an entry.
-          closed: a.closed || a.kind === 'friend',
+          closed: a.closed || splittingKind(a.kind),
         },
       ]),
     ),
@@ -67,10 +73,10 @@ function GoalsPage() {
     <div className="flex h-full flex-col gap-4">
       <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-2 border-b pb-4">
         <div className="min-w-0">
-          <h1 className="text-2xl font-semibold">目標</h1>
-          <p className="text-sm text-muted-foreground">
-            想買的東西、旅行、備用金：越上面越優先。預算的餘額依序分給它的目標，每月要的金額算進預算的目標（:fill）。
-          </p>
+          <PageTitle
+            title="目標"
+            hint="想買的東西、旅行、備用金：越上面越優先。預算的餘額依序分給它的目標，每月要的金額算進預算的目標（:fill）。"
+          />
         </div>
       </div>
       <GoalGrid

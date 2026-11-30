@@ -197,12 +197,10 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 			if _, already := current[id]; already {
 				continue
 			}
-			placeholder, ok := isFriend(id)
-			switch {
-			case !ok:
+			// A friend with an account is invited and joins once they accept
+			// (M15); a placeholder is a member at once.
+			if _, ok := isFriend(id); !ok {
 				bad = "not_friend"
-			case !placeholder:
-				bad = "registered_member"
 			}
 			if bad != "" {
 				break
@@ -333,6 +331,34 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 	chosen, err := h.s.planBudgets(ctx, caller, b, friends, groups, isFriend, &probs)
 	if err != nil {
 		return nil, err
+	}
+	// Who may change expenses (ADR-128): a registered friend the caller
+	// lets change theirs, a group's rule set by its admin.
+	seenRule := map[uuid.UUID]bool{}
+	for _, r := range b.EditRules {
+		if seenRule[r.PartyId] {
+			probs.add(r.PartyId, "edit", "duplicate_id", "the rule is given twice")
+			continue
+		}
+		seenRule[r.PartyId] = true
+		g, isGroup := groups[r.PartyId]
+		placeholder, friend := isFriend(r.PartyId)
+		switch {
+		case isGroup || newGroupIn(b, r.PartyId):
+			if r.Policy == nil || !r.Policy.Valid() {
+				probs.add(r.PartyId, "edit", "invalid_policy", "the rule is recorder, recorder_admin or members")
+			} else if isGroup && !isAdmin(g, caller) {
+				probs.add(r.PartyId, "edit", "forbidden", "only the group's admin changes it")
+			}
+		case friend:
+			if r.Allow == nil {
+				probs.add(r.PartyId, "edit", "invalid_policy", "say whether the friend may change your expenses")
+			} else if placeholder && *r.Allow {
+				probs.add(r.PartyId, "edit", "placeholder_edits", "a friend without an account changes nothing")
+			}
+		default:
+			probs.add(r.PartyId, "edit", "not_found", "friend or group not found")
+		}
 	}
 	// The budget a friend or group is recorded in after the batch, and the
 	// one its account is in now (ADR-129).
@@ -527,6 +553,17 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 		if err := h.s.applyRequests(ctx, q, caller, budget.ID, requests, &saved); err != nil {
 			return err
 		}
+		for _, r := range b.EditRules {
+			var err error
+			if r.Policy != nil {
+				err = q.SetGroupEditPolicy(ctx, db.SetGroupEditPolicyParams{ID: r.PartyId, EditPolicy: string(*r.Policy)})
+			} else {
+				err = q.SetFriendAllow(ctx, db.SetFriendAllowParams{UserID: caller, FriendID: r.PartyId, Allow: *r.Allow})
+			}
+			if err != nil {
+				return err
+			}
+		}
 		if len(chosen) == 0 {
 			return nil
 		}
@@ -545,6 +582,15 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 		// Accounts move to their budgets with opening balances (ADR-129).
 		return h.s.syncOpenings(ctx, q, caller, caller, false)
 	})
+	if err == nil {
+		var invited []invitation
+		for _, g := range groupPlans {
+			for _, id := range g.joining {
+				invited = append(invited, invitation{user: id, group: g.name})
+			}
+		}
+		h.s.notifySplitting(ctx, friends, invited, requests)
+	}
 	if isUniqueViolationOn(err, "links") || isUniqueViolationOn(err, "share_links") {
 		return nil, apperr.New(http.StatusConflict, "duplicate", "a link with this id exists")
 	}
@@ -614,6 +660,15 @@ func (s *Service) planBudgets(ctx context.Context, caller uuid.UUID, b *api.Spli
 		}
 	}
 	def, _ := s.q.GetSplittingBudget(ctx, caller)
+	// A group the caller is invited to takes the budget they accept it into.
+	invites, err := s.q.ListGroupInvites(ctx, caller)
+	if err != nil {
+		return nil, err
+	}
+	invited := map[uuid.UUID]string{}
+	for _, g := range invites {
+		invited[g.ID] = g.Currency
+	}
 	newGroup := map[uuid.UUID]bool{}
 	for _, g := range b.Groups {
 		if _, ok := groups[g.Id]; !ok {
@@ -638,8 +693,11 @@ func (s *Service) planBudgets(ctx context.Context, caller uuid.UUID, b *api.Spli
 		}
 		g, isGroup := groups[c.PartyId]
 		_, friend := isFriend(c.PartyId)
+		inviteCurrency, isInvite := invited[c.PartyId]
 		var want string
 		switch {
+		case isInvite:
+			want = inviteCurrency
 		case isGroup:
 			// Every member picks their own side's budget.
 			want = g.Currency
@@ -655,7 +713,7 @@ func (s *Service) planBudgets(ctx context.Context, caller uuid.UUID, b *api.Spli
 			continue
 		}
 		k := partyKey{friend: c.PartyId}
-		if isGroup || newGroup[c.PartyId] {
+		if isGroup || isInvite || newGroup[c.PartyId] {
 			k = partyKey{group: c.PartyId}
 		}
 		chosen := chosenBudget{currency: currency}
@@ -665,4 +723,24 @@ func (s *Service) planBudgets(ctx context.Context, caller uuid.UUID, b *api.Spli
 		out[k] = chosen
 	}
 	return out, nil
+}
+
+// invitation is a friend asked into a group by the batch.
+type invitation struct {
+	user  uuid.UUID
+	group string
+}
+
+// notifySplitting tells the people the batch concerns (M15): friend
+// requests sent and accepted, and friends with an account invited into a
+// group.
+func (s *Service) notifySplitting(ctx context.Context, friends map[uuid.UUID]db.ListFriendsRow, invited []invitation, plan requestPlan) {
+	by := reqctx.Caller(ctx).DisplayName
+	s.notify(ctx, plan.send, "friend_request", by+" 想加你為朋友")
+	s.notify(ctx, plan.accept, "friend_accepted", by+" 接受了你的朋友邀請")
+	for _, i := range invited {
+		if f, ok := friends[i.user]; ok && !f.Placeholder {
+			s.notify(ctx, []uuid.UUID{i.user}, "group_invite", by+" 邀請你加入「"+i.group+"」")
+		}
+	}
 }

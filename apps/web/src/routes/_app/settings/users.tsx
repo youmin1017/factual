@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
+import { PageTitle } from '#/components/page-title'
 import { UserGrid } from '#/components/users/user-grid'
 import { $api, api } from '#/lib/api'
 import { apiErrorMessage, errorCodeMessage } from '#/lib/apiError'
@@ -116,15 +117,17 @@ function UsersPage() {
   return (
     <div className="flex h-full flex-col gap-4">
       <div className="border-b pb-4">
-        <h1 className="text-2xl font-semibold">
-          {manage ? '使用者' : '我的帳號'}
-        </h1>
-        <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-          自己那一列可以直接改帳號（登入用）和顯示名稱；底下的「密碼」和「第三方帳號」按
-          za 展開，改好按 :w 儲存。
-          {manage &&
-            ' 只有收到邀請連結的人能註冊：按 o 新增一條邀請連結，:w 儲存後會自動複製，之後也能按「複製連結」再複製；連結用過一次就失效，7 天後也會失效。忘記密碼的人：游標移到他那一列打 :reset。停用（x）的人會被登出、不能再登入。'}
-        </p>
+        <PageTitle
+          title={manage ? '使用者' : '我的帳號'}
+          hint={
+            <>
+              自己那一列可以直接改帳號（登入用）和顯示名稱；底下的「密碼」和「第三方帳號」按
+              za 展開，改好按 :w 儲存。
+              {manage &&
+                ' 只有收到邀請連結（o）或預先核准 email（:approve）的人能註冊；連結用過一次或 7 天後失效。忘記密碼的人：游標移到他那一列打 :reset。停用（x）的人會被登出、不能再登入。'}
+            </>
+          }
+        />
       </div>
       <UserGrid
         me={user.id}

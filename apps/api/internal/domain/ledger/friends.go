@@ -248,6 +248,7 @@ func friendResponse(r db.ListFriendsRow, invites map[uuid.UUID]*api.ClaimInvite,
 	f := api.Friend{
 		Id: r.ID, DisplayName: r.DisplayName, Placeholder: r.Placeholder, BudgetId: idPtr(r.BudgetID),
 		AccountId: idPtr(r.AccountID), Balance: r.Balance, ExpenseCount: r.ExpenseCount, Share: shares.friends[r.ID],
+		IAllow: r.IAllow, AllowsMe: r.AllowsMe,
 	}
 	if r.Placeholder {
 		f.Invite = invites[r.ID]

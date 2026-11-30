@@ -1,23 +1,28 @@
 -- name: ListAccounts :many
 -- The budget's accounts; friend accounts are listed with the friend they are
--- with (ADR-106), suspense accounts belong to splitting with registered users.
+-- with (ADR-106), and the suspense account of payments others recorded
+-- (ADR-038).
 select a.id, a.name, a.kind, a.on_budget, a.sort_order, (a.closed_at is not null)::boolean as closed,
        b.balance, b.cleared_balance, a.friend_user_id, a.group_id,
        exists (select 1 from entries e join transactions t on t.id = e.transaction_id
-                where e.account_id = a.id and not t.is_opening)::boolean as has_activity
+                where e.account_id = a.id and not t.is_opening)::boolean as has_activity,
+       (select count(distinct t.id) from entries e join transactions t on t.id = e.transaction_id
+         where e.account_id = a.id and t.needs_review)::integer as review_count
   from accounts a
   join account_balances b on b.account_id = a.id
- where a.budget_id = $1 and a.kind in ('cash', 'bank', 'credit_card', 'loan', 'investment', 'friend')
+ where a.budget_id = $1 and a.kind in ('cash', 'bank', 'credit_card', 'loan', 'investment', 'friend', 'suspense')
  order by a.on_budget desc, a.sort_order, a.name;
 
 -- name: GetAccount :one
 select a.id, a.name, a.kind, a.on_budget, a.sort_order, (a.closed_at is not null)::boolean as closed,
        b.balance, b.cleared_balance, a.friend_user_id, a.group_id,
        exists (select 1 from entries e join transactions t on t.id = e.transaction_id
-                where e.account_id = a.id and not t.is_opening)::boolean as has_activity
+                where e.account_id = a.id and not t.is_opening)::boolean as has_activity,
+       (select count(distinct t.id) from entries e join transactions t on t.id = e.transaction_id
+         where e.account_id = a.id and t.needs_review)::integer as review_count
   from accounts a
   join account_balances b on b.account_id = a.id
- where a.budget_id = $1 and a.id = $2 and a.kind in ('cash', 'bank', 'credit_card', 'loan', 'investment', 'friend');
+ where a.budget_id = $1 and a.id = $2 and a.kind in ('cash', 'bank', 'credit_card', 'loan', 'investment', 'friend', 'suspense');
 
 -- name: CreateAccount :one
 insert into accounts (budget_id, name, kind, on_budget, sort_order)
@@ -60,7 +65,9 @@ values (sqlc.arg(id), sqlc.arg(budget_id), sqlc.arg(name), sqlc.arg(kind), sqlc.
 -- What the accounts batch checks: every account of the budget.
 select a.id, a.name, a.kind, (a.closed_at is not null)::boolean as closed, b.balance,
        exists (select 1 from entries e join transactions t on t.id = e.transaction_id
-                where e.account_id = a.id and not t.is_opening)::boolean as has_activity
+                where e.account_id = a.id and not t.is_opening)::boolean as has_activity,
+       (select count(distinct t.id) from entries e join transactions t on t.id = e.transaction_id
+         where e.account_id = a.id and t.needs_review)::integer as review_count
   from accounts a
   join account_balances b on b.account_id = a.id
  where a.budget_id = $1;

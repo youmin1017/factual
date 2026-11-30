@@ -12,8 +12,10 @@ import {
 import {
   CheckIcon,
   ChevronDownIcon,
+  ChevronLeftIcon,
   ChevronRightIcon,
   ChevronsUpDownIcon,
+  LogOutIcon,
   PlusIcon,
   SettingsIcon,
   UserIcon,
@@ -21,6 +23,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Logo } from '#/components/logo'
+import { NotificationBell } from '#/components/notifications'
 import { Statusline } from '#/components/statusline'
 import { ThemeMenuItems } from '#/components/theme'
 import {
@@ -34,10 +37,8 @@ import {
 import {
   Sidebar,
   SidebarContent,
-  SidebarFooter,
   SidebarGroup,
   SidebarGroupLabel,
-  SidebarHeader,
   SidebarInset,
   SidebarMenu,
   SidebarMenuButton,
@@ -47,12 +48,19 @@ import {
   SidebarMenuSubItem,
   SidebarProvider,
   SidebarRail,
+  SidebarTrigger,
   useSidebar,
 } from '#/components/ui/sidebar'
 import { Wordmark } from '#/components/wordmark'
 import { $api } from '#/lib/api'
 import { can, meQueryOptions } from '#/lib/auth'
-import { accountsQuery, budgetsQueryOptions, homeBudget } from '#/lib/budget'
+import {
+  accountsQuery,
+  budgetsQueryOptions,
+  homeBudget,
+  splittingKind,
+} from '#/lib/budget'
+import { useSplittingEvents } from '#/lib/events'
 import { formatAmount, setAmountGrouping } from '#/lib/money'
 import { useListKeys, usePaneNavigation } from '#/lib/panes'
 import { preferencesQuery, useKeymap } from '#/lib/preferences'
@@ -84,6 +92,8 @@ export const Route = createFileRoute('/_app')({
 // bottom, where the sidebar is opened and closed.
 function AppLayout() {
   const { user } = Route.useRouteContext()
+  // What others do that concerns the user, while the app is open (M15).
+  useSplittingEvents()
   const budgets = useQuery(budgetsQueryOptions).data ?? []
   // The budget in the URL, or the one the wordmark leads to.
   const { budgetId } = useParams({ strict: false })
@@ -97,12 +107,20 @@ function AppLayout() {
   setAmountGrouping(grouping)
   usePaneNavigation(keymap)
   const onSidebarKeyDown = useListKeys(keymap, 'sidebar')
+  // Settings have their own sidebar, apart from the ledger's.
+  const inSettings = useMatches().some((m) => m.staticData.section === '設定')
 
   return (
     // Keyed by the grouping so every amount, the sidebar's too, is drawn
     // again when it changes.
     <SidebarProvider key={grouping} className="h-dvh min-h-0 flex-col">
       <CloseSheetOnNavigate />
+      <TopBar
+        user={user}
+        budgets={budgets}
+        budget={budget}
+        inSettings={inSettings}
+      />
       <div className="relative flex min-h-0 flex-1">
         <Sidebar>
           {/* The pane j/k move through (ADR-071); the rail stays out of it. */}
@@ -112,77 +130,52 @@ function AppLayout() {
             onKeyDown={onSidebarKeyDown}
             className="flex min-h-0 flex-1 flex-col"
           >
-            <SidebarHeader className="gap-1 px-3 pt-4">
-              <Link
-                to="/"
-                className="flex items-center gap-2 px-2 pb-1 text-lg"
-              >
-                <Logo />
-                <Wordmark />
-              </Link>
-              {budget && <BudgetSwitcher budgets={budgets} current={budget} />}
-            </SidebarHeader>
+            <SidebarContent className="gap-0 pt-2">
+              {inSettings ? (
+                <SettingsNav user={user} budget={budget} />
+              ) : (
+                <>
+                  <SidebarGroup>
+                    <SidebarMenu aria-label="主選單">
+                      {budget ? (
+                        <>
+                          <NavItem
+                            to="/b/$budgetId"
+                            params={{ budgetId: budget.id }}
+                            exact
+                          >
+                            預算
+                          </NavItem>
+                          <NavItem
+                            to="/b/$budgetId/schedules"
+                            params={{ budgetId: budget.id }}
+                          >
+                            排程
+                          </NavItem>
+                          <NavItem
+                            to="/b/$budgetId/goals"
+                            params={{ budgetId: budget.id }}
+                          >
+                            目標
+                          </NavItem>
+                          <NavItem to="/friends">分帳</NavItem>
+                          <NavItem
+                            to="/b/$budgetId/payees"
+                            params={{ budgetId: budget.id }}
+                          >
+                            收付款對象
+                          </NavItem>
+                        </>
+                      ) : (
+                        <NavItem to="/setup">建立帳本</NavItem>
+                      )}
+                    </SidebarMenu>
+                  </SidebarGroup>
 
-            <SidebarContent className="gap-0">
-              <SidebarGroup>
-                <SidebarMenu aria-label="主選單">
-                  {budget ? (
-                    <>
-                      <NavItem
-                        to="/b/$budgetId"
-                        params={{ budgetId: budget.id }}
-                        exact
-                      >
-                        預算
-                      </NavItem>
-                      <NavItem
-                        to="/b/$budgetId/schedules"
-                        params={{ budgetId: budget.id }}
-                      >
-                        排程
-                      </NavItem>
-                      <NavItem
-                        to="/b/$budgetId/goals"
-                        params={{ budgetId: budget.id }}
-                      >
-                        目標
-                      </NavItem>
-                      <NavItem to="/friends">分帳</NavItem>
-                      <NavItem
-                        to="/b/$budgetId/payees"
-                        params={{ budgetId: budget.id }}
-                      >
-                        收付款對象
-                      </NavItem>
-                    </>
-                  ) : (
-                    <NavItem to="/setup">建立帳本</NavItem>
-                  )}
-                </SidebarMenu>
-              </SidebarGroup>
-
-              {budget && <AccountsNav budget={budget} />}
-
-              <SidebarGroup>
-                <SidebarGroupLabel>設定</SidebarGroupLabel>
-                <SidebarMenu>
-                  <NavItem to="/settings/editor">編輯器</NavItem>
-                  <NavItem to="/settings/users">
-                    {can(user, 'manage_users') ? '使用者' : '我的帳號'}
-                  </NavItem>
-                  {can(user, 'manage_providers') && (
-                    <NavItem to="/settings/oidc-providers">第三方登入</NavItem>
-                  )}
-                  {can(user, 'manage_holidays') && (
-                    <NavItem to="/settings/holidays">國定假日</NavItem>
-                  )}
-                </SidebarMenu>
-              </SidebarGroup>
+                  {budget && <AccountsNav budget={budget} />}
+                </>
+              )}
             </SidebarContent>
-
-            <SidebarFooter className="px-3 pb-3">
-              <UserMenu user={user} />
-            </SidebarFooter>
           </div>
           <SidebarRail />
         </Sidebar>
@@ -275,9 +268,11 @@ function AccountsNav({ budget }: { budget: Budget }) {
       id: 'on-budget',
       label: '預算內',
       accounts: onBudget,
-      own: onBudget.filter((a) => a.kind !== 'friend'),
+      own: onBudget.filter((a) => !splittingKind(a.kind)),
+      // Friend and group accounts, and the suspense account of payments
+      // others recorded (ADR-038).
       shared: onBudget
-        .filter((a) => a.kind === 'friend')
+        .filter((a) => splittingKind(a.kind))
         // Groups first, then friends, each by name.
         .toSorted(
           (x, y) =>
@@ -332,6 +327,7 @@ function AccountsNav({ budget }: { budget: Budget }) {
                   accountId={a.id}
                   label={a.name}
                   balance={a.balance}
+                  review={a.reviewCount}
                 />
               ))}
               {g.shared.length > 0 && (
@@ -369,6 +365,7 @@ function AccountsNav({ budget }: { budget: Budget }) {
                           accountId={a.id}
                           label={a.name}
                           balance={a.balance}
+                          review={a.reviewCount}
                           icon={
                             a.groupId ? (
                               <UsersIcon aria-label="群組" />
@@ -432,11 +429,14 @@ function AccountLabel({
   balance,
   budget,
   icon,
+  review = 0,
 }: {
   label: string
   balance: number
   budget: Budget
   icon?: React.ReactNode
+  /** Its transactions waiting for review (M15). */
+  review?: number
 }) {
   return (
     <span className="flex min-w-0 flex-1 items-baseline justify-between gap-3">
@@ -447,6 +447,15 @@ function AccountLabel({
           </span>
         )}
         <span className="truncate">{label}</span>
+        {review > 0 && (
+          <span
+            title={`${review} 筆交易待確認`}
+            aria-label={`${review} 筆待確認`}
+            className="shrink-0 rounded-full bg-kraft/20 px-1.5 font-mono text-[0.65rem] leading-4 text-kraft"
+          >
+            {review}
+          </span>
+        )}
       </span>
       <Balance value={balance} budget={budget} />
     </span>
@@ -460,6 +469,8 @@ interface AccountProps {
   balance: number
   /** Before the name: a friend's or a group's account. */
   icon?: React.ReactNode
+  /** Its transactions waiting for review. */
+  review?: number
 }
 
 function AccountButton({ budget, accountId, label, balance }: AccountProps) {
@@ -492,6 +503,7 @@ function AccountSubItem({
   label,
   balance,
   icon,
+  review,
 }: AccountProps) {
   return (
     <SidebarMenuSubItem>
@@ -505,6 +517,7 @@ function AccountSubItem({
             balance={balance}
             budget={budget}
             icon={icon}
+            review={review}
           />
         </Link>
       </SidebarMenuSubButton>
@@ -524,10 +537,10 @@ function BudgetSwitcher({
     <DropdownMenu>
       <DropdownMenuTrigger
         data-testid="budget-switcher"
-        className="flex min-w-0 items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-xs text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:bg-kraft/20 focus-visible:text-foreground md:pb-1"
+        className="flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-left text-sm font-medium outline-none hover:bg-accent focus-visible:bg-kraft/20"
       >
         <span className="truncate">{current.name}</span>
-        <ChevronsUpDownIcon className="size-3.5 shrink-0" />
+        <ChevronsUpDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-56">
         <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
@@ -553,6 +566,59 @@ function BudgetSwitcher({
   )
 }
 
+/**
+ * The top bar (ADR-141): the sidebar's switch, the wordmark and the budget
+ * (or 設定) on the left; notifications and the user on the right, where
+ * apps keep them.
+ */
+function TopBar({
+  user,
+  budgets,
+  budget,
+  inSettings,
+}: {
+  user: CurrentUser
+  budgets: Array<Budget>
+  budget: Budget | undefined
+  inSettings: boolean
+}) {
+  return (
+    <header className="flex h-12 shrink-0 items-center gap-1 border-b border-rule bg-background px-2 md:px-3">
+      <SidebarTrigger
+        title="開關側欄"
+        className="text-muted-foreground hover:text-foreground"
+      />
+      <Link
+        to="/"
+        aria-label="Factual"
+        className="flex items-center gap-2 rounded-md px-2 py-1 text-lg outline-none focus-visible:bg-kraft/20"
+      >
+        <Logo />
+        <span className="hidden sm:inline">
+          <Wordmark />
+        </span>
+      </Link>
+      <span aria-hidden className="text-muted-foreground/40">
+        /
+      </span>
+      {inSettings ? (
+        <span className="px-2 text-sm font-medium">設定</span>
+      ) : (
+        budget && <BudgetSwitcher budgets={budgets} current={budget} />
+      )}
+      <div className="ml-auto flex items-center gap-1">
+        <NotificationBell />
+        <UserMenu user={user} />
+      </div>
+    </header>
+  )
+}
+
+/** The first letter of the user's name, as their avatar shows it. */
+function initialOf(user: CurrentUser): string {
+  return Array.from((user.displayName || user.username).trim())[0] ?? '?'
+}
+
 function UserMenu({ user }: { user: CurrentUser }) {
   const router = useRouter()
   const queryClient = useQueryClient()
@@ -569,15 +635,39 @@ function UserMenu({ user }: { user: CurrentUser }) {
     <DropdownMenu>
       <DropdownMenuTrigger
         data-testid="user-menu"
-        className="ml-auto flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-sm outline-none hover:bg-sidebar-accent focus-visible:bg-kraft/20 md:ml-0"
+        className="flex items-center gap-2 rounded-md px-1.5 py-1 text-sm outline-none hover:bg-accent focus-visible:bg-kraft/20"
       >
-        <span className="truncate">{user.displayName || user.username}</span>
-        <ChevronsUpDownIcon className="size-4 shrink-0 text-muted-foreground" />
+        <span
+          aria-hidden
+          className="flex size-7 items-center justify-center rounded-full bg-kraft/20 text-sm font-medium text-kraft"
+        >
+          {initialOf(user)}
+        </span>
+        <span className="hidden max-w-32 truncate md:inline">
+          {user.displayName || user.username}
+        </span>
+        <ChevronDownIcon className="hidden size-4 text-muted-foreground md:block" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-52">
-        <DropdownMenuLabel className="font-normal text-muted-foreground">
-          {user.username}
+      <DropdownMenuContent align="end" className="w-56">
+        <DropdownMenuLabel className="flex flex-col font-normal">
+          <span className="truncate">{user.displayName || user.username}</span>
+          <span className="truncate text-xs text-muted-foreground">
+            @{user.username}
+          </span>
         </DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem asChild>
+          <Link to="/settings/users">
+            <UserIcon />
+            我的帳號
+          </Link>
+        </DropdownMenuItem>
+        <DropdownMenuItem asChild>
+          <Link to="/settings/editor">
+            <SettingsIcon />
+            設定
+          </Link>
+        </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
           外觀
@@ -588,9 +678,70 @@ function UserMenu({ user }: { user: CurrentUser }) {
           disabled={logout.isPending}
           onSelect={() => logout.mutate({})}
         >
+          <LogOutIcon />
           登出
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+}
+
+/**
+ * The settings' own sidebar (ADR-141): back to the ledger, the user's own
+ * settings, and what the admin manages.
+ */
+function SettingsNav({
+  user,
+  budget,
+}: {
+  user: CurrentUser
+  budget: Budget | undefined
+}) {
+  const manage = can(user, 'manage_users')
+  const admin =
+    manage || can(user, 'manage_providers') || can(user, 'manage_holidays')
+  return (
+    <>
+      <SidebarGroup>
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton asChild className={navLinkClass}>
+              {budget ? (
+                <Link to="/b/$budgetId" params={{ budgetId: budget.id }}>
+                  <ChevronLeftIcon />
+                  返回帳本
+                </Link>
+              ) : (
+                <Link to="/">
+                  <ChevronLeftIcon />
+                  返回
+                </Link>
+              )}
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
+      </SidebarGroup>
+      <SidebarGroup>
+        <SidebarGroupLabel>個人</SidebarGroupLabel>
+        <SidebarMenu>
+          {!manage && <NavItem to="/settings/users">我的帳號</NavItem>}
+          <NavItem to="/settings/editor">編輯器</NavItem>
+        </SidebarMenu>
+      </SidebarGroup>
+      {admin && (
+        <SidebarGroup>
+          <SidebarGroupLabel>管理</SidebarGroupLabel>
+          <SidebarMenu>
+            {manage && <NavItem to="/settings/users">使用者</NavItem>}
+            {can(user, 'manage_providers') && (
+              <NavItem to="/settings/oidc-providers">第三方登入</NavItem>
+            )}
+            {can(user, 'manage_holidays') && (
+              <NavItem to="/settings/holidays">國定假日</NavItem>
+            )}
+          </SidebarMenu>
+        </SidebarGroup>
+      )}
+    </>
   )
 }
