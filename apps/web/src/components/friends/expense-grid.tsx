@@ -1938,17 +1938,26 @@ function MemberLine({
           data-col={col}
           className={cn(
             cell,
-            (c === 'paidBy' || c === 'split' || c === 'mine') &&
-              'amount justify-end',
-            (c === 'paidBy' || c === 'split') && 'text-foreground',
+            // Under 誰付 and 分法 from the left, as the line's own cells
+            // are, so each reads under its title; 我的份 from the right.
+            (c === 'paidBy' || c === 'split') && 'amount text-foreground',
+            c === 'mine' && 'amount justify-end',
           )}
         >
           {c === 'description' ? (
             <span className="truncate pl-5">{view.name}</span>
           ) : c === 'paidBy' ? (
-            view.paid
+            view.paid || (
+              <span className="text-muted-foreground/50">{view.paidHint}</span>
+            )
           ) : c === 'split' ? (
-            view.part
+            view.part ? (
+              <span className={cn(view.partDerived && 'text-muted-foreground')}>
+                {view.part}
+              </span>
+            ) : (
+              <span className="text-muted-foreground/50">{view.partHint}</span>
+            )
           ) : c === 'mine' ? (
             view.share
           ) : (

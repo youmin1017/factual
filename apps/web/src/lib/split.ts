@@ -775,12 +775,12 @@ export function splitText(
     case 'exact': {
       const mine = row.amounts[people.me] as number | undefined
       if (mine !== undefined) return `我 ${amountText(mine, minorUnits)}`
-      return Object.keys(row.amounts).length > 0 ? '指定金額' : ''
+      return '指定金額'
     }
     case 'percent': {
       const mine = row.weights[people.me] as number | undefined
       if (mine !== undefined) return `我 ${weightText(mine)}%`
-      return Object.keys(row.weights).length > 0 ? '比例' : ''
+      return '比例'
     }
     case 'shares': {
       const parts = weightsOf(row, people)

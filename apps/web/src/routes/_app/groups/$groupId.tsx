@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { ArrowLeftIcon } from 'lucide-react'
 import { ExpenseGrid } from '#/components/friends/expense-grid'
+import { PageTitle } from '#/components/page-title'
 import { apiErrorMessage } from '#/lib/apiError'
 import {
   accountsQuery,
@@ -124,22 +125,26 @@ function GroupPage() {
             <ArrowLeftIcon className="size-3.5" />
             分帳
           </Link>
-          <h1 className="text-2xl font-semibold">
-            {group.name}
-            {group.archived && (
-              <span className="ml-3 align-middle text-sm font-normal text-muted-foreground">
-                已封存
-              </span>
-            )}
-          </h1>
+          <PageTitle
+            title={
+              <>
+                {group.name}
+                {group.archived && (
+                  <span className="ml-3 align-middle text-sm font-normal text-muted-foreground">
+                    已封存
+                  </span>
+                )}
+              </>
+            }
+            hint={
+              <>
+                我的份記進「{budget.name}
+                」的類別，群組往來帳戶記著群組欠我（或我欠群組）多少。每筆的箭頭（za）展開每個人付了多少、分攤多少。名稱、成員和封存在分帳頁修改。
+              </>
+            }
+          />
           <p className="text-sm text-muted-foreground">
             {people.members.map((m) => m.name).join('、')}
-            。我的份記進「{budget.name}
-            」的類別，群組往來帳戶記著群組欠我（或我欠群組）多少。名稱、成員和封存在
-            <Link to="/friends" className="underline underline-offset-4">
-              分帳頁
-            </Link>
-            修改。
           </p>
         </div>
       </div>

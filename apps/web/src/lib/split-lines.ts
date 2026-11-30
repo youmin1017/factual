@@ -23,6 +23,11 @@ export interface SplitLineView {
   paid: string
   part: string
   share: string
+  /** What an empty cell says, muted: what to type there. */
+  paidHint: string
+  partHint: string
+  /** The part is worked out (a friend's: the rest), not typed. */
+  partDerived: boolean
 }
 
 export const methodLabels: Record<SplitMethod | 'settlement', string> = {
@@ -81,13 +86,41 @@ export function splitLines(
 ): Array<SplitLineView> {
   const paid = paidBy(row, people)
   const shares = sharesOf(row, people)
-  return lineMembers(people).map((id) => ({
-    member: id,
-    name: nameOf(people, id),
-    paid: paid?.get(id) ? formatAmount(paid.get(id) ?? 0, minorUnits) : '',
-    part: partOf(row, people, id, minorUnits),
-    share: shares?.has(id) ? formatAmount(shares.get(id) ?? 0, minorUnits) : '',
-  }))
+  const friend = friendOf(people)
+  return lineMembers(people).map((id) => {
+    let part = partOf(row, people, id, minorUnits)
+    // A friend's part is the rest of the caller's.
+    const derived =
+      friend === id &&
+      !row.settlement &&
+      (row.method === 'exact' || row.method === 'percent')
+    if (derived) {
+      // The caller may not have typed theirs yet.
+      const mine = (
+        row.method === 'exact' ? row.amounts[people.me] : row.weights[people.me]
+      ) as number | undefined
+      if (mine !== undefined && row.method === 'percent')
+        part = `${Math.round((100 - mine) * 100) / 100}%`
+      else if (mine !== undefined && row.total !== null)
+        part = formatAmount(row.total - mine, minorUnits)
+    }
+    return {
+      member: id,
+      name: nameOf(people, id),
+      paid: paid?.get(id) ? formatAmount(paid.get(id) ?? 0, minorUnits) : '',
+      part,
+      share: shares?.has(id)
+        ? formatAmount(shares.get(id) ?? 0, minorUnits)
+        : '',
+      paidHint: row.settlement ? '' : '付了',
+      partHint: row.settlement
+        ? ''
+        : { equal: '', exact: '金額', percent: '%', shares: '份數' }[
+            row.method
+          ],
+      partDerived: derived,
+    }
+  })
 }
 
 /** Why a member line's cell cannot change, or null. */
@@ -268,14 +301,22 @@ export function methodPatch(
     }
   }
   if (!row.settlement && row.method === key) return {}
+  // With a friend the caller's part starts at half (the friend's is the rest).
+  const friend = friendOf(people)
+  const half = row.total === null ? null : Math.floor(row.total / 2)
   return {
     settlement: false,
     receiver: null,
     method: key,
     among: everyone,
-    amounts: {},
+    amounts:
+      friend && key === 'exact' && half !== null ? { [people.me]: half } : {},
     weights:
-      key === 'shares' ? Object.fromEntries(everyone.map((id) => [id, 1])) : {},
+      key === 'shares'
+        ? Object.fromEntries(everyone.map((id) => [id, 1]))
+        : friend && key === 'percent'
+          ? { [people.me]: 50 }
+          : {},
   }
 }
 
