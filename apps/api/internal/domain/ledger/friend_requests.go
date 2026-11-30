@@ -32,11 +32,25 @@ func (h *Handlers) ListFriendRequests(ctx context.Context, _ api.ListFriendReque
 	return out, nil
 }
 
-// requestPlan is what the batch does with friend requests.
+func (h *Handlers) ListGroupInvites(ctx context.Context, _ api.ListGroupInvitesRequestObject) (api.ListGroupInvitesResponseObject, error) {
+	rows, err := h.s.q.ListGroupInvites(ctx, reqctx.Caller(ctx).UserID)
+	if err != nil {
+		return nil, err
+	}
+	out := make(api.ListGroupInvites200JSONResponse, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, api.GroupInvite{GroupId: r.ID, Name: r.Name, Currency: r.Currency, InvitedBy: r.InvitedBy, CreatedAt: r.JoinedAt})
+	}
+	return out, nil
+}
+
+// requestPlan is what the batch does with friend requests and group invites.
 type requestPlan struct {
 	send    []uuid.UUID // users to ask
 	accept  []uuid.UUID // users whose request to accept
 	decline []uuid.UUID // users whose request to decline, or who were asked
+	// Group invites (M15) to accept or decline, by group.
+	acceptGroups, declineGroups []uuid.UUID
 }
 
 // planRequests checks the batch's friend requests against the open ones and
@@ -52,6 +66,14 @@ func (s *Service) planRequests(ctx context.Context, caller uuid.UUID, b api.Spli
 	for _, r := range open {
 		pending[r.UserID] = true
 		incoming[r.UserID] = r.Incoming
+	}
+	invites, err := s.q.ListGroupInvites(ctx, caller)
+	if err != nil {
+		return plan, err
+	}
+	invited := map[uuid.UUID]bool{}
+	for _, g := range invites {
+		invited[g.ID] = true
 	}
 	asked := map[uuid.UUID]bool{}
 	for _, r := range b.Requests {
@@ -95,6 +117,10 @@ func (s *Service) planRequests(ctx context.Context, caller uuid.UUID, b api.Spli
 		if !once(id) {
 			continue
 		}
+		if invited[id] {
+			plan.acceptGroups = append(plan.acceptGroups, id)
+			continue
+		}
 		if !pending[id] || !incoming[id] {
 			probs.add(id, "", "not_found", "friend request not found")
 			continue
@@ -103,6 +129,10 @@ func (s *Service) planRequests(ctx context.Context, caller uuid.UUID, b api.Spli
 	}
 	for _, id := range b.DeclineRequests {
 		if !once(id) {
+			continue
+		}
+		if invited[id] {
+			plan.declineGroups = append(plan.declineGroups, id)
 			continue
 		}
 		if !pending[id] {
@@ -139,6 +169,20 @@ func (s *Service) applyRequests(ctx context.Context, q *db.Queries, caller, budg
 	}
 	for _, id := range plan.decline {
 		n, err := q.DeletePendingFriendship(ctx, db.DeletePendingFriendshipParams{UserID: caller, FriendID: id})
+		if err != nil {
+			return err
+		}
+		saved.Declined += int32(n)
+	}
+	for _, id := range plan.acceptGroups {
+		n, err := q.AcceptGroupInvite(ctx, db.AcceptGroupInviteParams{GroupID: id, UserID: caller})
+		if err != nil {
+			return err
+		}
+		saved.Accepted += int32(n)
+	}
+	for _, id := range plan.declineGroups {
+		n, err := q.DeclineGroupInvite(ctx, db.DeclineGroupInviteParams{GroupID: id, UserID: caller})
 		if err != nil {
 			return err
 		}

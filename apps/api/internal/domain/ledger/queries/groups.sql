@@ -5,13 +5,13 @@
 -- name: ListGroups :many
 -- The groups the user is a member of, with their group account in the
 -- user's default budget.
-select g.id, g.name, g.currency, (g.archived_at is not null)::boolean as archived, g.created_by,
+select g.id, g.name, g.currency, (g.archived_at is not null)::boolean as archived, g.created_by, g.edit_policy,
        b.id as budget_id, a.id as account_id,
        coalesce(ab.balance, 0)::bigint as balance,
        (select count(*) from shared_expenses se
          where se.group_id = g.id and se.deleted_at is null)::integer as expense_count
   from users me
-  join group_members gm on gm.user_id = me.id and gm.left_at is null
+  join group_members gm on gm.user_id = me.id and gm.left_at is null and not gm.pending
   join groups g on g.id = gm.group_id
   -- The caller's membership's budget (ADR-129), or their default budget.
   left join budgets b on b.id = coalesce(gm.budget_id, me.default_budget_id)
@@ -24,7 +24,7 @@ select g.id, g.name, g.currency, (g.archived_at is not null)::boolean as archive
 -- name: ListGroupMembers :many
 -- The members of the groups, the admin first, with what each has paid and
 -- shared in the group's expenses (deleted ones left out).
-select gm.group_id, u.id as user_id, u.display_name, (u.username is null)::boolean as placeholder, gm.role,
+select gm.group_id, u.id as user_id, u.display_name, (u.username is null)::boolean as placeholder, gm.role, gm.pending,
        coalesce((select sum(p.amount) from shared_expense_payers p
                    join shared_expenses se on se.id = p.expense_id
                   where se.group_id = gm.group_id and se.deleted_at is null and p.user_id = u.id), 0)::bigint as paid,
@@ -44,7 +44,28 @@ select gm.group_id, u.id as user_id, u.display_name, (u.username is null)::boole
 insert into groups (name, currency, created_by) values ($1, $2, $3) returning id;
 
 -- name: AddGroupMember :exec
-insert into group_members (group_id, user_id, role) values ($1, $2, $3);
+-- A registered user other than the admin is invited until they accept
+-- (M15); placeholders cannot answer and are members at once.
+insert into group_members (group_id, user_id, role, pending)
+values (sqlc.arg(group_id), sqlc.arg(user_id), sqlc.arg(role),
+        sqlc.arg(role)::group_role <> 'admin'
+        and exists (select 1 from users u where u.id = sqlc.arg(user_id) and u.username is not null));
+
+-- name: ListGroupInvites :many
+-- The groups the user is invited to and has not answered.
+select g.id, g.name, g.currency, c.display_name as invited_by, gm.joined_at
+  from group_members gm
+  join groups g on g.id = gm.group_id
+  join users c on c.id = g.created_by
+ where gm.user_id = $1 and gm.pending and gm.left_at is null and g.archived_at is null
+ order by gm.joined_at desc, g.id;
+
+-- name: AcceptGroupInvite :execrows
+update group_members set pending = false, joined_at = now()
+ where group_id = sqlc.arg(group_id) and user_id = sqlc.arg(user_id) and pending;
+
+-- name: DeclineGroupInvite :execrows
+delete from group_members where group_id = sqlc.arg(group_id) and user_id = sqlc.arg(user_id) and pending;
 
 -- name: RemoveGroupMember :exec
 -- Only members no live expense names are removed (in_use above).
@@ -82,7 +103,7 @@ delete from groups where id = $1;
 
 -- name: ListGroupExpenses :many
 select se.id, se.kind, se.date, se.description, se.note, se.currency, se.total_amount,
-       se.orig_currency, se.orig_amount, se.fx_rate, se.split_method, se.created_by
+       se.orig_currency, se.orig_amount, se.fx_rate, se.split_method, se.created_by, se.updated_by
   from shared_expenses se
  where se.group_id = $1 and se.deleted_at is null
  order by se.date, se.created_at, se.id;
@@ -105,3 +126,7 @@ select id from users where id = any(sqlc.arg(ids)::uuid[]);
 
 -- name: GetGroupsExist :many
 select id from groups where id = any(sqlc.arg(ids)::uuid[]);
+
+-- name: SetGroupEditPolicy :exec
+-- Who may change the group's expenses (ADR-128).
+update groups set edit_policy = sqlc.arg(edit_policy) where id = sqlc.arg(id);

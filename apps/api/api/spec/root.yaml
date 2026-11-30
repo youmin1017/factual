@@ -160,6 +160,14 @@ paths:
     $ref: './friends.yaml#/paths/friends'
   /shares/{token}:
     $ref: './shares.yaml#/paths/share'
+  /notifications:
+    $ref: './friends.yaml#/paths/notifications'
+  /notifications/read:
+    $ref: './friends.yaml#/paths/notificationsRead'
+  /events:
+    $ref: './friends.yaml#/paths/events'
+  /group-invites:
+    $ref: './groups.yaml#/paths/groupInvites'
   /friend-requests:
     $ref: './friends.yaml#/paths/friendRequests'
   /friends/{friendId}:

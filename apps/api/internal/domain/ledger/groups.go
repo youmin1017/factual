@@ -15,11 +15,12 @@ import (
 )
 
 // Groups (M13, ADR-037, ADR-104, ADR-115): the caller and some of their
-// friends sharing expenses. The group has one account in the caller's
-// default budget, whose balance is their net position in the group; each
-// member's balance is worked out from the group's expenses. Members are the
-// caller's placeholder friends until registered users can be written to
-// (M15); a member added by name becomes one.
+// friends sharing expenses. The group has one account in the budget each
+// member records it in (ADR-129), whose balance is their net position in
+// the group; each member's balance is worked out from the group's
+// expenses. A placeholder friend is a member at once; a friend with an
+// account is invited and joins when they accept (M15); a member added by
+// name becomes a placeholder.
 
 const maxGroupNameLen = 64
 
@@ -215,7 +216,7 @@ func (h *Handlers) ListGroupExpenses(ctx context.Context, req api.ListGroupExpen
 	for i, r := range rows {
 		same[i] = db.ListFriendExpensesRow(r)
 	}
-	out, err := h.s.expensesResponse(ctx, g.BudgetId, same)
+	out, err := h.s.expensesResponse(ctx, g.BudgetId, same, groupEditor(caller, g))
 	if err != nil {
 		return nil, err
 	}
@@ -235,13 +236,18 @@ func (h *Handlers) SaveGroupExpenses(ctx context.Context, req api.SaveGroupExpen
 	if err != nil {
 		return nil, err
 	}
+	// Invited members who have not accepted take no part yet.
 	members := make(map[uuid.UUID]bool, len(g.Members))
 	for _, m := range g.Members {
-		members[m.UserId] = true
+		if !m.Pending {
+			members[m.UserId] = true
+		}
 	}
 	place := expensePlace{
-		scope: splitScope{members: members},
-		group: uuid.NullUUID{UUID: g.Id, Valid: true},
+		where:   "「" + g.Name + "」",
+		canEdit: groupEditor(caller, g),
+		scope:   splitScope{members: members},
+		group:   uuid.NullUUID{UUID: g.Id, Valid: true},
 		heads: func(ids []uuid.UUID) (map[uuid.UUID]expenseHead, error) {
 			rows, err := h.s.q.GetGroupExpenseHeads(ctx, ids)
 			if err != nil {
@@ -303,13 +309,8 @@ func (s *Service) resolveMembers(ctx context.Context, caller uuid.UUID, in []api
 				out = append(out, wantedMember{id: id})
 				continue
 			}
-			f, ok := friend[id]
-			if !ok {
+			if _, ok := friend[id]; !ok {
 				return nil, apperr.BadRequest("not_friend", "a group's members are your friends")
-			}
-			if !f.Placeholder {
-				return nil, apperr.New(http.StatusConflict, "registered_member",
-					"friends with an account join groups once splitting with registered users exists")
 			}
 			out = append(out, wantedMember{id: id})
 		case m.DisplayName != nil:
@@ -370,7 +371,7 @@ func (s *Service) groups(ctx context.Context, userID uuid.UUID, id *uuid.UUID) (
 	byGroup := map[uuid.UUID][]api.GroupMember{}
 	for _, m := range members {
 		byGroup[m.GroupID] = append(byGroup[m.GroupID], api.GroupMember{
-			UserId: m.UserID, DisplayName: m.DisplayName, Placeholder: m.Placeholder, Role: api.GroupRole(m.Role),
+			UserId: m.UserID, DisplayName: m.DisplayName, Placeholder: m.Placeholder, Role: api.GroupRole(m.Role), Pending: m.Pending,
 			Paid: m.Paid, Share: m.Share, Balance: m.Paid - m.Share,
 		})
 	}
@@ -383,7 +384,7 @@ func (s *Service) groups(ctx context.Context, userID uuid.UUID, id *uuid.UUID) (
 		out = append(out, api.Group{
 			Id: r.ID, Name: r.Name, Currency: r.Currency, Archived: r.Archived, CreatedBy: r.CreatedBy,
 			Members: ms, BudgetId: idPtr(r.BudgetID), AccountId: idPtr(r.AccountID), Balance: r.Balance,
-			ExpenseCount: r.ExpenseCount, Share: shares.groups[r.ID],
+			ExpenseCount: r.ExpenseCount, Share: shares.groups[r.ID], EditPolicy: api.EditPolicy(r.EditPolicy),
 		})
 	}
 	return out, nil

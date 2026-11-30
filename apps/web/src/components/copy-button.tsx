@@ -16,9 +16,12 @@ export function CopyButton({
   label = '複製',
   copied,
   onCopy,
+  align = 'end',
 }: {
   title: string
   label?: string
+  /** At the cell's end, after its text (the default), or at its start when it is all the cell shows. */
+  align?: 'start' | 'end'
   /** A new value (a count or a time) each time the link was copied. */
   copied: number
   onCopy: () => void
@@ -39,7 +42,8 @@ export function CopyButton({
       title={title}
       aria-live="polite"
       className={cn(
-        'ml-auto flex shrink-0 items-center gap-1 text-xs transition-colors',
+        align === 'end' && 'ml-auto',
+        'flex shrink-0 items-center gap-1 text-xs transition-colors',
         done ? 'text-positive' : 'text-kraft hover:text-foreground',
       )}
       onMouseDown={(e) => {

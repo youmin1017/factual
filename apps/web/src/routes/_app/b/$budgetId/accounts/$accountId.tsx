@@ -13,6 +13,7 @@ import {
   categoriesQuery,
   payeesQuery,
   schedulesQuery,
+  splittingKind,
   statementsQuery,
   summaryQuery,
   upcomingQuery,
@@ -140,7 +141,7 @@ function RegisterPage() {
         onBudget: a.onBudget,
         // Friend accounts move only through shared expenses (ADR-106):
         // shown by name, never offered for an entry.
-        closed: a.closed || a.kind === 'friend',
+        closed: a.closed || splittingKind(a.kind),
       },
     ]),
   )

@@ -17,6 +17,7 @@ import (
 	"factual/apps/api/internal/domain/ledger"
 	"factual/apps/api/internal/secretbox"
 	"factual/apps/api/internal/server"
+	"factual/apps/api/internal/shared/events"
 	"factual/apps/api/internal/webui"
 )
 
@@ -81,6 +82,7 @@ func run() error {
 
 	cal := calendar.New(pool)
 	ledgerSvc := ledger.New(pool, cal, box)
+	ledgerSvc.SetEvents(events.New())
 	go ledgerSvc.RunScheduler(ctx, time.Hour)
 
 	web := webui.FS()

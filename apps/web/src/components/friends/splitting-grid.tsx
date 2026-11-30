@@ -3,6 +3,11 @@ import { ArrowUpRightIcon, CheckIcon, LockIcon, XIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
 import { CopyButton } from '#/components/copy-button'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '#/components/ui/tooltip'
 import { api } from '#/lib/api'
 import { errorCodeMessage } from '#/lib/apiError'
 import { commandsOf } from '#/lib/commands'
@@ -19,8 +24,14 @@ import {
   budgetText,
   deleteBlocked,
   dropMember,
+  editBlocked,
+  editHint,
+  editPatch,
+  editText,
   expenseCount,
+  groupInviteOf,
   insertIndex,
+  inviteHint,
   inviteLine,
   inviteText,
   inviteUrl,
@@ -44,7 +55,9 @@ import {
   partyRows,
   partyStatus,
   placeByKind,
+  policyLabels,
   registered,
+  requestHint,
   requestOf,
   shareLine,
   shareText,
@@ -63,7 +76,9 @@ import type { Key, Keymap } from '#/lib/keymap'
 import type { Friend, Group } from '#/lib/split'
 import type {
   BudgetChoice,
+  EditPolicy,
   FriendRequest,
+  GroupInvite,
   MemberPick,
   PartyColumn,
   PartyKind,
@@ -90,6 +105,7 @@ const widths: Record<PartyColumn, number> = {
   count: 64,
   balance: 160,
   archived: 56,
+  edit: 120,
   invite: 168,
   share: 112,
 }
@@ -194,6 +210,15 @@ function initialRows(
       accepted: older.accepted ?? false,
       share: older.share ?? null,
       budgetId: older.budgetId ?? savedBudgetOf(draftRow),
+      // Drafts from before the 可修改 column: as saved.
+      allowEdits:
+        older.allowEdits ??
+        (draftRow.base as { iAllow?: boolean } | null)?.iAllow ??
+        false,
+      editPolicy:
+        older.editPolicy ??
+        (draftRow.base as { editPolicy?: EditPolicy } | null)?.editPolicy ??
+        'recorder',
     }
     if (!d.base) out.push(d)
     else {
@@ -215,6 +240,8 @@ interface Props {
   friends: Array<Friend>
   /** Open friend requests sent and received (ADR-139). */
   requests: Array<FriendRequest>
+  /** Groups the caller is invited to (M15). */
+  invites: Array<GroupInvite>
   /** The caller's budgets, for the 帳本 column (ADR-129). */
   budgets: Array<BudgetChoice>
   minorUnits: number
@@ -224,6 +251,7 @@ interface Props {
     groups: Array<Group>
     friends: Array<Friend>
     requests: Array<FriendRequest>
+    invites: Array<GroupInvite>
   }>
 }
 
@@ -241,6 +269,7 @@ export function SplittingGrid({
   groups,
   friends,
   requests,
+  invites,
   budgets,
   minorUnits,
   keymap,
@@ -251,7 +280,7 @@ export function SplittingGrid({
   const layout = layoutOf(room)
   const columns = partyColumns
   const [rows, setRows] = useState<Array<PartyRow>>(() =>
-    initialRows(partyRows(groups, friends, me, requests), readDraft()),
+    initialRows(partyRows(groups, friends, me, requests, invites), readDraft()),
   )
   const [cursor, setCursor] = useState(() => {
     const row = rows.findIndex((r) => r.id === lastSpot?.id)
@@ -493,11 +522,7 @@ export function SplittingGrid({
     const result = acceptLine(row)
     if (typeof result === 'string') return say(result, 'error')
     patchRow(row.id, result)
-    say(
-      result.accepted
-        ? `${row.name} 的朋友邀請會在 :w 儲存後接受`
-        : '已取消接受',
-    )
+    say(result.accepted ? `${row.name} 的邀請會在 :w 儲存後接受` : '已取消接受')
   }
 
   // ---------- line commands
@@ -596,6 +621,23 @@ export function SplittingGrid({
     const reason = lockedReason(row, col)
     if (reason) return say(reason, 'error')
     if (col === 'archived') return toggleArchived(row)
+    if (col === 'edit') {
+      const blocked = editBlocked(row, me)
+      if (blocked) return say(blocked, 'error')
+      if (row.kind === 'friend') {
+        patchRow(row.id, { allowEdits: !row.allowEdits })
+        return say(
+          row.allowEdits
+            ? `${row.name} 不能再改你記的分帳（:w 儲存）`
+            : `${row.name} 可以改你記的分帳；改了會通知你，交易標記待確認（:w 儲存）`,
+        )
+      }
+      setEdit('')
+      setPick(0)
+      setNavigated(false)
+      setMode('insert')
+      return
+    }
     if (col === 'members') return openMembers(row)
     setEdit(clear || col === 'budget' ? '' : partyCellText(row, col, rows))
     setPick(0)
@@ -724,6 +766,16 @@ export function SplittingGrid({
 
   function suggestions(): Array<Suggestion> {
     if (picker) return memberChoicesNow()
+    if (mode === 'insert' && current && column === 'edit')
+      return rankCell(
+        (Object.keys(policyLabels) as Array<EditPolicy>).map((k) => ({
+          value: policyLabels[k],
+          label: policyLabels[k],
+        })),
+        edit,
+        policyLabels[current.editPolicy],
+        (o) => o.value,
+      )
     if (mode === 'insert' && current && column === 'budget')
       return rankCell(
         budgetOptions(current, budgets).map((b) => ({
@@ -766,7 +818,9 @@ export function SplittingGrid({
     const patch =
       column === 'budget'
         ? budgetPatch(current, text, budgets)
-        : partyPatch(column, text)
+        : column === 'edit'
+          ? editPatch(text)
+          : partyPatch(column, text)
     if (typeof patch === 'string') {
       say(patch, 'error')
       return false
@@ -864,7 +918,13 @@ export function SplittingGrid({
         return false
       }
       const fresh = await reload()
-      const next = partyRows(fresh.groups, fresh.friends, me, fresh.requests)
+      const next = partyRows(
+        fresh.groups,
+        fresh.friends,
+        me,
+        fresh.requests,
+        fresh.invites,
+      )
       const friendOfLink = new Map(body.invites.map((l) => [l.id, l.friendId]))
       const partyOfLink = new Map(body.shares.map((l) => [l.id, l.partyId]))
       const made = new Map(tokens)
@@ -913,7 +973,7 @@ export function SplittingGrid({
   }
 
   function discard() {
-    const fresh = partyRows(groups, friends, me, requests)
+    const fresh = partyRows(groups, friends, me, requests, invites)
     writeDraft(null)
     change(fresh)
     setProblems(new Map())
@@ -1469,6 +1529,11 @@ function PartyLine({
                 @{requestOf(row)?.username}
               </span>
             )}
+            {groupInviteOf(row) && (
+              <span className="ml-2 shrink-0 text-xs text-muted-foreground">
+                群組邀請
+              </span>
+            )}
             {askedUsername(row) !== null && (
               <span className="ml-2 shrink-0 text-xs text-muted-foreground">
                 朋友邀請
@@ -1573,7 +1638,11 @@ function PartyLine({
                     : muted,
             )}
           >
-            {row.base ? partyBalanceText(row, minorUnits) : ''}
+            <Hinted hint={row.kind === 'request' ? requestHint(row) : ''}>
+              <span className="truncate">
+                {row.base ? partyBalanceText(row, minorUnits) : ''}
+              </span>
+            </Hinted>
           </span>
         )
       case 'invite':
@@ -1583,17 +1652,23 @@ function PartyLine({
             data-col={col}
             className={cn(cell, 'gap-2', muted, bad)}
           >
-            <span className="truncate">{inviteText(row)}</span>
-            {/* The mouse's way to copy, as :invite is the keyboard's. */}
-            {canCopy && !row.deleted && (
+            {/* An open link is its copy button, as on the users page; the
+                mouse's way to copy, as :invite is the keyboard's. */}
+            {canCopy && !row.deleted ? (
               <CopyButton
-                title="複製邀請連結（:invite）"
+                title={inviteHint(row)}
+                label="複製連結"
+                align="start"
                 copied={copiedInvite}
                 onCopy={() => {
                   onPick(col, false)
                   onCopy()
                 }}
               />
+            ) : (
+              <Hinted hint={inviteHint(row)}>
+                <span className="truncate">{inviteText(row)}</span>
+              </Hinted>
             )}
           </span>
         )
@@ -1604,18 +1679,37 @@ function PartyLine({
             data-col={col}
             className={cn(cell, 'gap-2', muted, bad)}
           >
-            <span className="truncate">{shareText(row)}</span>
-            {/* The mouse's way to copy, as :share is the keyboard's. */}
-            {canCopyShare && !row.deleted && (
+            {/* An open link is its copy button; :share is the keyboard's way. */}
+            {canCopyShare && !row.deleted ? (
               <CopyButton
-                title="複製分享連結（:share）"
+                title="唯讀的分享連結；:share 或按這裡複製，:unshare 停止分享"
+                label="複製連結"
+                align="start"
                 copied={copiedShare}
                 onCopy={() => {
                   onPick(col, false)
                   onCopyShare()
                 }}
               />
+            ) : (
+              <span className="truncate">{shareText(row)}</span>
             )}
+          </span>
+        )
+      case 'edit':
+        return (
+          <span
+            key={c}
+            data-col={col}
+            className={cn(
+              cell,
+              bad,
+              row.kind !== 'group' && !row.allowEdits && muted,
+            )}
+          >
+            <Hinted hint={editHint(row)}>
+              <span className="truncate">{editText(row)}</span>
+            </Hinted>
           </span>
         )
       case 'archived':
@@ -1725,5 +1819,28 @@ function MemberChip({
       )}
       {comma && <span className="-ml-0.5 text-muted-foreground">,</span>}
     </span>
+  )
+}
+
+/** A cell's short text with the rest of what it means in a tooltip. */
+function Hinted({
+  hint,
+  children,
+}: {
+  hint: string
+  children: React.ReactElement
+}) {
+  if (!hint) return children
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent
+        side="right"
+        sideOffset={6}
+        className="max-w-72 py-2 leading-relaxed"
+      >
+        {hint}
+      </TooltipContent>
+    </Tooltip>
   )
 }

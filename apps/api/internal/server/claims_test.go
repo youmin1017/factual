@@ -44,7 +44,7 @@ func TestClaimingAPlaceholder(t *testing.T) {
 		Groups:  []api.GroupUpsert{{Id: trip, Name: "花蓮", Members: []uuid.UUID{hua, ming}}},
 		Invites: []api.InviteUpsert{{Id: link, FriendId: hua}}, DeleteFriends: []uuid.UUID{}, DeleteGroups: []uuid.UUID{},
 		RevokeInvites: []uuid.UUID{}, Requests: []api.FriendRequestInput{}, AcceptRequests: []uuid.UUID{},
-		DeclineRequests: []uuid.UUID{}, Shares: []api.ShareUpsert{}, RevokeShares: []uuid.UUID{}, Budgets: []api.PartyBudget{},
+		DeclineRequests: []uuid.UUID{}, Shares: []api.ShareUpsert{}, RevokeShares: []uuid.UUID{}, Budgets: []api.PartyBudget{}, EditRules: []api.EditRule{},
 	})
 	wantStatus(t, rec, http.StatusOK)
 	var saved api.SplittingBatchSaved
@@ -160,8 +160,9 @@ func TestClaimingAPlaceholder(t *testing.T) {
 		t.Fatal("a new opening balance is marked for review")
 	}
 
-	// When I change the dinner, their opening balance follows, marked for
-	// review (until M15 writes them a transaction of their own).
+	// When I change the dinner, it is written into their budget as their own
+	// transaction (M15), marked for review, and no longer in their opening
+	// balance.
 	dinner.Total = 3000
 	dinner.Payers[0].Amount = 3000
 	if code, probs := saveShared(admin, friend, []api.SharedExpenseInput{dinner}); code != http.StatusOK {
@@ -170,8 +171,17 @@ func TestClaimingAPlaceholder(t *testing.T) {
 	if got := balanceOf(t, visitor, budget, friendAccount); got != -1500 {
 		t.Fatalf("friend balance after the change = %d", got)
 	}
-	if !review() {
-		t.Fatal("the changed opening balance is not marked for review")
+	var generated bool
+	if err := hs.pool.QueryRow(context.Background(), `
+		select t.needs_review from transactions t
+		 where t.budget_id = $1 and t.shared_expense_id = $2`, budget.Id, dinner.Id).Scan(&generated); err != nil || !generated {
+		t.Fatalf("their transaction of the dinner: review=%v err=%v", generated, err)
+	}
+	var openings int
+	if err := hs.pool.QueryRow(context.Background(), `
+		select count(*) from transactions t join entries e on e.transaction_id = t.id
+		 where e.account_id = $1 and t.is_opening`, friendAccount).Scan(&openings); err != nil || openings != 0 {
+		t.Fatalf("opening balances left on the friend account: %d (%v)", openings, err)
 	}
 	// Deleting it leaves nothing to open with.
 	if code, probs := saveShared(admin, friend, nil, dinner.Id); code != http.StatusOK {

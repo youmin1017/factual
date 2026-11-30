@@ -2,9 +2,12 @@
 import assert from 'node:assert/strict'
 import {
   applySplitForm,
+  changedByText,
   describeLine,
   divide,
   effectOf,
+  friendPeople,
+  lineLocked,
   memberBalances,
   needs,
   newSplitRow,
@@ -327,6 +330,8 @@ const saved: SharedExpense = {
     { userId: 'ming', amount: 333, weight: 1 },
   ],
   recordedBy: 'me',
+  updatedBy: null,
+  editable: true,
   mine: { transactionId: 't', accountId: null, categoryId: 'food' },
 }
 const loaded = rowFromExpense(saved, people)
@@ -569,3 +574,34 @@ assert.equal(rowFromExpense(savedBack, trip).receiver, 'hua')
 assert.equal(splitStatus(rowFromExpense(savedBack, trip), trip), 'clean')
 
 console.log('split: ok')
+
+// Lines someone else recorded that the caller may not change (ADR-128).
+{
+  const them = friendPeople('me', {
+    id: 'ming',
+    displayName: '小明',
+    placeholder: false,
+    budgetId: 'b',
+    accountId: 'a',
+    balance: 0,
+    expenseCount: 1,
+    invite: null,
+    share: null,
+    iAllow: false,
+    allowsMe: false,
+  })
+  const theirs = {
+    ...saved,
+    recordedBy: 'ming',
+    editable: false,
+    updatedBy: 'me',
+  }
+  const locked = rowFromExpense(theirs, them)
+  assert.match(lineLocked(locked, them) ?? '', /小明 記的分帳/)
+  assert.equal(changedByText(locked, them), '由 我 修改')
+  assert.equal(
+    lineLocked(rowFromExpense({ ...theirs, editable: true }, them), them),
+    null,
+  )
+  console.log('split: edit rights ok')
+}

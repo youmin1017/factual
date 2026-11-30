@@ -9,7 +9,12 @@ import {
   budgetText,
   deleteBlocked,
   dropMember,
+  editBlocked,
+  editHint,
+  editPatch,
+  editText,
   insertIndex,
+  inviteHint,
   inviteLine,
   inviteText,
   inviteUrl,
@@ -22,6 +27,7 @@ import {
   partyRows,
   partyStatus,
   placeByKind,
+  requestHint,
   requestText,
   rowFromFriend,
   rowFromGroup,
@@ -51,6 +57,8 @@ const friend = (
   expenseCount: 0,
   invite: null,
   share: null,
+  iAllow: false,
+  allowsMe: false,
   ...extra,
 })
 const member = (userId: string, displayName: string, extra = {}) => ({
@@ -58,6 +66,7 @@ const member = (userId: string, displayName: string, extra = {}) => ({
   displayName,
   placeholder: true,
   role: 'member' as const,
+  pending: false,
   paid: 0,
   share: 0,
   balance: 0,
@@ -65,6 +74,7 @@ const member = (userId: string, displayName: string, extra = {}) => ({
 })
 const trip: Group = {
   share: null,
+  editPolicy: 'recorder',
   id: 'trip',
   name: '花蓮',
   currency: 'TWD',
@@ -137,9 +147,12 @@ assert.deepEqual(
   memberOptions(rows, rows[0], { members: ['ming'], added: [] }, '').map(
     (o) => o.value,
   ),
-  ['hua'],
+  ['hua', 'joe'],
 )
-assert.deepEqual(memberOptions(rows, rows[0], pick0, ''), [])
+// Joe has an account of their own: offered, to be invited (M15).
+assert.deepEqual(memberOptions(rows, rows[0], pick0, ''), [
+  { value: 'joe', label: 'Joe', hint: '有帳號：會收到邀請' },
+])
 assert.deepEqual(
   memberOptions(rows, rows[0], { members: [], added: [] }, '華').map(
     (o) => o.label,
@@ -152,9 +165,11 @@ assert.deepEqual(
   ),
   ['hua'],
 )
-// Joe has an account of his own: not offered until registered users can
-// join, and not added again as a new friend of the same name.
-assert.deepEqual(memberOptions(rows, rows[0], pick0, 'Joe'), [])
+// And not added again as a new friend of the same name.
+assert.deepEqual(
+  memberOptions(rows, rows[0], pick0, 'Joe').map((o) => o.value),
+  ['joe'],
+)
 const withMei = takeMember(
   pick0,
   { value: 'new:小美', label: '新增朋友「小美」' },
@@ -241,6 +256,7 @@ assert.deepEqual(toBatch(edited, 'me'), {
   shares: [],
   revokeShares: [],
   budgets: [],
+  editRules: [],
 })
 
 // Claim links (ADR-132): :invite marks a new one on a placeholder line, or
@@ -254,7 +270,8 @@ assert.match(inviteLine(rows[0], ids) as string, /群組/)
 assert.match(inviteLine(rows[3], ids) as string, /已經有自己的帳號/)
 const invited: PartyRow = { ...ming, invite: { id: 'link', action: 'new' } }
 assert.equal(partyStatus(invited, 'me'), 'changed')
-assert.equal(inviteText(invited), '儲存後產生連結')
+assert.equal(inviteText(invited), '待儲存')
+assert.match(inviteHint(invited), /:w/)
 assert.match(inviteLine(invited, ids) as string, /:w/)
 assert.deepEqual(uninviteLine(invited), { invite: null })
 assert.equal(partyStatus({ ...invited, invite: null }, 'me'), 'clean')
@@ -266,7 +283,8 @@ const open = {
 }
 const withLink = rowFromFriend(friend('ming', '小明', { invite: open }))
 assert.equal(inviteLine(withLink, ids), 'copy')
-assert.equal(inviteText(withLink), '連結 12/7 前有效')
+assert.equal(inviteText(withLink), '有效')
+assert.match(inviteHint(withLink), /12\/7 前有效/)
 assert.deepEqual(uninviteLine(withLink), {
   invite: { id: 'old', action: 'revoke' },
 })
@@ -308,6 +326,7 @@ assert.deepEqual(
     shares: [],
     revokeShares: [],
     budgets: [],
+    editRules: [],
   },
 )
 assert.equal(
@@ -350,7 +369,8 @@ assert.equal(
 const amy = withRequests[4]
 const bob = withRequests[5]
 assert.equal(partyStatus(amy, 'me'), 'clean')
-assert.equal(requestText(amy), '想加你為朋友（:accept）')
+assert.equal(requestText(amy), '想加你為朋友')
+assert.match(requestHint(amy), /@amy.*:accept/)
 assert.equal(requestText(bob), '等對方接受')
 assert.deepEqual(acceptLine(amy), { accepted: true })
 assert.match(acceptLine(bob) as string, /等對方接受/)
@@ -388,6 +408,7 @@ assert.deepEqual(
     shares: [],
     revokeShares: [],
     budgets: [],
+    editRules: [],
   },
 )
 assert.equal(partyPatch('kind', '邀請'), '請從清單選：朋友或群組')
@@ -497,5 +518,68 @@ assert.deepEqual(toBatch([newFriend], 'me').budgets, [
 ])
 assert.deepEqual(toBatch([{ ...newFriend, budgetId: null }], 'me').budgets, [])
 assert.match(lockedReason(asking, 'budget') ?? '', /接受/)
+
+// Group invites (M15): :accept into the budget of the 帳本 cell, dd declines.
+const kenting = partyRows(
+  [],
+  [],
+  'me',
+  [],
+  [
+    {
+      groupId: 'kenting',
+      name: '墾丁',
+      currency: 'TWD',
+      invitedBy: '阿明',
+      createdAt: '2026-11-20T00:00:00Z',
+    },
+  ],
+)[0]
+assert.equal(kenting.kind, 'request')
+assert.equal(requestText(kenting), '邀請你加入')
+assert.match(requestHint(kenting), /阿明 邀請你加入「墾丁」/)
+assert.equal(lockedReason(kenting, 'budget'), null)
+assert.match(lockedReason(kenting, 'name') ?? '', /:accept/)
+assert.deepEqual(
+  budgetOptions(kenting, budgets).map((b) => b.id),
+  ['b', 'trip-b'],
+)
+const joining: PartyRow = {
+  ...kenting,
+  ...(acceptLine(kenting) as Partial<PartyRow>),
+  budgetId: 'trip-b',
+}
+assert.equal(requestText(joining), '將加入')
+const answer = toBatch([joining], 'me')
+assert.deepEqual(answer.acceptRequests, ['kenting'])
+assert.deepEqual(answer.budgets, [{ partyId: 'kenting', budgetId: 'trip-b' }])
+assert.deepEqual(
+  toBatch([{ ...kenting, deleted: true }], 'me').declineRequests,
+  ['kenting'],
+)
+
+// Who may change expenses (ADR-128): a registered friend is let or not,
+// a group's admin picks the rule.
+const joeRow = rows[3]
+assert.equal(editText(joeRow), '只有我')
+assert.equal(editBlocked(joeRow, 'me'), null)
+assert.match(editBlocked(rows[2], 'me') ?? '', /帳號/)
+assert.equal(editBlocked(rows[0], 'me'), null)
+assert.match(editBlocked(rows[0], 'ming') ?? '', /管理者/)
+assert.deepEqual(editPatch('所有成員'), { editPolicy: 'members' })
+assert.match(editPatch('誰都行') as string, /清單/)
+const letJoe: PartyRow = { ...joeRow, allowEdits: true }
+assert.equal(editText(letJoe), '對方可改')
+assert.match(editHint(joeRow), /互相修改/)
+assert.equal(partyStatus(letJoe, 'me'), 'changed')
+assert.deepEqual(
+  toBatch([letJoe, { ...rows[0], editPolicy: 'recorder_admin' }], 'me')
+    .editRules,
+  [
+    { partyId: 'joe', allow: true, policy: null },
+    { partyId: 'trip', allow: null, policy: 'recorder_admin' },
+  ],
+)
+assert.deepEqual(toBatch([letJoe], 'me').friends, [])
 
 console.log('splitting: ok')

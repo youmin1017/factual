@@ -21,6 +21,7 @@ import (
 	"factual/apps/api/internal/domain/ledger/internal/db"
 	"factual/apps/api/internal/secretbox"
 	"factual/apps/api/internal/shared/apperr"
+	"factual/apps/api/internal/shared/events"
 )
 
 // Role is a member's role in a budget.
@@ -64,7 +65,9 @@ type Service struct {
 	cal  Calendar
 	// box seals the tokens of the links that claim a placeholder (ADR-135).
 	box *secretbox.Box
-	now func() time.Time
+	// events reaches users who have the app open (M15); nil: nobody.
+	events *events.Broker
+	now    func() time.Time
 }
 
 // New builds the service on the app database; cal says which days are off

@@ -25,6 +25,7 @@ export type SplittingBatch = Schemas['SplittingBatch']
 export type PartyKind = 'group' | 'friend' | 'request'
 
 export type FriendRequest = Schemas['FriendRequest']
+export type GroupInvite = Schemas['GroupInvite']
 
 export type PartyColumn =
   | 'name'
@@ -34,6 +35,7 @@ export type PartyColumn =
   | 'count'
   | 'balance'
   | 'archived'
+  | 'edit'
   | 'invite'
   | 'share'
 
@@ -45,6 +47,7 @@ export const partyColumns: Array<PartyColumn> = [
   'count',
   'balance',
   'archived',
+  'edit',
   'invite',
   'share',
 ]
@@ -57,6 +60,7 @@ export const partyLabels: Record<PartyColumn, string> = {
   count: '筆數',
   balance: '往來',
   archived: '封存',
+  edit: '可修改',
   invite: '邀請',
   share: '分享',
 }
@@ -74,8 +78,8 @@ export interface PartyRow {
   /** The friend's user id or the group's id (a request's: the other user's); chosen here for new lines. */
   id: string
   kind: PartyKind
-  /** The saved friend, group or open request; null for a line never saved. */
-  base: Friend | Group | FriendRequest | null
+  /** The saved friend, group, open friend request or group invite; null for a line never saved. */
+  base: Friend | Group | FriendRequest | GroupInvite | null
   deleted: boolean
   name: string
   /** A group's members besides the caller, by friend id. */
@@ -89,6 +93,18 @@ export interface PartyRow {
   share: InviteMark | null
   /** The budget the caller's side is recorded in (ADR-129); null for their default budget. */
   budgetId: string | null
+  /** A friend may change the expenses the caller recorded (ADR-128). */
+  allowEdits: boolean
+  /** Who may change a group's expenses (ADR-128). */
+  editPolicy: EditPolicy
+}
+
+export type EditPolicy = Schemas['EditPolicy']
+
+export const policyLabels: Record<EditPolicy, string> = {
+  recorder: '記錄者',
+  recorder_admin: '記錄者和管理者',
+  members: '所有成員',
 }
 
 export type BudgetChoice = Pick<
@@ -125,6 +141,8 @@ export function rowFromFriend(f: Friend): PartyRow {
     accepted: false,
     share: null,
     budgetId: f.budgetId,
+    allowEdits: f.iAllow,
+    editPolicy: 'recorder',
   }
 }
 
@@ -141,6 +159,8 @@ export function rowFromGroup(g: Group, me: string): PartyRow {
     accepted: false,
     share: null,
     budgetId: g.budgetId,
+    allowEdits: false,
+    editPolicy: g.editPolicy,
   }
 }
 
@@ -157,20 +177,43 @@ export function rowFromRequest(r: FriendRequest): PartyRow {
     accepted: false,
     share: null,
     budgetId: null,
+    allowEdits: false,
+    editPolicy: 'recorder',
   }
 }
 
-/** The page's lines: groups (active first), then friends, then open friend requests. */
+/** A group the caller is invited to (M15): accepted with :accept, into the budget of its 帳本 cell. */
+export function rowFromGroupInvite(g: GroupInvite): PartyRow {
+  return {
+    id: g.groupId,
+    kind: 'request',
+    base: g,
+    deleted: false,
+    name: g.name,
+    members: [],
+    archived: false,
+    invite: null,
+    accepted: false,
+    share: null,
+    budgetId: null,
+    allowEdits: false,
+    editPolicy: 'recorder',
+  }
+}
+
+/** The page's lines: groups (active first), then friends, then open friend requests and group invites. */
 export function partyRows(
   groups: Array<Group>,
   friends: Array<Friend>,
   me: string,
   requests: Array<FriendRequest> = [],
+  invites: Array<GroupInvite> = [],
 ): Array<PartyRow> {
   return [
     ...groups.map((g) => rowFromGroup(g, me)),
     ...friends.map(rowFromFriend),
     ...requests.map(rowFromRequest),
+    ...invites.map(rowFromGroupInvite),
   ]
 }
 
@@ -187,6 +230,8 @@ export function newPartyRow(id: string, kind: PartyKind): PartyRow {
     accepted: false,
     share: null,
     budgetId: null,
+    allowEdits: false,
+    editPolicy: 'recorder',
   }
 }
 
@@ -227,7 +272,16 @@ function groupOf(row: PartyRow): Group | null {
 
 /** The open friend request a line is, or null. */
 export function requestOf(row: PartyRow): FriendRequest | null {
-  return row.base && row.kind === 'request' ? (row.base as FriendRequest) : null
+  return row.base && row.kind === 'request' && 'userId' in row.base
+    ? row.base
+    : null
+}
+
+/** The group invite a line is, or null. */
+export function groupInviteOf(row: PartyRow): GroupInvite | null {
+  return row.base && row.kind === 'request' && 'groupId' in row.base
+    ? row.base
+    : null
 }
 
 /** The username a new friend line asks (named `@username`), or null. */
@@ -258,6 +312,7 @@ function inputOf(row: PartyRow): string {
           invite: row.invite,
           share: row.share,
           budgetId: row.budgetId,
+          allowEdits: row.allowEdits,
         }
       : {
           name: row.name.trim(),
@@ -265,6 +320,7 @@ function inputOf(row: PartyRow): string {
           archived: row.archived,
           share: row.share,
           budgetId: row.budgetId,
+          editPolicy: row.editPolicy,
         },
   )
 }
@@ -335,12 +391,69 @@ export function toBatch(rows: Array<PartyRow>, me: string): SplittingBatch {
       .filter(
         (r) =>
           !r.deleted &&
-          r.kind !== 'request' &&
+          (r.kind !== 'request' || (groupInviteOf(r) !== null && r.accepted)) &&
           askedUsername(r) === null &&
           r.budgetId !== savedBudget(r),
       )
       .map((r) => ({ partyId: r.id, budgetId: r.budgetId })),
+    editRules: rows
+      .filter((r) => !r.deleted && editRuleChanged(r))
+      .map((r) =>
+        r.kind === 'group'
+          ? { partyId: r.id, allow: null, policy: r.editPolicy }
+          : { partyId: r.id, allow: r.allowEdits, policy: null },
+      ),
   }
+}
+
+// ---------- who may change expenses (ADR-128)
+
+function editRuleChanged(row: PartyRow): boolean {
+  if (row.kind === 'group')
+    return row.editPolicy !== (groupOf(row)?.editPolicy ?? 'recorder')
+  if (row.kind !== 'friend' || askedUsername(row) !== null) return false
+  return row.allowEdits !== (friendOf(row)?.iAllow ?? false)
+}
+
+/** Why the 可修改 cell cannot change, or null (`me` is the caller). */
+export function editBlocked(row: PartyRow, me: string): string | null {
+  if (row.deleted) return '這一列已標記刪除'
+  if (row.kind === 'request' || askedUsername(row) !== null)
+    return '成為朋友或加入群組後才能設定'
+  if (row.kind === 'friend')
+    return registered(row) ? null : '還沒有帳號的朋友不會修改分帳'
+  const g = groupOf(row)
+  if (g && !g.members.some((m) => m.userId === me && m.role === 'admin'))
+    return '只有群組的管理者能改誰可以修改'
+  return null
+}
+
+/** The 可修改 cell in words. */
+export function editText(row: PartyRow): string {
+  if (row.kind === 'group') return policyLabels[row.editPolicy]
+  if (row.kind !== 'friend' || askedUsername(row) !== null || !registered(row))
+    return '—'
+  return row.allowEdits ? '對方可改' : '只有我'
+}
+
+/** What the 可修改 cell's tooltip says. */
+export function editHint(row: PartyRow): string {
+  if (row.kind === 'group')
+    return `誰可以修改、刪除群組的分帳：${policyLabels[row.editPolicy]}（管理者按 i 從清單改）`
+  if (row.kind !== 'friend' || askedUsername(row) !== null) return ''
+  if (!registered(row)) return '還沒有帳號的朋友不會修改分帳'
+  return row.allowEdits
+    ? `${row.name} 可以修改你記的分帳；i 取消`
+    : `只有你能修改你記的分帳；i 讓 ${row.name} 也能改（對方也這樣設，就能互相修改）`
+}
+
+/** A group's rule picked by its label, or why not. */
+export function editPatch(text: string): Partial<PartyRow> | string {
+  const policy = (Object.keys(policyLabels) as Array<EditPolicy>).find(
+    (k) => policyLabels[k] === text.trim(),
+  )
+  if (!policy) return '請從清單選：記錄者、記錄者和管理者或所有成員'
+  return { editPolicy: policy }
 }
 
 // ---------- the budget a line is recorded in (ADR-129)
@@ -355,7 +468,7 @@ export function budgetOptions(
   row: PartyRow,
   budgets: Array<BudgetChoice>,
 ): Array<BudgetChoice> {
-  const currency = groupOf(row)?.currency
+  const currency = (groupOf(row) ?? groupInviteOf(row))?.currency
   return budgets.filter(
     (b) =>
       (b.role === 'owner' || b.role === 'editor') &&
@@ -368,7 +481,11 @@ export function budgetText(
   row: PartyRow,
   budgets: Array<BudgetChoice>,
 ): string {
-  if (row.kind === 'request' || askedUsername(row) !== null) return '—'
+  if (
+    (row.kind === 'request' && !groupInviteOf(row)) ||
+    askedUsername(row) !== null
+  )
+    return '—'
   const b = row.budgetId
     ? budgets.find((x) => x.id === row.budgetId)
     : budgets.find((x) => x.isDefault)
@@ -384,7 +501,7 @@ export function budgetPatch(
   const name = text.trim()
   const b = budgetOptions(row, budgets).find((x) => x.name === name)
   if (!b) {
-    const currency = groupOf(row)?.currency
+    const currency = (groupOf(row) ?? groupInviteOf(row))?.currency
     return currency
       ? `請從清單選一個你能記帳、幣別是 ${currency} 的帳本`
       : '請從清單選一個你能記帳的帳本'
@@ -448,8 +565,12 @@ export function shareText(row: PartyRow): string {
 
 /** What `:accept` does on a line: the request marked accepted (or unmarked), or why not. */
 export function acceptLine(row: PartyRow): Partial<PartyRow> | string {
+  if (groupInviteOf(row)) {
+    if (row.deleted) return '這一列已標記拒絕，按 u 復原或 dd 取消'
+    return { accepted: !row.accepted }
+  }
   const r = requestOf(row)
-  if (!r) return '游標移到朋友邀請上再 :accept'
+  if (!r) return '游標移到朋友或群組的邀請上再 :accept'
   if (!r.incoming) return `這是你發給 ${row.name} 的邀請，等對方接受`
   if (row.deleted) return '這一列已標記拒絕，按 u 復原或 dd 取消'
   return { accepted: !row.accepted }
@@ -457,11 +578,29 @@ export function acceptLine(row: PartyRow): Partial<PartyRow> | string {
 
 /** A request line's 往來 cell, in words. */
 export function requestText(row: PartyRow): string {
+  const g = groupInviteOf(row)
+  if (g) {
+    if (row.deleted) return '將拒絕'
+    if (row.accepted) return '將加入'
+    return '邀請你加入'
+  }
   const r = requestOf(row)
   if (!r) return ''
   if (row.deleted) return r.incoming ? '將拒絕' : '將收回'
   if (row.accepted) return '將接受'
-  return r.incoming ? '想加你為朋友（:accept）' : '等對方接受'
+  return r.incoming ? '想加你為朋友' : '等對方接受'
+}
+
+/** What a request line's tooltip says. */
+export function requestHint(row: PartyRow): string {
+  const g = groupInviteOf(row)
+  if (g)
+    return `${g.invitedBy} 邀請你加入「${g.name}」；在帳本欄選記在哪個帳本，:accept 接受，dd 拒絕（:w 儲存）`
+  const r = requestOf(row)
+  if (!r) return ''
+  return r.incoming
+    ? `@${r.username} 想加你為朋友；:accept 接受，dd 拒絕（:w 儲存）`
+    : `你邀請了 @${r.username}，等對方接受；dd 收回`
 }
 
 // ---------- claim links (ADR-132)
@@ -510,29 +649,31 @@ export function inviteUrl(origin: string, token: string): string {
   return `${origin}/join/${token}`
 }
 
-/** The 邀請 cell in words. */
+/** The 邀請 cell in a word or two; inviteHint says the rest. */
 export function inviteText(row: PartyRow): string {
   if (row.kind !== 'friend' || askedUsername(row) !== null) return '—'
   if (registered(row)) return '已加入'
-  if (row.invite?.action === 'new') return '儲存後產生連結'
+  if (row.invite?.action === 'new') return '待儲存'
   if (row.invite?.action === 'revoke') return '將作廢'
-  const open = openInvite(row)
-  if (!open) return ''
-  const d = new Date(open.expiresAt)
-  return `連結 ${d.getMonth() + 1}/${d.getDate()} 前有效`
+  return openInvite(row) ? '有效' : ''
 }
 
-/** The friend lines a group can have as members (not deleted, without an account of their own unless already in it). */
-export function memberChoices(
-  rows: Array<PartyRow>,
-  group: PartyRow,
-): Array<PartyRow> {
+/** What the 邀請 cell's tooltip says. */
+export function inviteHint(row: PartyRow): string {
+  if (row.kind !== 'friend' || askedUsername(row) !== null) return ''
+  if (registered(row)) return `${row.name} 已經有自己的帳號`
+  if (row.invite?.action === 'new') return '連結在 :w 儲存後產生並複製'
+  if (row.invite?.action === 'revoke') return '連結在 :w 儲存後作廢'
+  const open = openInvite(row)
+  if (!open) return '用 :invite 產生一條連結，對方用它註冊就是這位朋友'
+  const d = new Date(open.expiresAt)
+  return `連結 ${d.getMonth() + 1}/${d.getDate()} 前有效；:invite 或「複製」再給一次，:uninvite 作廢`
+}
+
+/** The friend lines a group can have as members: not deleted, not a request; friends with an account are invited (M15). */
+export function memberChoices(rows: Array<PartyRow>): Array<PartyRow> {
   return rows.filter(
-    (r) =>
-      r.kind === 'friend' &&
-      !r.deleted &&
-      askedUsername(r) === null &&
-      (!registered(r) || group.members.includes(r.id)),
+    (r) => r.kind === 'friend' && !r.deleted && askedUsername(r) === null,
   )
 }
 
@@ -618,6 +759,9 @@ export function lockedReason(
   column: PartyColumn,
 ): string | null {
   if (row.deleted) return '這一列已標記刪除，按 u 復原或 dd 取消'
+  if (groupInviteOf(row) && column === 'budget') return null
+  if (groupInviteOf(row))
+    return '群組邀請：:accept 接受（帳本欄選記在哪個帳本），dd 拒絕'
   if (row.kind === 'request')
     return requestOf(row)?.incoming
       ? '朋友邀請：:accept 接受，dd 拒絕'
@@ -643,6 +787,8 @@ export function lockedReason(
       return '用 :share 產生唯讀的分享連結（有連結時複製），:unshare 停止分享'
     case 'budget':
       return askedUsername(row) !== null ? '對方接受邀請後才能選帳本' : null
+    case 'edit':
+      return null
   }
 }
 
@@ -664,8 +810,17 @@ export function membersText(row: PartyRow, rows: Array<PartyRow>): string {
   const saved = new Map(
     groupOf(row)?.members.map((m) => [m.userId, m.displayName]) ?? [],
   )
+  const pending = new Set(
+    groupOf(row)
+      ?.members.filter((m) => m.pending)
+      .map((m) => m.userId) ?? [],
+  )
   return row.members
-    .map((id) => names.get(id) || saved.get(id) || '?')
+    .map(
+      (id) =>
+        (names.get(id) || saved.get(id) || '?') +
+        (pending.has(id) ? '（邀請中）' : ''),
+    )
     .join('、')
 }
 
@@ -738,12 +893,14 @@ export function memberName(
   id: string,
   added: Array<AddedFriend> = [],
 ): string {
-  return (
+  const name =
     added.find((a) => a.id === id)?.name ||
     rows.find((r) => r.id === id)?.name ||
     groupOf(group)?.members.find((m) => m.userId === id)?.displayName ||
     '?'
-  )
+  // A registered friend is invited until they accept (M15).
+  const pending = groupOf(group)?.members.find((m) => m.userId === id)?.pending
+  return pending ? `${name}（邀請中）` : name
 }
 
 /**
@@ -753,12 +910,12 @@ export function memberName(
  */
 export function memberOptions(
   rows: Array<PartyRow>,
-  group: PartyRow,
+  _group: PartyRow,
   pick: MemberPick,
   query: string,
 ): Array<MemberOption> {
   const q = query.trim().toLowerCase()
-  const candidates = memberChoices(rows, { ...group, members: pick.members })
+  const candidates = memberChoices(rows)
     .filter((f) => !pick.members.includes(f.id))
     .filter((f) => !q || f.name.toLowerCase().includes(q))
     .toSorted(
@@ -770,7 +927,7 @@ export function memberOptions(
   const options: Array<MemberOption> = candidates.map((f) => ({
     value: f.id,
     label: f.name || '（未命名）',
-    hint: f.base ? undefined : '未儲存',
+    hint: !f.base ? '未儲存' : registered(f) ? '有帳號：會收到邀請' : undefined,
   }))
   const typed = query.trim()
   const taken = [
@@ -879,6 +1036,8 @@ export const partyProblemMessages: Record<string, string> = {
   already_requested: '已經邀請過，等對方接受',
   budget_currency: '帳本的幣別和分帳的不一樣',
   budget_not_writable: '請選一個你能記帳的帳本',
+  invalid_policy: '請從清單選誰可以修改',
+  placeholder_edits: '還沒有帳號的朋友不會修改分帳',
   duplicate_id: '這一列重複出現',
   duplicate: '這條連結已經存在，請重新整理',
 }

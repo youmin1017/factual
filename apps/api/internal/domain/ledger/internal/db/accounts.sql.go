@@ -149,10 +149,12 @@ const getAccount = `-- name: GetAccount :one
 select a.id, a.name, a.kind, a.on_budget, a.sort_order, (a.closed_at is not null)::boolean as closed,
        b.balance, b.cleared_balance, a.friend_user_id, a.group_id,
        exists (select 1 from entries e join transactions t on t.id = e.transaction_id
-                where e.account_id = a.id and not t.is_opening)::boolean as has_activity
+                where e.account_id = a.id and not t.is_opening)::boolean as has_activity,
+       (select count(distinct t.id) from entries e join transactions t on t.id = e.transaction_id
+         where e.account_id = a.id and t.needs_review)::integer as review_count
   from accounts a
   join account_balances b on b.account_id = a.id
- where a.budget_id = $1 and a.id = $2 and a.kind in ('cash', 'bank', 'credit_card', 'loan', 'investment', 'friend')
+ where a.budget_id = $1 and a.id = $2 and a.kind in ('cash', 'bank', 'credit_card', 'loan', 'investment', 'friend', 'suspense')
 `
 
 type GetAccountParams struct {
@@ -172,6 +174,7 @@ type GetAccountRow struct {
 	FriendUserID   uuid.NullUUID
 	GroupID        uuid.NullUUID
 	HasActivity    bool
+	ReviewCount    int32
 }
 
 func (q *Queries) GetAccount(ctx context.Context, arg GetAccountParams) (GetAccountRow, error) {
@@ -189,6 +192,7 @@ func (q *Queries) GetAccount(ctx context.Context, arg GetAccountParams) (GetAcco
 		&i.FriendUserID,
 		&i.GroupID,
 		&i.HasActivity,
+		&i.ReviewCount,
 	)
 	return i, err
 }
@@ -225,7 +229,9 @@ func (q *Queries) GetAccountOwners(ctx context.Context, ids []uuid.UUID) ([]GetA
 const listAccountHeads = `-- name: ListAccountHeads :many
 select a.id, a.name, a.kind, (a.closed_at is not null)::boolean as closed, b.balance,
        exists (select 1 from entries e join transactions t on t.id = e.transaction_id
-                where e.account_id = a.id and not t.is_opening)::boolean as has_activity
+                where e.account_id = a.id and not t.is_opening)::boolean as has_activity,
+       (select count(distinct t.id) from entries e join transactions t on t.id = e.transaction_id
+         where e.account_id = a.id and t.needs_review)::integer as review_count
   from accounts a
   join account_balances b on b.account_id = a.id
  where a.budget_id = $1
@@ -238,6 +244,7 @@ type ListAccountHeadsRow struct {
 	Closed      bool
 	Balance     int64
 	HasActivity bool
+	ReviewCount int32
 }
 
 // What the accounts batch checks: every account of the budget.
@@ -257,6 +264,7 @@ func (q *Queries) ListAccountHeads(ctx context.Context, budgetID uuid.UUID) ([]L
 			&i.Closed,
 			&i.Balance,
 			&i.HasActivity,
+			&i.ReviewCount,
 		); err != nil {
 			return nil, err
 		}
@@ -272,10 +280,12 @@ const listAccounts = `-- name: ListAccounts :many
 select a.id, a.name, a.kind, a.on_budget, a.sort_order, (a.closed_at is not null)::boolean as closed,
        b.balance, b.cleared_balance, a.friend_user_id, a.group_id,
        exists (select 1 from entries e join transactions t on t.id = e.transaction_id
-                where e.account_id = a.id and not t.is_opening)::boolean as has_activity
+                where e.account_id = a.id and not t.is_opening)::boolean as has_activity,
+       (select count(distinct t.id) from entries e join transactions t on t.id = e.transaction_id
+         where e.account_id = a.id and t.needs_review)::integer as review_count
   from accounts a
   join account_balances b on b.account_id = a.id
- where a.budget_id = $1 and a.kind in ('cash', 'bank', 'credit_card', 'loan', 'investment', 'friend')
+ where a.budget_id = $1 and a.kind in ('cash', 'bank', 'credit_card', 'loan', 'investment', 'friend', 'suspense')
  order by a.on_budget desc, a.sort_order, a.name
 `
 
@@ -291,10 +301,12 @@ type ListAccountsRow struct {
 	FriendUserID   uuid.NullUUID
 	GroupID        uuid.NullUUID
 	HasActivity    bool
+	ReviewCount    int32
 }
 
 // The budget's accounts; friend accounts are listed with the friend they are
-// with (ADR-106), suspense accounts belong to splitting with registered users.
+// with (ADR-106), and the suspense account of payments others recorded
+// (ADR-038).
 func (q *Queries) ListAccounts(ctx context.Context, budgetID uuid.UUID) ([]ListAccountsRow, error) {
 	rows, err := q.db.Query(ctx, listAccounts, budgetID)
 	if err != nil {
@@ -316,6 +328,7 @@ func (q *Queries) ListAccounts(ctx context.Context, budgetID uuid.UUID) ([]ListA
 			&i.FriendUserID,
 			&i.GroupID,
 			&i.HasActivity,
+			&i.ReviewCount,
 		); err != nil {
 			return nil, err
 		}

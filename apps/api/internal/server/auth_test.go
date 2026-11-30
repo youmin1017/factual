@@ -28,6 +28,7 @@ import (
 	"factual/apps/api/internal/domain/identity"
 	"factual/apps/api/internal/domain/ledger"
 	"factual/apps/api/internal/secretbox"
+	"factual/apps/api/internal/shared/events"
 )
 
 // Integration tests of sessions and OpenID Connect against the test database
@@ -72,6 +73,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	cal := calendar.New(pool)
 	led := ledger.New(pool, cal, box)
+	led.SetEvents(events.New())
 	led.SetClock(func() time.Time { return testToday })
 	e, err := New(Deps{DB: pool, Identity: svc, Ledger: led, Calendar: cal})
 	if err != nil {

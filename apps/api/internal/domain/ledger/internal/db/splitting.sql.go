@@ -170,8 +170,9 @@ func (q *Queries) CreatePlaceholderWithID(ctx context.Context, arg CreatePlaceho
 }
 
 const createSharedTransaction = `-- name: CreateSharedTransaction :one
-insert into transactions (budget_id, date, note, shared_expense_id, created_by)
-values ($1, $2, $3, $4, $5)
+insert into transactions (budget_id, date, note, shared_expense_id, created_by, needs_review)
+values ($1, $2, $3, $4, $5,
+        $6)
 returning id
 `
 
@@ -181,6 +182,7 @@ type CreateSharedTransactionParams struct {
 	Note            string
 	SharedExpenseID uuid.NullUUID
 	CreatedBy       uuid.NullUUID
+	NeedsReview     bool
 }
 
 func (q *Queries) CreateSharedTransaction(ctx context.Context, arg CreateSharedTransactionParams) (uuid.UUID, error) {
@@ -190,10 +192,38 @@ func (q *Queries) CreateSharedTransaction(ctx context.Context, arg CreateSharedT
 		arg.Note,
 		arg.SharedExpenseID,
 		arg.CreatedBy,
+		arg.NeedsReview,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const createSuspenseAccount = `-- name: CreateSuspenseAccount :one
+insert into accounts (budget_id, name, kind, on_budget, sort_order)
+values ($1, $2, 'suspense', true, coalesce((select max(sort_order) + 1 from accounts where budget_id = $1), 0))
+returning id
+`
+
+type CreateSuspenseAccountParams struct {
+	BudgetID uuid.UUID
+	Name     string
+}
+
+func (q *Queries) CreateSuspenseAccount(ctx context.Context, arg CreateSuspenseAccountParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, createSuspenseAccount, arg.BudgetID, arg.Name)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const deleteAllSharedTransactions = `-- name: DeleteAllSharedTransactions :exec
+delete from transactions where shared_expense_id = $1
+`
+
+func (q *Queries) DeleteAllSharedTransactions(ctx context.Context, sharedExpenseID uuid.NullUUID) error {
+	_, err := q.db.Exec(ctx, deleteAllSharedTransactions, sharedExpenseID)
+	return err
 }
 
 const deleteClaimLinks = `-- name: DeleteClaimLinks :exec
@@ -317,23 +347,21 @@ func (q *Queries) DeleteSharedTransaction(ctx context.Context, arg DeleteSharedT
 	return err
 }
 
-const deleteSharedTransactionsElsewhere = `-- name: DeleteSharedTransactionsElsewhere :exec
-delete from transactions t
- where t.shared_expense_id = $1::uuid and t.budget_id <> $2::uuid
-   and t.created_by = $3::uuid
-   and exists (select 1 from budget_members m where m.budget_id = t.budget_id and m.user_id = $3::uuid)
+const deleteSharedTransactionsExcept = `-- name: DeleteSharedTransactionsExcept :exec
+delete from transactions
+ where shared_expense_id = $1::uuid and not (budget_id = any($2::uuid[]))
 `
 
-type DeleteSharedTransactionsElsewhereParams struct {
+type DeleteSharedTransactionsExceptParams struct {
 	SharedExpenseID uuid.UUID
-	BudgetID        uuid.UUID
-	UserID          uuid.UUID
+	Keep            []uuid.UUID
 }
 
-// The user's transactions of an expense in their other budgets (after its
-// friend or group moved, ADR-129): the expense is written again here.
-func (q *Queries) DeleteSharedTransactionsElsewhere(ctx context.Context, arg DeleteSharedTransactionsElsewhereParams) error {
-	_, err := q.db.Exec(ctx, deleteSharedTransactionsElsewhere, arg.SharedExpenseID, arg.BudgetID, arg.UserID)
+// An expense's transactions in budgets other than those just written: of a
+// participant who left it, or written before a friend or group moved
+// (ADR-129).
+func (q *Queries) DeleteSharedTransactionsExcept(ctx context.Context, arg DeleteSharedTransactionsExceptParams) error {
+	_, err := q.db.Exec(ctx, deleteSharedTransactionsExcept, arg.SharedExpenseID, arg.Keep)
 	return err
 }
 
@@ -347,6 +375,39 @@ func (q *Queries) FindRegisteredUser(ctx context.Context, username string) (uuid
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const getAccountDefaultCategory = `-- name: GetAccountDefaultCategory :one
+select default_category_id from accounts where budget_id = $1 and id = $2
+`
+
+type GetAccountDefaultCategoryParams struct {
+	BudgetID uuid.UUID
+	ID       uuid.UUID
+}
+
+func (q *Queries) GetAccountDefaultCategory(ctx context.Context, arg GetAccountDefaultCategoryParams) (uuid.NullUUID, error) {
+	row := q.db.QueryRow(ctx, getAccountDefaultCategory, arg.BudgetID, arg.ID)
+	var default_category_id uuid.NullUUID
+	err := row.Scan(&default_category_id)
+	return default_category_id, err
+}
+
+const getCategoryMapping = `-- name: GetCategoryMapping :one
+select category_id from category_mappings where budget_id = $1 and user_id = $2 and hint = $3
+`
+
+type GetCategoryMappingParams struct {
+	BudgetID uuid.UUID
+	UserID   uuid.UUID
+	Hint     string
+}
+
+func (q *Queries) GetCategoryMapping(ctx context.Context, arg GetCategoryMappingParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getCategoryMapping, arg.BudgetID, arg.UserID, arg.Hint)
+	var category_id uuid.UUID
+	err := row.Scan(&category_id)
+	return category_id, err
 }
 
 const getExpenseHeads = `-- name: GetExpenseHeads :many
@@ -456,7 +517,7 @@ func (q *Queries) GetFriendship(ctx context.Context, arg GetFriendshipParams) (G
 const getGroupBudget = `-- name: GetGroupBudget :one
 select b.id, b.currency, m.role
   from users u
-  join group_members gm on gm.user_id = u.id and gm.group_id = $1::uuid
+  join group_members gm on gm.user_id = u.id and gm.group_id = $1::uuid and not gm.pending
   join budgets b on b.id = coalesce(gm.budget_id, u.default_budget_id)
   join budget_members m on m.budget_id = b.id and m.user_id = u.id
  where u.id = $2::uuid
@@ -508,6 +569,28 @@ func (q *Queries) GetSharedTransaction(ctx context.Context, arg GetSharedTransac
 	return id, err
 }
 
+const getSharedTransactionInfo = `-- name: GetSharedTransactionInfo :one
+select id, note from transactions where budget_id = $1 and shared_expense_id = $2
+`
+
+type GetSharedTransactionInfoParams struct {
+	BudgetID        uuid.UUID
+	SharedExpenseID uuid.NullUUID
+}
+
+type GetSharedTransactionInfoRow struct {
+	ID   uuid.UUID
+	Note string
+}
+
+// A participant's transaction of an expense: its id and note.
+func (q *Queries) GetSharedTransactionInfo(ctx context.Context, arg GetSharedTransactionInfoParams) (GetSharedTransactionInfoRow, error) {
+	row := q.db.QueryRow(ctx, getSharedTransactionInfo, arg.BudgetID, arg.SharedExpenseID)
+	var i GetSharedTransactionInfoRow
+	err := row.Scan(&i.ID, &i.Note)
+	return i, err
+}
+
 const getSplittingAccount = `-- name: GetSplittingAccount :one
 select id from accounts
  where budget_id = $1
@@ -555,6 +638,19 @@ func (q *Queries) GetSplittingBudget(ctx context.Context, id uuid.UUID) (GetSpli
 	return i, err
 }
 
+const getSuspenseAccount = `-- name: GetSuspenseAccount :one
+select id from accounts where budget_id = $1 and kind = 'suspense' order by created_at limit 1
+`
+
+// The budget's account for payments whose account its owner has not said
+// yet (ADR-038).
+func (q *Queries) GetSuspenseAccount(ctx context.Context, budgetID uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getSuspenseAccount, budgetID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getUserDisplayName = `-- name: GetUserDisplayName :one
 select display_name from users where id = $1
 `
@@ -583,6 +679,56 @@ func (q *Queries) ListAccountNames(ctx context.Context, budgetID uuid.UUID) ([]s
 			return nil, err
 		}
 		items = append(items, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCategoryPaths = `-- name: ListCategoryPaths :many
+with recursive t as (
+    select c.id, c.parent_id, c.name::text as path, c.kind, c.is_system, (c.archived_at is not null) as archived
+      from categories c
+     where c.budget_id = $1 and c.parent_id is null
+    union all
+    select c.id, c.parent_id, t.path || '/' || c.name, c.kind, c.is_system, (c.archived_at is not null)
+      from categories c
+      join t on c.parent_id = t.id
+     where c.budget_id = $1
+)
+select id, path::text as path, kind, is_system::boolean as is_system, archived::boolean as archived from t
+`
+
+type ListCategoryPathsRow struct {
+	ID       uuid.UUID
+	Path     string
+	Kind     CategoryKind
+	IsSystem bool
+	Archived bool
+}
+
+// The budget's categories with their path (名稱/名稱), for category hints
+// (ADR-039).
+func (q *Queries) ListCategoryPaths(ctx context.Context, budgetID uuid.UUID) ([]ListCategoryPathsRow, error) {
+	rows, err := q.db.Query(ctx, listCategoryPaths, budgetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCategoryPathsRow
+	for rows.Next() {
+		var i ListCategoryPathsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Path,
+			&i.Kind,
+			&i.IsSystem,
+			&i.Archived,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -668,6 +814,36 @@ func (q *Queries) ListEntryCleared(ctx context.Context, transactionID uuid.UUID)
 	return items, nil
 }
 
+const listExpenseDescriptions = `-- name: ListExpenseDescriptions :many
+select id, description from shared_expenses where id = any($1::uuid[])
+`
+
+type ListExpenseDescriptionsRow struct {
+	ID          uuid.UUID
+	Description string
+}
+
+// What the expenses said before a save (a note still saying it follows it).
+func (q *Queries) ListExpenseDescriptions(ctx context.Context, ids []uuid.UUID) ([]ListExpenseDescriptionsRow, error) {
+	rows, err := q.db.Query(ctx, listExpenseDescriptions, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExpenseDescriptionsRow
+	for rows.Next() {
+		var i ListExpenseDescriptionsRow
+		if err := rows.Scan(&i.ID, &i.Description); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listExpensePayers = `-- name: ListExpensePayers :many
 select expense_id, user_id, amount
   from shared_expense_payers
@@ -729,7 +905,7 @@ func (q *Queries) ListExpenseShares(ctx context.Context, ids []uuid.UUID) ([]Sha
 
 const listFriendExpenses = `-- name: ListFriendExpenses :many
 select se.id, se.kind, se.date, se.description, se.note, se.currency, se.total_amount,
-       se.orig_currency, se.orig_amount, se.fx_rate, se.split_method, se.created_by
+       se.orig_currency, se.orig_amount, se.fx_rate, se.split_method, se.created_by, se.updated_by
   from shared_expenses se
  where se.group_id is null and se.deleted_at is null
    and exists (select 1 from shared_expense_shares s where s.expense_id = se.id and s.user_id = $1)
@@ -755,6 +931,7 @@ type ListFriendExpensesRow struct {
 	FxRate       pgtype.Numeric
 	SplitMethod  SplitMethod
 	CreatedBy    uuid.UUID
+	UpdatedBy    uuid.NullUUID
 }
 
 func (q *Queries) ListFriendExpenses(ctx context.Context, arg ListFriendExpensesParams) ([]ListFriendExpensesRow, error) {
@@ -779,6 +956,7 @@ func (q *Queries) ListFriendExpenses(ctx context.Context, arg ListFriendExpenses
 			&i.FxRate,
 			&i.SplitMethod,
 			&i.CreatedBy,
+			&i.UpdatedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -837,6 +1015,10 @@ func (q *Queries) ListFriendRequests(ctx context.Context, userID uuid.UUID) ([]L
 const listFriends = `-- name: ListFriends :many
 select f.id, f.display_name, (f.username is null)::boolean as placeholder,
        b.id as budget_id, a.id as account_id,
+       -- ADR-128: whether the caller lets the friend change what the caller
+       -- recorded, and whether the friend lets the caller.
+       (case when fs.user_a = me.id then fs.allow_a else fs.allow_b end)::boolean as i_allow,
+       (case when fs.user_a = me.id then fs.allow_b else fs.allow_a end)::boolean as allows_me,
        coalesce(ab.balance, 0)::bigint as balance,
        (select count(*)
           from shared_expenses se
@@ -868,6 +1050,8 @@ type ListFriendsRow struct {
 	Placeholder  bool
 	BudgetID     uuid.NullUUID
 	AccountID    uuid.NullUUID
+	IAllow       bool
+	AllowsMe     bool
 	Balance      int64
 	ExpenseCount int32
 }
@@ -887,6 +1071,8 @@ func (q *Queries) ListFriends(ctx context.Context, arg ListFriendsParams) ([]Lis
 			&i.Placeholder,
 			&i.BudgetID,
 			&i.AccountID,
+			&i.IAllow,
+			&i.AllowsMe,
 			&i.Balance,
 			&i.ExpenseCount,
 		); err != nil {
@@ -1069,6 +1255,64 @@ func (q *Queries) ListPartyAccounts(ctx context.Context, userID uuid.UUID) ([]Li
 			&i.OpeningEntry,
 			&i.Opening,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRegisteredIDs = `-- name: ListRegisteredIDs :many
+select id from users where id = any($1::uuid[]) and username is not null
+`
+
+// Of the users, those who can log in.
+func (q *Queries) ListRegisteredIDs(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listRegisteredIDs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSharedHints = `-- name: ListSharedHints :many
+select t.id, coalesce(se.category_hint, '')::text as hint
+  from transactions t
+  join shared_expenses se on se.id = t.shared_expense_id
+ where t.id = any($1::uuid[])
+`
+
+type ListSharedHintsRow struct {
+	ID   uuid.UUID
+	Hint string
+}
+
+// The category hints of the expenses the transactions were generated from.
+func (q *Queries) ListSharedHints(ctx context.Context, ids []uuid.UUID) ([]ListSharedHintsRow, error) {
+	rows, err := q.db.Query(ctx, listSharedHints, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSharedHintsRow
+	for rows.Next() {
+		var i ListSharedHintsRow
+		if err := rows.Scan(&i.ID, &i.Hint); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1319,6 +1563,27 @@ func (q *Queries) SetAccountClosed(ctx context.Context, arg SetAccountClosedPara
 	return err
 }
 
+const setFriendAllow = `-- name: SetFriendAllow :exec
+update friendships
+   set allow_a = case when user_a = $1::uuid then $2::boolean else allow_a end,
+       allow_b = case when user_b = $1::uuid then $2::boolean else allow_b end
+ where user_a = least($1::uuid, $3::uuid)
+   and user_b = greatest($1::uuid, $3::uuid)
+`
+
+type SetFriendAllowParams struct {
+	UserID   uuid.UUID
+	Allow    bool
+	FriendID uuid.UUID
+}
+
+// Whether the user lets the friend change the expenses the user recorded
+// (ADR-128).
+func (q *Queries) SetFriendAllow(ctx context.Context, arg SetFriendAllowParams) error {
+	_, err := q.db.Exec(ctx, setFriendAllow, arg.UserID, arg.Allow, arg.FriendID)
+	return err
+}
+
 const setFriendBudget = `-- name: SetFriendBudget :exec
 update friendships
    set budget_a = case when user_a = $1::uuid then $2::uuid else budget_a end,
@@ -1370,17 +1635,18 @@ func (q *Queries) SetOpeningAmount(ctx context.Context, arg SetOpeningAmountPara
 }
 
 const softDeleteSharedExpense = `-- name: SoftDeleteSharedExpense :execrows
-update shared_expenses set deleted_at = now(), updated_at = now()
- where id = $1 and created_by = $2 and deleted_at is null
+update shared_expenses set deleted_at = now(), updated_at = now(), updated_by = $1
+ where id = $2 and deleted_at is null
 `
 
 type SoftDeleteSharedExpenseParams struct {
+	UpdatedBy uuid.NullUUID
 	ID        uuid.UUID
-	CreatedBy uuid.UUID
 }
 
+// The caller may (ADR-128: checked before); they are who changed it last.
 func (q *Queries) SoftDeleteSharedExpense(ctx context.Context, arg SoftDeleteSharedExpenseParams) (int64, error) {
-	result, err := q.db.Exec(ctx, softDeleteSharedExpense, arg.ID, arg.CreatedBy)
+	result, err := q.db.Exec(ctx, softDeleteSharedExpense, arg.UpdatedBy, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -1388,39 +1654,64 @@ func (q *Queries) SoftDeleteSharedExpense(ctx context.Context, arg SoftDeleteSha
 }
 
 const updateSharedTransaction = `-- name: UpdateSharedTransaction :exec
-update transactions set date = $3, note = $4, needs_review = false, updated_at = now()
- where budget_id = $1 and id = $2
+update transactions
+   set date = $1, note = $2, needs_review = $3, updated_at = now()
+ where budget_id = $4 and id = $5
 `
 
 type UpdateSharedTransactionParams struct {
-	BudgetID uuid.UUID
-	ID       uuid.UUID
-	Date     time.Time
-	Note     string
+	Date        time.Time
+	Note        string
+	NeedsReview bool
+	BudgetID    uuid.UUID
+	ID          uuid.UUID
 }
 
 func (q *Queries) UpdateSharedTransaction(ctx context.Context, arg UpdateSharedTransactionParams) error {
 	_, err := q.db.Exec(ctx, updateSharedTransaction,
-		arg.BudgetID,
-		arg.ID,
 		arg.Date,
 		arg.Note,
+		arg.NeedsReview,
+		arg.BudgetID,
+		arg.ID,
+	)
+	return err
+}
+
+const upsertCategoryMapping = `-- name: UpsertCategoryMapping :exec
+insert into category_mappings (budget_id, user_id, hint, category_id) values ($1, $2, $3, $4)
+on conflict (budget_id, user_id, hint) do update set category_id = excluded.category_id
+`
+
+type UpsertCategoryMappingParams struct {
+	BudgetID   uuid.UUID
+	UserID     uuid.UUID
+	Hint       string
+	CategoryID uuid.UUID
+}
+
+func (q *Queries) UpsertCategoryMapping(ctx context.Context, arg UpsertCategoryMappingParams) error {
+	_, err := q.db.Exec(ctx, upsertCategoryMapping,
+		arg.BudgetID,
+		arg.UserID,
+		arg.Hint,
+		arg.CategoryID,
 	)
 	return err
 }
 
 const upsertSharedExpense = `-- name: UpsertSharedExpense :exec
 insert into shared_expenses (id, kind, group_id, date, description, note, currency, total_amount,
-                             orig_currency, orig_amount, fx_rate, split_method, created_by, created_at)
+                             orig_currency, orig_amount, fx_rate, split_method, category_hint, created_by, created_at)
 values ($1, $2, $3, $4, $5, $6,
         $7, $8, $9, $10,
-        $11, $12, $13, clock_timestamp())
+        $11, $12, $13, $14, clock_timestamp())
 on conflict (id) do update
    set kind = excluded.kind, date = excluded.date, description = excluded.description, note = excluded.note,
        total_amount = excluded.total_amount, orig_currency = excluded.orig_currency,
        orig_amount = excluded.orig_amount, fx_rate = excluded.fx_rate, split_method = excluded.split_method,
-       updated_at = now()
- where shared_expenses.created_by = excluded.created_by and shared_expenses.deleted_at is null
+       category_hint = excluded.category_hint, updated_by = excluded.created_by, updated_at = now()
+ where shared_expenses.deleted_at is null
 `
 
 type UpsertSharedExpenseParams struct {
@@ -1436,6 +1727,7 @@ type UpsertSharedExpenseParams struct {
 	OrigAmount   pgtype.Int8
 	FxRate       pgtype.Numeric
 	SplitMethod  SplitMethod
+	CategoryHint pgtype.Text
 	CreatedBy    uuid.UUID
 }
 
@@ -1458,6 +1750,7 @@ func (q *Queries) UpsertSharedExpense(ctx context.Context, arg UpsertSharedExpen
 		arg.OrigAmount,
 		arg.FxRate,
 		arg.SplitMethod,
+		arg.CategoryHint,
 		arg.CreatedBy,
 	)
 	return err

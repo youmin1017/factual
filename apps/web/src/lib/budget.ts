@@ -109,8 +109,14 @@ export const accountKinds: Array<{
   { value: 'investment', label: '投資', debt: false },
 ]
 
+/** Accounts kept by splitting, not by hand: friends and groups, and the suspense account (ADR-038). */
+export function splittingKind(kind: AccountKind): boolean {
+  return kind === 'friend' || kind === 'suspense'
+}
+
 export function accountKindLabel(kind: AccountKind): string {
   if (kind === 'friend') return '朋友'
+  if (kind === 'suspense') return '待確認付款'
   return accountKinds.find((k) => k.value === kind)?.label ?? kind
 }
 
@@ -182,6 +188,9 @@ export function holidaysQuery(year: number) {
 
 /** The user's friends, with what each owes (M12, ADR-106). */
 export const friendsQuery = $api.queryOptions('get', '/friends')
+
+/** The groups the caller is invited to (M15). */
+export const groupInvitesQuery = $api.queryOptions('get', '/group-invites')
 
 /** Friend requests sent and received (ADR-139). */
 export const friendRequestsQuery = $api.queryOptions('get', '/friend-requests')

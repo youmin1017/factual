@@ -91,7 +91,7 @@ func (h *Handlers) SaveAccounts(ctx context.Context, req api.SaveAccountsRequest
 		}
 		names[name] = u.Id
 		cur, exists := head[u.Id]
-		if exists && cur.Kind == db.AccountKindFriend {
+		if exists && splittingAccountKind(cur.Kind) {
 			probs.add(u.Id, "", "friend_account", "a friend account is changed on the friend's page")
 			continue
 		}
@@ -170,7 +170,7 @@ func (h *Handlers) SaveAccounts(ctx context.Context, req api.SaveAccountsRequest
 		switch {
 		case elsewhere[id] || !ok:
 			probs.add(id, "", "not_found", "account not found")
-		case cur.Kind == db.AccountKindFriend:
+		case splittingAccountKind(cur.Kind):
 			probs.add(id, "", "friend_account", "a friend account is changed on the friend's page")
 		case cur.HasActivity:
 			probs.add(id, "", "account_in_use", "the account has transactions; close it instead")

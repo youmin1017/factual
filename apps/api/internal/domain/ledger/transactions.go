@@ -187,9 +187,10 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 			continue
 		}
 		if shared[u.Id] {
-			// It may be cleared or recategorized here; anything else is
+			// It may be cleared, recategorized, given a note or its payment's
+			// account (instead of the suspense account) here; anything else is
 			// changed through its shared expense.
-			if !sameShape(u, shapeOf[u.Id]) {
+			if !sameShape(u, shapeOf[u.Id], onBudget) {
 				probs.add(u.Id, "", "shared_transaction", "a shared expense's transaction is changed on the friend's page")
 				continue
 			}
@@ -278,6 +279,13 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 					return err
 				}
 			}
+			// A participant's category for a shared expense's hint is
+			// remembered (ADR-039).
+			if shared[u.Id] {
+				if err := rememberCategory(ctx, q, budgetID, caller.UUID, u); err != nil {
+					return err
+				}
+			}
 			if o := u.Occurrence; o != nil {
 				_, err := q.SetTransactionOccurrence(ctx, db.SetTransactionOccurrenceParams{
 					ID: u.Id, ScheduleID: uuid.NullUUID{UUID: o.ScheduleId, Valid: true}, OccurrenceDate: pgDate(day(o.Occurrence.Time)),
@@ -318,11 +326,12 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 }
 
 // sameShape reports whether an edit of a shared expense's transaction keeps
-// its date, note and entries (account, whether categorized, amount), so that
-// it only changes cleared states, categories, memos or the payee.
-func sameShape(u api.TransactionInput, stored []db.ListTransactionShapesRow) bool {
-	if len(stored) == 0 || len(u.Entries) != len(stored) || !u.Date.Equal(stored[0].Date) ||
-		strings.TrimSpace(u.Note) != stored[0].Note {
+// its date and entries (account, whether categorized, amount), so that it
+// only changes cleared states, categories, memos, the note or the payee; a
+// payment from the suspense account may name the account it came from
+// instead (ADR-038), one of the budget's own on-budget accounts (byHand).
+func sameShape(u api.TransactionInput, stored []db.ListTransactionShapesRow, byHand map[uuid.UUID]bool) bool {
+	if len(stored) == 0 || len(u.Entries) != len(stored) || !u.Date.Equal(stored[0].Date) {
 		return false
 	}
 	type key struct {
@@ -331,17 +340,59 @@ func sameShape(u api.TransactionInput, stored []db.ListTransactionShapesRow) boo
 		amount      int64
 	}
 	left := map[key]int{}
+	suspense := map[int64]int{} // uncategorized suspense entries, by amount
 	for _, r := range stored {
+		if r.Suspense && !r.Categorized {
+			suspense[r.Amount]++
+			continue
+		}
 		left[key{r.AccountID, r.Categorized, r.Amount}]++
 	}
 	for _, e := range u.Entries {
 		k := key{e.AccountId, e.CategoryId != nil, e.Amount}
-		if left[k] == 0 {
-			return false
+		if left[k] > 0 {
+			left[k]--
+			continue
 		}
-		left[k]--
+		if e.CategoryId == nil && suspense[e.Amount] > 0 {
+			if byHand[e.AccountId] || isSuspense(stored, e.AccountId) {
+				suspense[e.Amount]--
+				continue
+			}
+		}
+		return false
 	}
 	return true
+}
+
+func isSuspense(stored []db.ListTransactionShapesRow, account uuid.UUID) bool {
+	for _, r := range stored {
+		if r.AccountID == account && r.Suspense {
+			return true
+		}
+	}
+	return false
+}
+
+// rememberCategory keeps the participant's category of a shared expense's
+// share as their mapping of its category hint (ADR-039).
+func rememberCategory(ctx context.Context, q *db.Queries, budgetID, userID uuid.UUID, u api.TransactionInput) error {
+	var category *uuid.UUID
+	for _, e := range u.Entries {
+		if e.CategoryId != nil {
+			category = e.CategoryId
+		}
+	}
+	if category == nil {
+		return nil
+	}
+	hints, err := q.ListSharedHints(ctx, []uuid.UUID{u.Id})
+	if err != nil || len(hints) == 0 || hints[0].Hint == "" {
+		return err
+	}
+	return q.UpsertCategoryMapping(ctx, db.UpsertCategoryMappingParams{
+		BudgetID: budgetID, UserID: userID, Hint: hints[0].Hint, CategoryID: *category,
+	})
 }
 
 // validateTransaction checks one transaction against the rules the database

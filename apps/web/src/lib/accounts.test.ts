@@ -30,6 +30,7 @@ const saved: Account = {
   card: null,
   friendId: null,
   groupId: null,
+  reviewCount: 0,
 }
 const bank = rowFromAccount(saved)
 assert.equal(accountStatus(bank), 'clean')
@@ -149,6 +150,7 @@ const savedVisa: AccountRow = {
     },
     friendId: null,
     groupId: null,
+    reviewCount: 0,
   },
   card: {
     statementDay: 5,

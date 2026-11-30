@@ -14,6 +14,10 @@ select b.id, b.currency, m.role
 -- name: ListFriends :many
 select f.id, f.display_name, (f.username is null)::boolean as placeholder,
        b.id as budget_id, a.id as account_id,
+       -- ADR-128: whether the caller lets the friend change what the caller
+       -- recorded, and whether the friend lets the caller.
+       (case when fs.user_a = me.id then fs.allow_a else fs.allow_b end)::boolean as i_allow,
+       (case when fs.user_a = me.id then fs.allow_b else fs.allow_a end)::boolean as allows_me,
        coalesce(ab.balance, 0)::bigint as balance,
        (select count(*)
           from shared_expenses se
@@ -77,7 +81,7 @@ delete from users where id = sqlc.arg(id) and username is null and created_by = 
 
 -- name: ListFriendExpenses :many
 select se.id, se.kind, se.date, se.description, se.note, se.currency, se.total_amount,
-       se.orig_currency, se.orig_amount, se.fx_rate, se.split_method, se.created_by
+       se.orig_currency, se.orig_amount, se.fx_rate, se.split_method, se.created_by, se.updated_by
   from shared_expenses se
  where se.group_id is null and se.deleted_at is null
    and exists (select 1 from shared_expense_shares s where s.expense_id = se.id and s.user_id = sqlc.arg(user_id))
@@ -121,16 +125,16 @@ select se.id, se.created_by, se.group_id, (se.deleted_at is not null)::boolean a
 -- expenses of one batch keep the order they were sent in (lines on the same
 -- date are listed by it).
 insert into shared_expenses (id, kind, group_id, date, description, note, currency, total_amount,
-                             orig_currency, orig_amount, fx_rate, split_method, created_by, created_at)
+                             orig_currency, orig_amount, fx_rate, split_method, category_hint, created_by, created_at)
 values (sqlc.arg(id), sqlc.arg(kind), sqlc.narg(group_id), sqlc.arg(date), sqlc.arg(description), sqlc.arg(note),
         sqlc.arg(currency), sqlc.arg(total_amount), sqlc.narg(orig_currency), sqlc.narg(orig_amount),
-        sqlc.narg(fx_rate), sqlc.arg(split_method), sqlc.arg(created_by), clock_timestamp())
+        sqlc.narg(fx_rate), sqlc.arg(split_method), sqlc.narg(category_hint), sqlc.arg(created_by), clock_timestamp())
 on conflict (id) do update
    set kind = excluded.kind, date = excluded.date, description = excluded.description, note = excluded.note,
        total_amount = excluded.total_amount, orig_currency = excluded.orig_currency,
        orig_amount = excluded.orig_amount, fx_rate = excluded.fx_rate, split_method = excluded.split_method,
-       updated_at = now()
- where shared_expenses.created_by = excluded.created_by and shared_expenses.deleted_at is null;
+       category_hint = excluded.category_hint, updated_by = excluded.created_by, updated_at = now()
+ where shared_expenses.deleted_at is null;
 
 -- name: DeleteExpensePayers :exec
 delete from shared_expense_payers where expense_id = $1;
@@ -145,20 +149,23 @@ insert into shared_expense_payers (expense_id, user_id, amount) values ($1, $2, 
 insert into shared_expense_shares (expense_id, user_id, amount, weight) values ($1, $2, $3, $4);
 
 -- name: SoftDeleteSharedExpense :execrows
-update shared_expenses set deleted_at = now(), updated_at = now()
- where id = sqlc.arg(id) and created_by = sqlc.arg(created_by) and deleted_at is null;
+-- The caller may (ADR-128: checked before); they are who changed it last.
+update shared_expenses set deleted_at = now(), updated_at = now(), updated_by = sqlc.arg(updated_by)
+ where id = sqlc.arg(id) and deleted_at is null;
 
 -- name: GetSharedTransaction :one
 select id from transactions where budget_id = $1 and shared_expense_id = $2;
 
 -- name: CreateSharedTransaction :one
-insert into transactions (budget_id, date, note, shared_expense_id, created_by)
-values ($1, $2, $3, $4, $5)
+insert into transactions (budget_id, date, note, shared_expense_id, created_by, needs_review)
+values (sqlc.arg(budget_id), sqlc.arg(date), sqlc.arg(note), sqlc.arg(shared_expense_id), sqlc.arg(created_by),
+        sqlc.arg(needs_review))
 returning id;
 
 -- name: UpdateSharedTransaction :exec
-update transactions set date = $3, note = $4, needs_review = false, updated_at = now()
- where budget_id = $1 and id = $2;
+update transactions
+   set date = sqlc.arg(date), note = sqlc.arg(note), needs_review = sqlc.arg(needs_review), updated_at = now()
+ where budget_id = sqlc.arg(budget_id) and id = sqlc.arg(id);
 
 -- name: ListEntryCleared :many
 select account_id, (category_id is null)::boolean as uncategorized, cleared
@@ -289,7 +296,7 @@ select b.id, b.currency, m.role
 -- The budget the user's membership of a group is recorded in (ADR-129).
 select b.id, b.currency, m.role
   from users u
-  join group_members gm on gm.user_id = u.id and gm.group_id = sqlc.arg(group_id)::uuid
+  join group_members gm on gm.user_id = u.id and gm.group_id = sqlc.arg(group_id)::uuid and not gm.pending
   join budgets b on b.id = coalesce(gm.budget_id, u.default_budget_id)
   join budget_members m on m.budget_id = b.id and m.user_id = u.id
  where u.id = sqlc.arg(user_id)::uuid;
@@ -361,10 +368,75 @@ select a.id, a.budget_id, a.friend_user_id, a.group_id, (a.closed_at is not null
 update accounts set closed_at = case when sqlc.arg(closed)::boolean then coalesce(closed_at, now()) end
  where budget_id = sqlc.arg(budget_id) and id = sqlc.arg(id);
 
--- name: DeleteSharedTransactionsElsewhere :exec
--- The user's transactions of an expense in their other budgets (after its
--- friend or group moved, ADR-129): the expense is written again here.
-delete from transactions t
- where t.shared_expense_id = sqlc.arg(shared_expense_id)::uuid and t.budget_id <> sqlc.arg(budget_id)::uuid
-   and t.created_by = sqlc.arg(user_id)::uuid
-   and exists (select 1 from budget_members m where m.budget_id = t.budget_id and m.user_id = sqlc.arg(user_id)::uuid);
+-- name: DeleteSharedTransactionsExcept :exec
+-- An expense's transactions in budgets other than those just written: of a
+-- participant who left it, or written before a friend or group moved
+-- (ADR-129).
+delete from transactions
+ where shared_expense_id = sqlc.arg(shared_expense_id)::uuid and not (budget_id = any(sqlc.arg(keep)::uuid[]));
+
+-- name: DeleteAllSharedTransactions :exec
+delete from transactions where shared_expense_id = $1;
+
+-- name: GetSharedTransactionInfo :one
+-- A participant's transaction of an expense: its id and note.
+select id, note from transactions where budget_id = $1 and shared_expense_id = $2;
+
+-- name: ListExpenseDescriptions :many
+-- What the expenses said before a save (a note still saying it follows it).
+select id, description from shared_expenses where id = any(sqlc.arg(ids)::uuid[]);
+
+-- name: ListCategoryPaths :many
+-- The budget's categories with their path (名稱/名稱), for category hints
+-- (ADR-039).
+with recursive t as (
+    select c.id, c.parent_id, c.name::text as path, c.kind, c.is_system, (c.archived_at is not null) as archived
+      from categories c
+     where c.budget_id = sqlc.arg(budget_id) and c.parent_id is null
+    union all
+    select c.id, c.parent_id, t.path || '/' || c.name, c.kind, c.is_system, (c.archived_at is not null)
+      from categories c
+      join t on c.parent_id = t.id
+     where c.budget_id = sqlc.arg(budget_id)
+)
+select id, path::text as path, kind, is_system::boolean as is_system, archived::boolean as archived from t;
+
+-- name: GetAccountDefaultCategory :one
+select default_category_id from accounts where budget_id = $1 and id = $2;
+
+-- name: GetCategoryMapping :one
+select category_id from category_mappings where budget_id = $1 and user_id = $2 and hint = $3;
+
+-- name: UpsertCategoryMapping :exec
+insert into category_mappings (budget_id, user_id, hint, category_id) values ($1, $2, $3, $4)
+on conflict (budget_id, user_id, hint) do update set category_id = excluded.category_id;
+
+-- name: GetSuspenseAccount :one
+-- The budget's account for payments whose account its owner has not said
+-- yet (ADR-038).
+select id from accounts where budget_id = $1 and kind = 'suspense' order by created_at limit 1;
+
+-- name: CreateSuspenseAccount :one
+insert into accounts (budget_id, name, kind, on_budget, sort_order)
+values ($1, $2, 'suspense', true, coalesce((select max(sort_order) + 1 from accounts where budget_id = $1), 0))
+returning id;
+
+-- name: ListSharedHints :many
+-- The category hints of the expenses the transactions were generated from.
+select t.id, coalesce(se.category_hint, '')::text as hint
+  from transactions t
+  join shared_expenses se on se.id = t.shared_expense_id
+ where t.id = any(sqlc.arg(ids)::uuid[]);
+
+-- name: SetFriendAllow :exec
+-- Whether the user lets the friend change the expenses the user recorded
+-- (ADR-128).
+update friendships
+   set allow_a = case when user_a = sqlc.arg(user_id)::uuid then sqlc.arg(allow)::boolean else allow_a end,
+       allow_b = case when user_b = sqlc.arg(user_id)::uuid then sqlc.arg(allow)::boolean else allow_b end
+ where user_a = least(sqlc.arg(user_id)::uuid, sqlc.arg(friend_id)::uuid)
+   and user_b = greatest(sqlc.arg(user_id)::uuid, sqlc.arg(friend_id)::uuid);
+
+-- name: ListRegisteredIDs :many
+-- Of the users, those who can log in.
+select id from users where id = any(sqlc.arg(ids)::uuid[]) and username is not null;

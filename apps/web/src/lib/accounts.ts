@@ -112,7 +112,7 @@ export function rowFromAccount(a: Account): AccountRow {
     base: a,
     deleted: false,
     name: a.name,
-    kind: a.kind === 'friend' ? 'bank' : a.kind,
+    kind: a.kind === 'friend' || a.kind === 'suspense' ? 'bank' : a.kind,
     onBudget: a.onBudget,
     openingBalance: 0,
     openingBilled: 0,

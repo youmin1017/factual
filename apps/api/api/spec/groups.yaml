@@ -2,6 +2,29 @@
 # Part of the API spec; spec/root.yaml lists every path. Bundled into
 # ../openapi.yaml by `mise run gen`.
 paths:
+  groupInvites:
+    get:
+      operationId: listGroupInvites
+      tags: [splitting]
+      summary: The groups the caller is invited to and has not answered
+      description: |
+        A registered user added to a group is invited until they accept
+        (M15). They accept or decline through the 分帳 page's batch
+        (`acceptRequests`, `declineRequests` with the group's id), choosing
+        the budget it is recorded in with `budgets` (ADR-129).
+      x-auth: authenticated
+      responses:
+        '200':
+          description: Open invites, newest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/schemas/GroupInvite'
+        '401':
+          $ref: './common.yaml#/responses/Unauthorized'
+
   # --- The 分帳 page (ADR-116)
   splittingBatch:
     post:
@@ -257,7 +280,7 @@ schemas:
 
   SplittingBatch:
     type: object
-    required: [friends, deleteFriends, groups, deleteGroups, invites, revokeInvites, requests, acceptRequests, declineRequests, shares, revokeShares, budgets]
+    required: [friends, deleteFriends, groups, deleteGroups, invites, revokeInvites, requests, acceptRequests, declineRequests, shares, revokeShares, budgets, editRules]
     properties:
       friends:
         type: array
@@ -305,14 +328,14 @@ schemas:
       acceptRequests:
         type: array
         maxItems: 100
-        description: Requests received to accept, by the user who sent them.
+        description: Requests received to accept, by the user who sent them; or group invites, by the group (M15).
         items:
           type: string
           format: uuid
       declineRequests:
         type: array
         maxItems: 100
-        description: Requests received to decline, or sent to withdraw, by the other user.
+        description: Requests received to decline, or sent to withdraw, by the other user; or group invites, by the group.
         items:
           type: string
           format: uuid
@@ -343,6 +366,37 @@ schemas:
           position and closes the old one with its history.
         items:
           $ref: '#/schemas/PartyBudget'
+      editRules:
+        type: array
+        maxItems: 500
+        description: Who may change the expenses of a friend or group (ADR-128).
+        items:
+          $ref: '#/schemas/EditRule'
+
+  EditPolicy:
+    type: string
+    enum: [recorder, recorder_admin, members]
+    description: |
+      Who may change and delete a group's expenses (ADR-128): who recorded
+      each, that one and the group's admin, or every member.
+
+  EditRule:
+    type: object
+    required: [partyId, allow, policy]
+    properties:
+      partyId:
+        type: string
+        format: uuid
+        description: The friend or the group.
+      allow:
+        type: boolean
+        nullable: true
+        description: For a friend, whether they may change the expenses the caller recorded.
+      policy:
+        allOf:
+          - $ref: '#/schemas/EditPolicy'
+        nullable: true
+        description: For a group (its admin only), who may change its expenses.
 
   PartyBudget:
     type: object
@@ -424,8 +478,11 @@ schemas:
 
   GroupMember:
     type: object
-    required: [userId, displayName, placeholder, role, paid, share, balance]
+    required: [userId, displayName, placeholder, role, pending, paid, share, balance]
     properties:
+      pending:
+        type: boolean
+        description: Invited and not answered yet (a registered user, M15); not in the group's expenses.
       userId:
         type: string
         format: uuid
@@ -451,8 +508,10 @@ schemas:
 
   Group:
     type: object
-    required: [id, name, currency, archived, createdBy, members, budgetId, accountId, balance, expenseCount, share]
+    required: [id, name, currency, archived, createdBy, members, budgetId, accountId, balance, expenseCount, share, editPolicy]
     properties:
+      editPolicy:
+        $ref: '#/schemas/EditPolicy'
       share:
         allOf:
           - $ref: './shares.yaml#/schemas/ShareLink'
@@ -534,3 +593,21 @@ schemas:
         type: array
         items:
           $ref: './friends.yaml#/schemas/SharedExpense'
+
+  GroupInvite:
+    type: object
+    required: [groupId, name, currency, invitedBy, createdAt]
+    properties:
+      groupId:
+        type: string
+        format: uuid
+      name:
+        type: string
+      currency:
+        type: string
+      invitedBy:
+        type: string
+        description: The group's admin (display name).
+      createdAt:
+        type: string
+        format: date-time

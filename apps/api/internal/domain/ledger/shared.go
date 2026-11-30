@@ -44,7 +44,7 @@ func (h *Handlers) ListFriendExpenses(ctx context.Context, req api.ListFriendExp
 	if err != nil {
 		return nil, err
 	}
-	out, err := h.s.expensesResponse(ctx, f.BudgetId, rows)
+	out, err := h.s.expensesResponse(ctx, f.BudgetId, rows, friendEditor(caller, f))
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +54,7 @@ func (h *Handlers) ListFriendExpenses(ctx context.Context, req api.ListFriendExp
 // expensesResponse is the expenses with their payers and shares, and the
 // caller's side in their budget. Shares come by user id, not in the order
 // they were divided in: the browser always sends them in member order.
-func (s *Service) expensesResponse(ctx context.Context, budgetID *uuid.UUID, rows []db.ListFriendExpensesRow) ([]api.SharedExpense, error) {
+func (s *Service) expensesResponse(ctx context.Context, budgetID *uuid.UUID, rows []db.ListFriendExpensesRow, canEdit func(uuid.UUID) bool) ([]api.SharedExpense, error) {
 	ids := make([]uuid.UUID, len(rows))
 	for i, r := range rows {
 		ids[i] = r.ID
@@ -95,7 +95,10 @@ func (s *Service) expensesResponse(ctx context.Context, budgetID *uuid.UUID, row
 			Id: r.ID, Kind: api.SharedKind(r.Kind), Date: openapi_types.Date{Time: r.Date},
 			Description: r.Description, Note: r.Note, Currency: r.Currency, Total: r.TotalAmount,
 			SplitMethod: api.SplitMethod(r.SplitMethod), RecordedBy: r.CreatedBy,
-			Payers: []api.SharedPayer{}, Shares: []api.SharedShare{},
+			Payers: []api.SharedPayer{}, Shares: []api.SharedShare{}, Editable: canEdit(r.CreatedBy),
+		}
+		if r.UpdatedBy.Valid && r.UpdatedBy.UUID != r.CreatedBy {
+			x.UpdatedBy = &r.UpdatedBy.UUID
 		}
 		if r.OrigCurrency.Valid {
 			fx := &api.ForeignAmount{Currency: r.OrigCurrency.String, Amount: r.OrigAmount.Int64}
@@ -149,7 +152,9 @@ func (h *Handlers) SaveFriendExpenses(ctx context.Context, req api.SaveFriendExp
 		return nil, err
 	}
 	place := expensePlace{
-		scope: splitScope{members: map[uuid.UUID]bool{caller: true, f.Id: true}, friend: f.Id},
+		where:   "你們的分帳",
+		canEdit: friendEditor(caller, f),
+		scope:   splitScope{members: map[uuid.UUID]bool{caller: true, f.Id: true}, friend: f.Id},
 		heads: func(ids []uuid.UUID) (map[uuid.UUID]expenseHead, error) {
 			rows, err := h.s.q.GetExpenseHeads(ctx, db.GetExpenseHeadsParams{UserID: caller, FriendID: f.Id, Ids: ids})
 			if err != nil {
@@ -177,7 +182,12 @@ func (h *Handlers) SaveFriendExpenses(ctx context.Context, req api.SaveFriendExp
 // or in a group.
 type expensePlace struct {
 	scope splitScope
-	group uuid.NullUUID
+	// where the expenses are, as a notification says it.
+	where string
+	// canEdit says whether the caller may change an expense its recorder
+	// recorded (ADR-128).
+	canEdit func(recorder uuid.UUID) bool
+	group   uuid.NullUUID
 	// heads reports the expenses of the ids that already exist.
 	heads func(ids []uuid.UUID) (map[uuid.UUID]expenseHead, error)
 	// account is the friend or group account, created when missing.
@@ -236,8 +246,8 @@ func (s *Service) saveExpenses(ctx context.Context, caller uuid.UUID, budget db.
 			p.add(id, "", "not_found", "shared expense not found")
 			return false
 		}
-		if x.createdBy != caller {
-			p.add(id, "", "not_recorder", "only who recorded a shared expense changes it")
+		if !place.canEdit(x.createdBy) {
+			p.add(id, "", "not_allowed", "you may not change this shared expense")
 			return false
 		}
 		return true
@@ -301,18 +311,16 @@ func (s *Service) saveExpenses(ctx context.Context, caller uuid.UUID, budget db.
 	units := MinorUnits(budget.Currency)
 	err = s.inTx(ctx, func(q *db.Queries) error {
 		for _, id := range b.Deletes {
-			n, err := q.SoftDeleteSharedExpense(ctx, db.SoftDeleteSharedExpenseParams{ID: id, CreatedBy: caller})
+			n, err := q.SoftDeleteSharedExpense(ctx, db.SoftDeleteSharedExpenseParams{ID: id, UpdatedBy: uuid.NullUUID{UUID: caller, Valid: true}})
 			if err != nil {
 				return err
 			}
 			saved.Deleted += int32(n)
-			if err := q.DeleteSharedTransaction(ctx, db.DeleteSharedTransactionParams{BudgetID: budget.ID, SharedExpenseID: uuid.NullUUID{UUID: id, Valid: true}}); err != nil {
-				return err
+			if n == 0 {
+				continue
 			}
-			// And where it was written before its friend or group moved (ADR-129).
-			if err := q.DeleteSharedTransactionsElsewhere(ctx, db.DeleteSharedTransactionsElsewhereParams{
-				SharedExpenseID: id, BudgetID: budget.ID, UserID: caller,
-			}); err != nil {
+			// Every participant's transaction goes with it.
+			if err := q.DeleteAllSharedTransactions(ctx, uuid.NullUUID{UUID: id, Valid: true}); err != nil {
 				return err
 			}
 		}
@@ -323,12 +331,19 @@ func (s *Service) saveExpenses(ctx context.Context, caller uuid.UUID, budget db.
 		if err != nil {
 			return err
 		}
+		w, err := s.newSides(ctx, q, caller, budget, account, place.group, plans)
+		if err != nil {
+			return err
+		}
 		for _, p := range plans {
 			u := p.in
 			row := db.UpsertSharedExpenseParams{
 				ID: u.Id, Kind: db.SharedKind(u.Kind), GroupID: place.group, Date: u.Date.Time,
 				Description: strings.TrimSpace(u.Description), Note: strings.TrimSpace(u.Note),
 				Currency: budget.Currency, TotalAmount: u.Total, SplitMethod: p.method, CreatedBy: caller,
+			}
+			if hint := w.hintOf(p); hint != "" {
+				row.CategoryHint = pgtype.Text{String: hint, Valid: true}
 			}
 			if p.foreign != nil {
 				row.OrigCurrency = pgtype.Text{String: p.foreign.Currency, Valid: true}
@@ -356,7 +371,7 @@ func (s *Service) saveExpenses(ctx context.Context, caller uuid.UUID, budget db.
 					return err
 				}
 			}
-			if err := writeMyTransaction(ctx, q, budget.ID, caller, account, p); err != nil {
+			if err := w.write(ctx, p); err != nil {
 				return err
 			}
 			saved.Upserted++
@@ -366,7 +381,30 @@ func (s *Service) saveExpenses(ctx context.Context, caller uuid.UUID, budget db.
 	if isUniqueViolation(err) {
 		return saved, nil, nameTaken()
 	}
+	if err == nil && (saved.Upserted > 0 || saved.Deleted > 0) {
+		s.notifyExpenses(ctx, caller, place, plans, int(saved.Deleted))
+	}
 	return saved, nil, err
+}
+
+// notifyExpenses tells the other registered people of the friend or group
+// what the caller saved (M15).
+func (s *Service) notifyExpenses(ctx context.Context, caller uuid.UUID, place expensePlace, plans []expensePlan, deleted int) {
+	ids := make([]uuid.UUID, 0, len(place.scope.members))
+	for id := range place.scope.members {
+		if id != caller {
+			ids = append(ids, id)
+		}
+	}
+	users, err := s.q.ListRegisteredIDs(ctx, ids)
+	if err != nil || len(users) == 0 {
+		return
+	}
+	names := make([]string, 0, len(plans))
+	for _, p := range plans {
+		names = append(names, "「"+strings.TrimSpace(p.in.Description)+"」")
+	}
+	s.notify(ctx, users, "expenses", expensesText(reqctx.Caller(ctx).DisplayName, place.where, names, deleted))
 }
 
 // splitScope is who may take part in an expense.
@@ -548,105 +586,34 @@ func (s *Service) ensureFriendAccount(ctx context.Context, q *db.Queries, budget
 	return s.splittingAccount(ctx, q, budgetID, partyKey{friend: f.Id})
 }
 
-// writeMyTransaction writes the caller's side of an expense into their
-// budget, keeping what they cleared and the card statements its entries
-// are billed in (ADR-088). An expense that leaves them nothing to record
-// (a purchase they have no share of, a settlement between two others) has
-// no transaction.
-func writeMyTransaction(ctx context.Context, q *db.Queries, budgetID, caller, account uuid.UUID, p expensePlan) error {
-	u := p.in
-	type line struct {
-		account  uuid.UUID
-		category *uuid.UUID
-		amount   int64
+// friendEditor says who may change an expense with a friend (ADR-128): its
+// recorder, or the caller when the friend who recorded it allows them.
+func friendEditor(caller uuid.UUID, f api.Friend) func(uuid.UUID) bool {
+	return func(recorder uuid.UUID) bool {
+		return recorder == caller || (recorder == f.Id && f.AllowsMe)
 	}
-	var lines []line
-	if u.Kind == api.SharedKindSettlement {
-		if net := p.paid - p.share; p.paid != 0 || p.share != 0 {
-			lines = []line{{account, nil, net}, {*u.AccountId, nil, -net}}
-		}
-	} else {
-		if p.share > 0 {
-			lines = append(lines, line{account, u.CategoryId, -p.share})
-		}
-		if p.paid > 0 {
-			lines = append(lines, line{*u.AccountId, nil, -p.paid}, line{account, nil, p.paid})
-		}
-	}
-	expense := uuid.NullUUID{UUID: u.Id, Valid: true}
-	note := strings.TrimSpace(u.Description)
-	// Written before its friend or group moved to this budget (ADR-129): the
-	// expense now lives here only.
-	if err := q.DeleteSharedTransactionsElsewhere(ctx, db.DeleteSharedTransactionsElsewhereParams{
-		SharedExpenseID: u.Id, BudgetID: budgetID, UserID: caller,
-	}); err != nil {
-		return err
-	}
+}
 
-	txID, err := q.GetSharedTransaction(ctx, db.GetSharedTransactionParams{BudgetID: budgetID, SharedExpenseID: expense})
-	exists := err == nil
-	if err != nil && !isNoRows(err) {
-		return err
-	}
-	if len(lines) == 0 {
-		if exists {
-			return q.DeleteSharedTransaction(ctx, db.DeleteSharedTransactionParams{BudgetID: budgetID, SharedExpenseID: expense})
-		}
-		return nil
-	}
-
-	type side struct {
-		account       uuid.UUID
-		uncategorized bool
-	}
-	cleared := map[side]db.ClearedState{}
-	var billed []db.ListEntryStatementsRow
-	if exists {
-		old, err := q.ListEntryCleared(ctx, txID)
-		if err != nil {
-			return err
-		}
-		for _, e := range old {
-			cleared[side{e.AccountID, e.Uncategorized}] = e.Cleared
-		}
-		if billed, err = q.ListEntryStatements(ctx, []uuid.UUID{txID}); err != nil {
-			return err
-		}
-		if err := q.UpdateSharedTransaction(ctx, db.UpdateSharedTransactionParams{BudgetID: budgetID, ID: txID, Date: u.Date.Time, Note: note}); err != nil {
-			return err
-		}
-		if err := q.DeleteEntriesOf(ctx, db.DeleteEntriesOfParams{BudgetID: budgetID, TransactionID: txID}); err != nil {
-			return err
-		}
-	} else {
-		txID, err = q.CreateSharedTransaction(ctx, db.CreateSharedTransactionParams{
-			BudgetID: budgetID, Date: u.Date.Time, Note: note, SharedExpenseID: expense,
-			CreatedBy: uuid.NullUUID{UUID: caller, Valid: true},
-		})
-		if err != nil {
-			return err
+// groupEditor says who may change a group's expense under its rule
+// (ADR-128): its recorder; also the admin; or every member.
+func groupEditor(caller uuid.UUID, g api.Group) func(uuid.UUID) bool {
+	member, admin := false, false
+	for _, m := range g.Members {
+		if m.UserId == caller && !m.Pending {
+			member, admin = true, m.Role == api.GroupRoleAdmin
 		}
 	}
-	for _, l := range lines {
-		state, ok := cleared[side{l.account, l.category == nil}]
-		if !ok {
-			state = db.ClearedStateUncleared
+	return func(recorder uuid.UUID) bool {
+		switch {
+		case recorder == caller:
+			return true
+		case !member:
+			return false
+		case g.EditPolicy == api.Members:
+			return true
+		case g.EditPolicy == api.RecorderAdmin:
+			return admin
 		}
-		err := q.CreateEntry(ctx, db.CreateEntryParams{
-			BudgetID: budgetID, TransactionID: txID, AccountID: l.account, CategoryID: nullID(l.category),
-			Amount: l.amount, Cleared: state,
-		})
-		if err != nil {
-			return err
-		}
+		return false
 	}
-	for _, e := range billed {
-		err := q.RestoreEntryStatement(ctx, db.RestoreEntryStatementParams{
-			TransactionID: txID, AccountID: e.AccountID, StatementID: e.StatementID, PaysStatementID: e.PaysStatementID,
-		})
-		if err != nil {
-			return err
-		}
-	}
-	return nil
 }

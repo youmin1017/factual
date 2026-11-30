@@ -160,10 +160,13 @@ paths:
 schemas:
   AccountKind:
     type: string
-    enum: [cash, bank, credit_card, loan, investment, friend]
+    enum: [cash, bank, credit_card, loan, investment, friend, suspense]
     description: |
       `friend` accounts hold what a friend owes (ADR-036); they are created
-      with the friend and changed only through shared expenses.
+      with the friend and changed only through shared expenses. The
+      `suspense` account holds payments of shared expenses someone else
+      recorded until their owner says which account paid (ADR-038); it is
+      opened when first needed.
 
   NewAccountKind:
     type: string
@@ -171,8 +174,15 @@ schemas:
 
   Account:
     type: object
-    required: [id, name, kind, onBudget, closed, sortOrder, balance, clearedBalance, hasActivity, card, friendId, groupId]
+    required: [id, name, kind, onBudget, closed, sortOrder, balance, clearedBalance, hasActivity, card, friendId, groupId, reviewCount]
     properties:
+      reviewCount:
+        type: integer
+        format: int32
+        description: |
+          Its transactions marked for review: generated from shared
+          expenses someone else recorded or changed (M15), or posted by a
+          schedule with an estimated amount.
       id:
         type: string
         format: uuid
