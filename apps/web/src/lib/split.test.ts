@@ -1,7 +1,7 @@
 // Run with: node --experimental-strip-types src/lib/split.test.ts
 import assert from 'node:assert/strict'
+import { choiceText } from './split-lines.ts'
 import {
-  applySplitForm,
   changedByText,
   describeLine,
   divide,
@@ -17,11 +17,8 @@ import {
   settleUp,
   sharesOf,
   splitCellText,
-  splitFormFields,
-  splitFormValues,
   splitPatch,
   splitStatus,
-  splitText,
   toSplitInput,
   validateSplit,
 } from './split.ts'
@@ -147,96 +144,17 @@ assert.deepEqual(
   [0, 1200],
 )
 
-// The split form: a line's values, its fields, and what they change.
-function patchOf(x: Partial<SplitRow> | string): Partial<SplitRow> {
-  assert.notEqual(typeof x, 'string', String(x))
-  return x as Partial<SplitRow>
-}
-const currencies = [
-  { value: 'JPY', label: '日圓' },
-  { value: 'USD', label: '美元' },
-]
-const fieldKeys = (values: Record<string, string>, who: People = people) =>
-  splitFormFields(values, who, currencies).map((f) => f.key)
-const plain = splitFormValues(row({}), people, 0)
-assert.deepEqual(fieldKeys(plain), ['kind', 'payer', 'method', 'currency'])
-assert.deepEqual(fieldKeys({ ...plain, payer: 'several', method: 'shares' }), [
-  'kind',
-  'payer',
-  'paid:me',
-  'method',
-  'w:me',
-  'w:ming',
-  'currency',
-])
-assert.deepEqual(fieldKeys({ ...plain, kind: 'settlement', currency: 'JPY' }), [
-  'kind',
-  'payer',
-  'currency',
-  'foreign',
-])
-const form = (values: Record<string, string>, r = row({}), who = people) =>
-  applySplitForm(r, { ...plain, ...values }, who, 0)
-assert.deepEqual(patchOf(form({ method: 'exact', 'amt:me': '300' })).amounts, {
-  me: 300,
-})
-assert.deepEqual(patchOf(form({ method: 'percent', 'pct:me': '40' })).weights, {
-  me: 40,
-})
-assert.deepEqual(
-  patchOf(form({ method: 'shares', 'w:me': '2', 'w:ming': '1' })).weights,
-  { me: 2, ming: 1 },
-)
-assert.deepEqual(patchOf(form({ payer: 'several', 'paid:me': '1000' })).paid, {
-  me: 1000,
-})
-assert.equal(typeof form({ payer: 'several', 'paid:me': '2400' }), 'string')
-assert.equal(typeof form({ method: 'percent', 'pct:me': '120' }), 'string')
-assert.deepEqual(patchOf(form({ currency: 'JPY', foreign: '3000' })).foreign, {
-  currency: 'JPY',
-  amount: 3000,
-})
-assert.equal(typeof form({ currency: 'USD', foreign: '' }), 'string')
-const settled = form({ kind: 'settlement', payer: 'ming' })
-assert.equal(effectOf(row(patchOf(settled)), people), -2400)
-// Opening the form on a line and taking it unchanged changes nothing.
-for (const r of [
-  row({ method: 'exact', amounts: { me: 300 } }),
-  row({ method: 'percent', weights: { me: 40 } }),
-  row({
-    method: 'shares',
-    weights: { me: 2, ming: 1 },
-    payer: null,
-    paid: { me: 1000 },
-  }),
-  row({ settlement: true, method: 'exact', payer: 'ming' }),
-  row({ foreign: { currency: 'USD', amount: 1250 } }),
-]) {
-  const patch = applySplitForm(r, splitFormValues(r, people, 0), people, 0)
-  assert.notEqual(typeof patch, 'string', String(patch))
-  assert.deepEqual(
-    toSplitInput({ ...r, ...(patch as Partial<SplitRow>) }, people),
-    toSplitInput(r, people),
-  )
-}
+// What the 誰付・怎麼分 cell says (split-lines.ts has the rest).
 assert.equal(
-  splitCellText(
-    row({ payer: null, paid: { me: 1000 } }),
-    'paidBy',
-    ctx,
-    people,
-  ),
-  '我 1000',
+  choiceText(row({ payer: null, paid: { me: 1000 } }), people),
+  '多人付・平分',
 )
 assert.equal(
-  splitText(row({ method: 'exact', amounts: { me: 300 } }), people, 0),
-  '我 300',
+  choiceText(row({ method: 'exact', amounts: { me: 300 } }), people),
+  '我付・指定金額',
 )
-assert.equal(
-  splitText(row({ method: 'shares', weights: { me: 2, ming: 1 } }), people, 0),
-  '2:1',
-)
-assert.equal(splitText(back, people, 0), '還款')
+assert.equal(choiceText(back, people), '小明還我')
+assert.equal(splitCellText(row({}), 'amount', ctx), '2400')
 assert.deepEqual(parseTotal('2,400', 0), { total: 2400 })
 assert.equal(typeof parseTotal('JPY 3000', 0), 'string')
 assert.deepEqual(splitPatch('account', '台新', ctx, today), {
@@ -299,7 +217,7 @@ const check = (r: SplitRow, who = people) => validateSplit(r, ctx, who)
 assert.equal(check(row({})), null)
 assert.equal(check(row({ description: ' ' }))?.field, 'description')
 assert.equal(check(row({ total: null }))?.field, 'amount')
-assert.equal(check(row({ payer: null, paid: { me: 2400 } }))?.field, 'paidBy')
+assert.equal(check(row({ payer: null, paid: { me: 2400 } }))?.field, 'split')
 assert.equal(
   check(row({ settlement: true, payer: null, paid: { me: 1 } }))?.message,
   '還款只有一個人付',
@@ -393,7 +311,7 @@ const g = (extra: Partial<SplitRow>) => row({ total: 3000, ...extra }, trip)
 // Equal among everyone, or some of them.
 assert.deepEqual(list(sharesOf(g({}), trip)), [1000, 1000, 1000])
 assert.equal(effectOf(g({}), trip), 2000)
-assert.equal(splitText(g({}), trip, 0), '平分')
+assert.equal(choiceText(g({}), trip), '我付・平分')
 const taxi = g({ total: 900, payer: 'hua', among: ['ming', 'me'] })
 assert.deepEqual(
   [...(sharesOf(taxi, trip) ?? [])],
@@ -402,7 +320,7 @@ assert.deepEqual(
     ['ming', 450],
   ],
 )
-assert.equal(splitText(taxi, trip, 0), '我、小明平分')
+assert.equal(choiceText(taxi, trip), '小華付・2 人平分')
 assert.deepEqual(needs(taxi, trip), { account: false, category: true })
 // Nothing to me: snacks between the other two.
 const snacks = g({ total: 600, payer: 'ming', among: ['ming', 'hua'] })
@@ -421,10 +339,10 @@ const hotel = g({
   amounts: { me: 1000, ming: 1500, hua: 500 },
 })
 assert.equal(effectOf(hotel, trip), 1000)
-assert.equal(splitCellText(hotel, 'paidBy', ctx, trip), '我、小華')
+assert.equal(choiceText(hotel, trip), '多人付・指定金額')
 assert.equal(
   check(g({ ...hotel, paid: { me: 2000, hua: 500 } }), trip)?.field,
-  'paidBy',
+  'split',
 )
 assert.equal(
   check(g({ ...hotel, amounts: { me: 1000, ming: 1000 } }), trip)?.field,
@@ -437,7 +355,7 @@ const payBack = g({
   receiver: 'hua',
   total: 300,
 })
-assert.equal(splitText(payBack, trip, 0), '還給小華')
+assert.equal(choiceText(payBack, trip), '小明還小華')
 assert.equal(effectOf(payBack, trip), 0)
 assert.deepEqual(needs(payBack, trip), { account: false, category: false })
 assert.deepEqual(toSplitInput(payBack, trip).shares, [{ userId: 'hua' }])
@@ -475,74 +393,6 @@ assert.deepEqual(
   ],
 )
 assert.deepEqual(settleUp(new Map([['me', 0]]), trip), [])
-
-// The group's form: a member per line where each one has a value.
-const gplain = splitFormValues(g({}), trip, 0)
-assert.deepEqual(fieldKeys(gplain, trip), [
-  'kind',
-  'payer',
-  'method',
-  'in:me',
-  'in:ming',
-  'in:hua',
-  'currency',
-])
-assert.deepEqual(fieldKeys({ ...gplain, kind: 'settlement' }, trip), [
-  'kind',
-  'payer',
-  'receiver',
-  'currency',
-])
-const gform = (values: Record<string, string>, r = g({})) =>
-  applySplitForm(r, { ...gplain, ...values }, trip, 0)
-assert.deepEqual(patchOf(gform({ 'in:hua': 'no' })).among, ['me', 'ming'])
-assert.equal(
-  typeof gform({ 'in:me': 'no', 'in:ming': 'no', 'in:hua': 'no' }),
-  'string',
-)
-assert.deepEqual(
-  patchOf(gform({ payer: 'several', 'paid:me': '2000', 'paid:hua': '1000' }))
-    .paid,
-  { me: 2000, hua: 1000 },
-)
-assert.match(String(gform({ payer: 'several', 'paid:me': '2000' })), /差 1,000/)
-assert.deepEqual(
-  patchOf(gform({ method: 'exact', 'amt:ming': '1000', 'amt:hua': '2000' }))
-    .amounts,
-  { ming: 1000, hua: 2000 },
-)
-assert.equal(
-  typeof gform({ method: 'percent', 'pct:me': '50', 'pct:ming': '40' }),
-  'string',
-)
-assert.deepEqual(
-  patchOf(gform({ kind: 'settlement', payer: 'hua', receiver: 'ming' })),
-  {
-    settlement: true,
-    payer: 'hua',
-    paid: {},
-    receiver: 'ming',
-    method: 'exact',
-    among: ['me', 'ming', 'hua'],
-    amounts: {},
-    weights: {},
-    foreign: null,
-  },
-)
-for (const r of [
-  taxi,
-  hotel,
-  payBack,
-  g({ method: 'shares', weights: { me: 2, hua: 1 } }),
-  g({ method: 'percent', weights: { me: 50, ming: 25, hua: 25 } }),
-]) {
-  const patch = applySplitForm(r, splitFormValues(r, trip, 0), trip, 0)
-  assert.notEqual(typeof patch, 'string', String(patch))
-  assert.deepEqual(
-    toSplitInput({ ...r, ...(patch as Partial<SplitRow>) }, trip),
-    toSplitInput(r, trip),
-  )
-}
 
 // A saved group expense reads back into the same line.
 const savedTaxi: SharedExpense = {

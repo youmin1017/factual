@@ -1,7 +1,6 @@
-import { amountInputValue, formatAmount, parseAmount } from './money.ts'
+import { amountInputValue, formatAmount } from './money.ts'
 import { evalAmount, findCategory, formatDate, parseDate } from './register.ts'
 import type { Schemas } from './api'
-import type { Field, Option } from './form.ts'
 import type { Context } from './register.ts'
 
 // Shared expenses with one friend (M12, ADR-106) or among a group's members
@@ -22,7 +21,6 @@ export type SplitColumn =
   | 'date'
   | 'description'
   | 'amount'
-  | 'paidBy'
   | 'split'
   | 'mine'
   | 'balance'
@@ -34,7 +32,6 @@ export const splitColumns: Array<SplitColumn> = [
   'date',
   'description',
   'amount',
-  'paidBy',
   'split',
   'mine',
   'balance',
@@ -47,8 +44,7 @@ export const splitLabels: Record<SplitColumn, string> = {
   date: '日期',
   description: '項目',
   amount: '金額',
-  paidBy: '誰付',
-  split: '分法',
+  split: '誰付・怎麼分',
   mine: '我的份',
   balance: '往來',
   category: '類別',
@@ -637,10 +633,10 @@ export function validateSplit(
   if (!row.total || row.total <= 0)
     return { field: 'amount', message: '請輸入金額' }
   if (row.settlement && !row.payer)
-    return { field: 'paidBy', message: '還款只有一個人付' }
+    return { field: 'split', message: '還款只有一個人付' }
   if (!paidBy(row, people)) {
     return {
-      field: 'paidBy',
+      field: 'split',
       message: friend
         ? '兩個人都有付時，我付的要大於 0、小於總額'
         : '每個人付的要加起來等於總額',
@@ -699,32 +695,11 @@ function amountText(n: number, minorUnits: number): string {
   return amountInputValue(n, minorUnits)
 }
 
-function weightText(w: number): string {
-  return String(roundWeight(w))
-}
-
-/** Who paid, as the cell says it: 我、小明、我 1000 (with a friend, both paid) or 我、小明 (several). */
-export function payerText(
-  row: SplitRow,
-  people: People,
-  minorUnits: number,
-): string {
-  if (row.payer) return nameOf(people, row.payer)
-  if (friendOf(people)) {
-    const mine = row.paid[people.me] as number | undefined
-    return `我 ${mine === undefined ? '' : amountText(mine, minorUnits)}`
-  }
-  const ids = inOrder(people, Object.keys(row.paid)).filter(
-    (id) => row.paid[id] !== 0,
-  )
-  return ids.map((id) => nameOf(people, id)).join('、')
-}
-
+/** What a cell's editor starts with (the 誰付・怎麼分 cell's is in split-lines.ts). */
 export function splitCellText(
   row: SplitRow,
   column: SplitColumn,
   ctx: Context,
-  people: People,
 ): string {
   const money = (n: number | null) =>
     n === null ? '' : amountText(n, ctx.minorUnits)
@@ -735,10 +710,6 @@ export function splitCellText(
       return row.description
     case 'amount':
       return money(row.total)
-    case 'paidBy':
-      return payerText(row, people, ctx.minorUnits)
-    case 'split':
-      return splitText(row, people, ctx.minorUnits)
     case 'category':
       return row.categoryId
         ? (ctx.categories.get(row.categoryId)?.path ?? '')
@@ -749,43 +720,6 @@ export function splitCellText(
       return row.note
     default:
       return ''
-  }
-}
-
-/** The split as the cell says it: 平分、我、小明平分、我 300、我 40%、2:1、還款、還給小明. */
-export function splitText(
-  row: SplitRow,
-  people: People,
-  minorUnits: number,
-): string {
-  const friend = friendOf(people)
-  if (row.settlement) {
-    const to = receiverOf(row, people)
-    return friend || !to ? '還款' : `還給${nameOf(people, to)}`
-  }
-  switch (row.method) {
-    case 'equal': {
-      const ids = inOrder(people, row.among)
-      if (people.members.every((m) => ids.includes(m.id))) return '平分'
-      if (ids.length === 0) return ''
-      return ids.length <= 3
-        ? `${ids.map((id) => nameOf(people, id)).join('、')}平分`
-        : `${ids.length} 人平分`
-    }
-    case 'exact': {
-      const mine = row.amounts[people.me] as number | undefined
-      if (mine !== undefined) return `我 ${amountText(mine, minorUnits)}`
-      return '指定金額'
-    }
-    case 'percent': {
-      const mine = row.weights[people.me] as number | undefined
-      if (mine !== undefined) return `我 ${weightText(mine)}%`
-      return '比例'
-    }
-    case 'shares': {
-      const parts = weightsOf(row, people)
-      return parts.map(([, w]) => weightText(w)).join(':')
-    }
   }
 }
 
@@ -800,388 +734,6 @@ export function parseTotal(
   if (n === null) return '金額格式不對：可以輸入 2400 或 1200*2'
   if (n <= 0) return '金額要大於 0'
   return { total: n }
-}
-
-// ---------- the split form (ADR-107)
-
-/** The columns whose value is edited in the split form. */
-export const formColumns: ReadonlySet<SplitColumn> = new Set([
-  'paidBy',
-  'split',
-])
-
-const SEVERAL = 'several'
-
-/** The form's values for a line. */
-export function splitFormValues(
-  row: SplitRow,
-  people: People,
-  minorUnits: number,
-): Record<string, string> {
-  const money = (n: number | undefined | null) =>
-    n === undefined || n === null ? '' : amountText(n, minorUnits)
-  const friend = friendOf(people)
-  const half = row.total ? Math.floor(row.total / 2) : null
-  const me = people.me
-  const values: Record<string, string> = {
-    kind: row.settlement ? 'settlement' : 'expense',
-    payer: row.payer ?? SEVERAL,
-    receiver:
-      receiverOf(row, people) ??
-      people.members.find((m) => m.id !== (row.payer ?? me))?.id ??
-      '',
-    method: row.settlement ? 'equal' : row.method,
-    currency: row.foreign?.currency ?? '',
-    foreign: row.foreign
-      ? amountText(row.foreign.amount, currencyUnits(row.foreign.currency))
-      : '',
-  }
-  const among = row.method === 'equal' && !row.settlement ? row.among : null
-  for (const m of people.members) {
-    const id = m.id
-    values[`paid:${id}`] = money(row.paid[id])
-    values[`in:${id}`] = !among || among.includes(id) ? 'yes' : 'no'
-    values[`amt:${id}`] = row.method === 'exact' ? money(row.amounts[id]) : ''
-    values[`pct:${id}`] =
-      row.method === 'percent' && id in row.weights
-        ? weightText(row.weights[id])
-        : ''
-    // Switching to shares starts everyone at one; a shares line keeps who
-    // had none out of it.
-    values[`w:${id}`] =
-      row.method !== 'shares'
-        ? '1'
-        : id in row.weights
-          ? weightText(row.weights[id])
-          : ''
-  }
-  if (friend) {
-    values[`paid:${me}`] = money(row.paid[me] ?? half)
-    values[`amt:${me}`] = money(
-      row.method === 'exact' ? (row.amounts[me] ?? half) : half,
-    )
-    if (values[`pct:${me}`] === '') values[`pct:${me}`] = '50'
-  }
-  return values
-}
-
-/** The form's fields for its values. */
-export function splitFormFields(
-  values: Record<string, string>,
-  people: People,
-  currencies: Array<Option>,
-): Array<Field> {
-  const friend = friendOf(people)
-  const me = people.me
-  const who = friend ? nameOf(people, friend) : ''
-  const settlement = values.kind === 'settlement'
-  const fields: Array<Field> = [
-    {
-      key: 'kind',
-      label: '類型',
-      type: 'choice',
-      options: [
-        { value: 'expense', label: '一起花的錢' },
-        { value: 'settlement', label: '還款' },
-      ],
-    },
-  ]
-  if (settlement && friend) {
-    fields.push({
-      key: 'payer',
-      label: '誰還誰',
-      type: 'choice',
-      options: [
-        { value: me, label: `我還${who}` },
-        { value: friend, label: `${who}還我` },
-      ],
-    })
-  } else if (settlement) {
-    fields.push(
-      {
-        key: 'payer',
-        label: '誰還',
-        type: 'choice',
-        options: people.members.map((m) => ({ value: m.id, label: m.name })),
-      },
-      {
-        key: 'receiver',
-        label: '還給',
-        type: 'choice',
-        options: people.members
-          .filter((m) => m.id !== values.payer)
-          .map((m) => ({ value: m.id, label: m.name })),
-      },
-    )
-  } else {
-    fields.push({
-      key: 'payer',
-      label: '誰付',
-      type: 'choice',
-      options: [
-        ...people.members.map((m) => ({ value: m.id, label: m.name })),
-        { value: SEVERAL, label: friend ? '兩人都有付' : '多人付' },
-      ],
-    })
-    if (values.payer === SEVERAL) {
-      if (friend) {
-        fields.push({
-          key: `paid:${me}`,
-          label: '我付了',
-          type: 'amount',
-          placeholder: '其餘是對方付的',
-        })
-      } else {
-        for (const m of people.members)
-          fields.push({
-            key: `paid:${m.id}`,
-            label: `${m.name}付了`,
-            type: 'amount',
-            placeholder: '0',
-          })
-      }
-    }
-    fields.push({
-      key: 'method',
-      label: '分法',
-      type: 'choice',
-      options: [
-        { value: 'equal', label: '平分' },
-        { value: 'exact', label: '指定金額' },
-        { value: 'percent', label: '比例' },
-        { value: 'shares', label: '份數' },
-      ],
-    })
-    const each = (
-      prefix: string,
-      label: (m: Member) => string,
-      extra: Partial<Field> = {},
-    ) => {
-      for (const m of people.members)
-        fields.push({
-          key: `${prefix}:${m.id}`,
-          label: label(m),
-          type: 'number',
-          ...extra,
-        } as Field)
-    }
-    switch (values.method) {
-      case 'equal':
-        if (!friend)
-          for (const m of people.members)
-            fields.push({
-              key: `in:${m.id}`,
-              label: m.name,
-              type: 'choice',
-              options: [
-                { value: 'yes', label: '分' },
-                { value: 'no', label: '不分' },
-              ],
-            })
-        break
-      case 'exact':
-        if (friend)
-          fields.push({ key: `amt:${me}`, label: '我的份', type: 'amount' })
-        else
-          for (const m of people.members)
-            fields.push({
-              key: `amt:${m.id}`,
-              label: `${m.name}的份`,
-              type: 'amount',
-              placeholder: '不分',
-            })
-        break
-      case 'percent':
-        if (friend)
-          fields.push({
-            key: `pct:${me}`,
-            label: '我出',
-            type: 'number',
-            suffix: '%',
-          })
-        else each('pct', (m) => m.name, { suffix: '%', placeholder: '不分' })
-        break
-      case 'shares':
-        if (friend)
-          fields.push(
-            { key: `w:${me}`, label: '我的份數', type: 'number' },
-            { key: `w:${friend}`, label: `${who}的份數`, type: 'number' },
-          )
-        else each('w', (m) => `${m.name}的份數`, { placeholder: '不分' })
-        break
-      default:
-        break
-    }
-  }
-  fields.push({
-    key: 'currency',
-    label: '外幣',
-    type: 'choice',
-    options: [{ value: '', label: '無' }, ...currencies],
-  })
-  if (values.currency !== '') {
-    fields.push({
-      key: 'foreign',
-      label: '原幣金額',
-      type: 'amount',
-      suffix: values.currency,
-    })
-  }
-  return fields
-}
-
-/** What the form's values change on a line, or why they cannot. */
-export function applySplitForm(
-  row: SplitRow,
-  values: Record<string, string>,
-  people: People,
-  minorUnits: number,
-): Partial<SplitRow> | string {
-  const total = row.total
-  const friend = friendOf(people)
-  const me = people.me
-  const settlement = values.kind === 'settlement'
-  const money = (n: number) => formatAmount(Math.abs(n), minorUnits)
-  /** The amounts typed per member (blank left out), or why one is wrong. */
-  const typed = (
-    prefix: string,
-    read: (s: string) => number | null,
-    bad: string,
-  ): Record<string, number> | string => {
-    const out: Record<string, number> = {}
-    for (const m of people.members) {
-      const text = (values[`${prefix}:${m.id}`] ?? '').trim()
-      if (text === '') continue
-      const n = read(text)
-      if (n === null || n < 0) return bad
-      out[m.id] = n
-    }
-    return out
-  }
-  const sum = (r: Record<string, number>) =>
-    Object.values(r).reduce((a, n) => a + n, 0)
-  const patch: Partial<SplitRow> = {
-    settlement,
-    payer: values.payer === SEVERAL ? null : values.payer,
-    paid: {},
-    receiver: null,
-    method: 'equal',
-    among: people.members.map((m) => m.id),
-    amounts: {},
-    weights: {},
-  }
-  if (settlement) {
-    if (values.payer === SEVERAL) return '還款只有一個人付'
-    patch.method = 'exact'
-    if (!friend) {
-      if (!values.receiver || values.receiver === values.payer)
-        return '還給誰？要是另一位成員'
-      patch.receiver = values.receiver
-    }
-  } else {
-    if (values.payer === SEVERAL) {
-      if (friend) {
-        const paid = evalAmount(values[`paid:${me}`] ?? '', minorUnits)
-        if (paid === null || paid <= 0 || (total !== null && paid >= total))
-          return '兩個人都有付時，我付的要大於 0、小於總額'
-        patch.paid = { [me]: paid }
-      } else {
-        const paid = typed(
-          'paid',
-          (s) => evalAmount(s, minorUnits),
-          '付的錢不能是負的',
-        )
-        if (typeof paid === 'string') return paid
-        for (const [id, n] of Object.entries(paid)) if (n === 0) delete paid[id]
-        if (Object.keys(paid).length === 0) return '請輸入每個人付了多少'
-        if (total !== null && sum(paid) !== total)
-          return `每個人付的要加起來等於總額（現在差 ${money(total - sum(paid))}）`
-        patch.paid = paid
-      }
-    }
-    patch.method = values.method as SplitMethod
-    switch (patch.method) {
-      case 'equal':
-        if (!friend) {
-          const among = people.members
-            .map((m) => m.id)
-            .filter((id) => values[`in:${id}`] !== 'no')
-          if (among.length === 0) return '至少要有一個人分'
-          patch.among = among
-        }
-        break
-      case 'exact': {
-        if (friend) {
-          const mine = evalAmount(values[`amt:${me}`] ?? '', minorUnits)
-          if (mine === null || mine < 0 || (total !== null && mine > total))
-            return '我的份要在 0 和總額之間'
-          patch.amounts = { [me]: mine }
-          break
-        }
-        const amounts = typed(
-          'amt',
-          (s) => evalAmount(s, minorUnits),
-          '每個人的份不能是負的',
-        )
-        if (typeof amounts === 'string') return amounts
-        if (Object.keys(amounts).length === 0) return '請輸入每個人的份'
-        if (total !== null && sum(amounts) !== total)
-          return `每個人的份要加起來等於總額（現在差 ${money(total - sum(amounts))}）`
-        patch.amounts = amounts
-        break
-      }
-      case 'percent': {
-        if (friend) {
-          const p = Number(values[`pct:${me}`])
-          if (!Number.isFinite(p) || p < 0 || p > 100) return '比例是 0 到 100'
-          patch.weights = { [me]: p }
-          break
-        }
-        const weights = typed(
-          'pct',
-          (s) => {
-            const n = Number(s)
-            return Number.isFinite(n) && n <= 100 ? n : null
-          },
-          '比例是 0 到 100',
-        )
-        if (typeof weights === 'string') return weights
-        if (Math.round(sum(weights) * WEIGHT_SCALE) !== 100 * WEIGHT_SCALE)
-          return `比例要加起來 100%（現在是 ${roundWeight(sum(weights))}%）`
-        patch.weights = weights
-        break
-      }
-      case 'shares': {
-        const weights = typed(
-          'w',
-          (s) => {
-            const n = Number(s)
-            return Number.isFinite(n) ? n : null
-          },
-          '份數不能是負的',
-        )
-        if (typeof weights === 'string') return weights
-        if (friend) {
-          if (!(me in weights) || !(friend in weights))
-            return '兩個人都要有份數'
-        }
-        if (sum(weights) === 0) return '份數不能都是 0'
-        patch.weights = weights
-        break
-      }
-      default:
-        break
-    }
-  }
-  if (values.currency) {
-    const amount = parseAmount(values.foreign, currencyUnits(values.currency))
-    if (amount === null || amount <= 0)
-      return `請輸入原本付了多少 ${values.currency}`
-    patch.foreign = { currency: values.currency, amount }
-  } else {
-    patch.foreign = null
-  }
-  return patch
 }
 
 export function splitPatch(
@@ -1235,7 +787,6 @@ export function splitPatch(
 export function splitProblemColumn(field: string): SplitColumn | null {
   switch (field) {
     case 'payers':
-      return 'paidBy'
     case 'shares':
     case 'kind':
       return 'split'
