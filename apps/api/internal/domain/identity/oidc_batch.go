@@ -157,7 +157,7 @@ func (h *Handlers) SaveOidcProviders(ctx context.Context, req api.SaveOidcProvid
 			if err := q.UpdateOIDCProvider(ctx, db.UpdateOIDCProviderParams{
 				ID: p.in.Id, Code: p.in.Code, Name: p.name, Issuer: p.issuer, ClientID: strings.TrimSpace(p.in.ClientId),
 				ClientSecret: secret, Scopes: p.scopes, Icon: p.in.Icon, Sort: p.in.Sort, Enabled: p.in.Enabled,
-				Remark: strings.TrimSpace(p.in.Remark), UpdatedBy: by,
+				Remark: strings.TrimSpace(p.in.Remark), TrustEmail: p.in.TrustEmail, UpdatedBy: by,
 			}); err != nil {
 				return err
 			}
@@ -170,7 +170,8 @@ func (h *Handlers) SaveOidcProviders(ctx context.Context, req api.SaveOidcProvid
 			if err := q.CreateOIDCProvider(ctx, db.CreateOIDCProviderParams{
 				ID: p.in.Id, Code: p.in.Code, Name: p.name, Kind: string(p.in.Kind), Issuer: p.issuer,
 				ClientID: strings.TrimSpace(p.in.ClientId), ClientSecret: p.secret, Scopes: p.scopes, Icon: p.in.Icon,
-				Sort: p.in.Sort, Enabled: p.in.Enabled, Remark: strings.TrimSpace(p.in.Remark), CreatedBy: by,
+				Sort: p.in.Sort, Enabled: p.in.Enabled, Remark: strings.TrimSpace(p.in.Remark), TrustEmail: p.in.TrustEmail,
+				CreatedBy: by,
 			}); err != nil {
 				return err
 			}

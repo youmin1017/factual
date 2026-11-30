@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -11,6 +12,7 @@ import (
 	"factual/apps/api/internal/api"
 	"factual/apps/api/internal/domain/ledger/internal/db"
 	"factual/apps/api/internal/shared/apperr"
+	"factual/apps/api/internal/shared/linktoken"
 	"factual/apps/api/internal/shared/reqctx"
 )
 
@@ -22,13 +24,39 @@ import (
 const maxFriendNameLen = 64
 
 func (h *Handlers) ListFriends(ctx context.Context, _ api.ListFriendsRequestObject) (api.ListFriendsResponseObject, error) {
-	rows, err := h.s.q.ListFriends(ctx, db.ListFriendsParams{UserID: reqctx.Caller(ctx).UserID})
+	caller := reqctx.Caller(ctx).UserID
+	rows, err := h.s.q.ListFriends(ctx, db.ListFriendsParams{UserID: caller})
+	if err != nil {
+		return nil, err
+	}
+	invites, err := h.s.claimLinks(ctx, caller)
+	if err != nil {
+		return nil, err
+	}
+	shares, err := h.s.shareLinks(ctx, caller)
 	if err != nil {
 		return nil, err
 	}
 	out := make(api.ListFriends200JSONResponse, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, friendResponse(r))
+		out = append(out, friendResponse(r, invites, shares))
+	}
+	return out, nil
+}
+
+// claimLinks are the open links the user made for their placeholders to
+// register as themselves (ADR-132), by placeholder.
+func (s *Service) claimLinks(ctx context.Context, userID uuid.UUID) (map[uuid.UUID]*api.ClaimInvite, error) {
+	rows, err := s.q.ListClaimLinks(ctx, db.ListClaimLinksParams{CreatedBy: userID, Now: time.Now().UTC()})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]*api.ClaimInvite, len(rows))
+	for _, l := range rows {
+		if !l.UserID.Valid || out[l.UserID.UUID] != nil {
+			continue
+		}
+		out[l.UserID.UUID] = &api.ClaimInvite{Id: l.ID, ExpiresAt: l.ExpiresAt, Token: linktoken.Open(s.box, l.TokenSealed)}
 	}
 	return out, nil
 }
@@ -134,6 +162,11 @@ func (h *Handlers) DeleteFriend(ctx context.Context, req api.DeleteFriendRequest
 		if err := q.DeleteFriendship(ctx, db.DeleteFriendshipParams{UserID: caller, FriendID: f.Id}); err != nil {
 			return err
 		}
+		if f.Placeholder {
+			if err := q.DeleteClaimLinks(ctx, uuid.NullUUID{UUID: f.Id, Valid: true}); err != nil {
+				return err
+			}
+		}
 		return q.DeletePlaceholder(ctx, db.DeletePlaceholderParams{ID: f.Id, CreatedBy: uuid.NullUUID{UUID: caller, Valid: true}})
 	})
 	if isForeignKeyViolation(err) {
@@ -155,13 +188,37 @@ func (s *Service) friend(ctx context.Context, userID, friendID uuid.UUID) (api.F
 	if len(rows) == 0 {
 		return api.Friend{}, notFound("friend")
 	}
-	return friendResponse(rows[0]), nil
+	invites, err := s.claimLinks(ctx, userID)
+	if err != nil {
+		return api.Friend{}, err
+	}
+	shares, err := s.shareLinks(ctx, userID)
+	if err != nil {
+		return api.Friend{}, err
+	}
+	return friendResponse(rows[0], invites, shares), nil
 }
 
 // splittingBudget is the user's default budget, which receives their side
-// of shared expenses (ADR-018); they must be able to write in it.
+// of shared expenses with new friends and groups (ADR-018); they must be
+// able to write in it.
 func (s *Service) splittingBudget(ctx context.Context, userID uuid.UUID) (db.GetSplittingBudgetRow, error) {
 	b, err := s.q.GetSplittingBudget(ctx, userID)
+	return writableBudget(b, err)
+}
+
+// partyBudget is the budget the user's side with a friend or in a group is
+// recorded in (ADR-129): the one they chose, or their default budget.
+func (s *Service) partyBudget(ctx context.Context, userID uuid.UUID, k partyKey) (db.GetSplittingBudgetRow, error) {
+	if k.group != uuid.Nil {
+		b, err := s.q.GetGroupBudget(ctx, db.GetGroupBudgetParams{UserID: userID, GroupID: k.group})
+		return writableBudget(db.GetSplittingBudgetRow(b), err)
+	}
+	b, err := s.q.GetFriendBudget(ctx, db.GetFriendBudgetParams{UserID: userID, FriendID: k.friend})
+	return writableBudget(db.GetSplittingBudgetRow(b), err)
+}
+
+func writableBudget(b db.GetSplittingBudgetRow, err error) (db.GetSplittingBudgetRow, error) {
 	if isNoRows(err) {
 		return b, apperr.New(http.StatusConflict, "no_default_budget", "splitting needs a budget to record your side in")
 	}
@@ -169,7 +226,7 @@ func (s *Service) splittingBudget(ctx context.Context, userID uuid.UUID) (db.Get
 		return b, err
 	}
 	if !Role(b.Role).Can(Write) {
-		return b, apperr.New(http.StatusForbidden, "forbidden", "you cannot write in your default budget")
+		return b, apperr.New(http.StatusForbidden, "forbidden", "you cannot write in this budget")
 	}
 	return b, nil
 }
@@ -187,9 +244,13 @@ func nameTaken() error {
 	return apperr.New(http.StatusConflict, "name_taken", "an account of that name already exists")
 }
 
-func friendResponse(r db.ListFriendsRow) api.Friend {
-	return api.Friend{
+func friendResponse(r db.ListFriendsRow, invites map[uuid.UUID]*api.ClaimInvite, shares shareLinks) api.Friend {
+	f := api.Friend{
 		Id: r.ID, DisplayName: r.DisplayName, Placeholder: r.Placeholder, BudgetId: idPtr(r.BudgetID),
-		AccountId: idPtr(r.AccountID), Balance: r.Balance, ExpenseCount: r.ExpenseCount,
+		AccountId: idPtr(r.AccountID), Balance: r.Balance, ExpenseCount: r.ExpenseCount, Share: shares.friends[r.ID],
 	}
+	if r.Placeholder {
+		f.Invite = invites[r.ID]
+	}
+	return f
 }

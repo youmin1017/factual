@@ -48,6 +48,8 @@ type User struct {
 	// Role is the instance role (roles.Role, ADR-131).
 	Role     string
 	Disabled bool
+	// MembersCanInvite is the instance setting (ADR-131), for the user's permissions.
+	MembersCanInvite bool
 }
 
 // Login checks a username and password and starts a session.
@@ -138,6 +140,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (reqctx.Princi
 	}
 	return reqctx.Principal{
 		UserID: row.UserID, Username: row.Username, DisplayName: row.DisplayName, Role: roles.Role(row.Role),
+		Settings: roles.Settings{MembersCanInvite: row.MembersCanInvite},
 	}, nil
 }
 

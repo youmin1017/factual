@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const countLoginUsers = `-- name: CountLoginUsers :one
@@ -37,10 +38,12 @@ returning id
 type CreateUserParams struct {
 	Username     string
 	DisplayName  string
-	PasswordHash string
+	PasswordHash pgtype.Text
 	Role         string
 }
 
+// A user who can log in; without a password, one who registered with a
+// sign-in identity (ADR-132).
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, createUser,
 		arg.Username,
@@ -51,6 +54,17 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (uuid.UU
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const getInstanceSettings = `-- name: GetInstanceSettings :one
+select members_can_invite from instance_settings
+`
+
+func (q *Queries) GetInstanceSettings(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, getInstanceSettings)
+	var members_can_invite bool
+	err := row.Scan(&members_can_invite)
+	return members_can_invite, err
 }
 
 const getPreferences = `-- name: GetPreferences :one
@@ -76,19 +90,21 @@ select id,
        coalesce(email, '')::text         as email,
        coalesce(password_hash, '')::text as password_hash,
        role,
-       (disabled_at is not null)::boolean as disabled
+       (disabled_at is not null)::boolean as disabled,
+       (select members_can_invite from instance_settings)::boolean as members_can_invite
   from users
- where id = $1
+ where users.id = $1
 `
 
 type GetUserByIDRow struct {
-	ID           uuid.UUID
-	Username     string
-	DisplayName  string
-	Email        string
-	PasswordHash string
-	Role         string
-	Disabled     bool
+	ID               uuid.UUID
+	Username         string
+	DisplayName      string
+	Email            string
+	PasswordHash     string
+	Role             string
+	Disabled         bool
+	MembersCanInvite bool
 }
 
 func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (GetUserByIDRow, error) {
@@ -102,6 +118,7 @@ func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (GetUserByIDRow
 		&i.PasswordHash,
 		&i.Role,
 		&i.Disabled,
+		&i.MembersCanInvite,
 	)
 	return i, err
 }
@@ -113,19 +130,21 @@ select id,
        coalesce(email, '')::text         as email,
        coalesce(password_hash, '')::text as password_hash,
        role,
-       (disabled_at is not null)::boolean as disabled
+       (disabled_at is not null)::boolean as disabled,
+       (select members_can_invite from instance_settings)::boolean as members_can_invite
   from users
  where lower(username) = lower($1::text)
 `
 
 type GetUserByUsernameRow struct {
-	ID           uuid.UUID
-	Username     string
-	DisplayName  string
-	Email        string
-	PasswordHash string
-	Role         string
-	Disabled     bool
+	ID               uuid.UUID
+	Username         string
+	DisplayName      string
+	Email            string
+	PasswordHash     string
+	Role             string
+	Disabled         bool
+	MembersCanInvite bool
 }
 
 func (q *Queries) GetUserByUsername(ctx context.Context, username string) (GetUserByUsernameRow, error) {
@@ -139,8 +158,18 @@ func (q *Queries) GetUserByUsername(ctx context.Context, username string) (GetUs
 		&i.PasswordHash,
 		&i.Role,
 		&i.Disabled,
+		&i.MembersCanInvite,
 	)
 	return i, err
+}
+
+const setMembersCanInvite = `-- name: SetMembersCanInvite :exec
+update instance_settings set members_can_invite = $1
+`
+
+func (q *Queries) SetMembersCanInvite(ctx context.Context, membersCanInvite bool) error {
+	_, err := q.db.Exec(ctx, setMembersCanInvite, membersCanInvite)
+	return err
 }
 
 const setUserLastLogin = `-- name: SetUserLastLogin :exec

@@ -144,7 +144,7 @@ func (h *Handlers) SaveFriendExpenses(ctx context.Context, req api.SaveFriendExp
 	if err != nil {
 		return nil, err
 	}
-	budget, err := h.s.splittingBudget(ctx, caller)
+	budget, err := h.s.partyBudget(ctx, caller, partyKey{friend: f.Id})
 	if err != nil {
 		return nil, err
 	}
@@ -309,9 +309,15 @@ func (s *Service) saveExpenses(ctx context.Context, caller uuid.UUID, budget db.
 			if err := q.DeleteSharedTransaction(ctx, db.DeleteSharedTransactionParams{BudgetID: budget.ID, SharedExpenseID: uuid.NullUUID{UUID: id, Valid: true}}); err != nil {
 				return err
 			}
+			// And where it was written before its friend or group moved (ADR-129).
+			if err := q.DeleteSharedTransactionsElsewhere(ctx, db.DeleteSharedTransactionsElsewhereParams{
+				SharedExpenseID: id, BudgetID: budget.ID, UserID: caller,
+			}); err != nil {
+				return err
+			}
 		}
 		if len(plans) == 0 {
-			return nil
+			return s.syncAll(ctx, q, caller, place.scope)
 		}
 		account, err := place.account(q)
 		if err != nil {
@@ -355,7 +361,7 @@ func (s *Service) saveExpenses(ctx context.Context, caller uuid.UUID, budget db.
 			}
 			saved.Upserted++
 		}
-		return nil
+		return s.syncAll(ctx, q, caller, place.scope)
 	})
 	if isUniqueViolation(err) {
 		return saved, nil, nameTaken()
@@ -538,9 +544,8 @@ func (s *Service) ensureFriendAccount(ctx context.Context, q *db.Queries, budget
 	if f.AccountId != nil && f.BudgetId != nil && *f.BudgetId == budgetID {
 		return *f.AccountId, nil
 	}
-	return q.CreateFriendAccount(ctx, db.CreateFriendAccountParams{
-		BudgetID: budgetID, Name: f.DisplayName, FriendUserID: uuid.NullUUID{UUID: f.Id, Valid: true},
-	})
+	// A registered friend's name may be an account's already (ADR-139).
+	return s.splittingAccount(ctx, q, budgetID, partyKey{friend: f.Id})
 }
 
 // writeMyTransaction writes the caller's side of an expense into their
@@ -570,6 +575,13 @@ func writeMyTransaction(ctx context.Context, q *db.Queries, budgetID, caller, ac
 	}
 	expense := uuid.NullUUID{UUID: u.Id, Valid: true}
 	note := strings.TrimSpace(u.Description)
+	// Written before its friend or group moved to this budget (ADR-129): the
+	// expense now lives here only.
+	if err := q.DeleteSharedTransactionsElsewhere(ctx, db.DeleteSharedTransactionsElsewhereParams{
+		SharedExpenseID: u.Id, BudgetID: budgetID, UserID: caller,
+	}); err != nil {
+		return err
+	}
 
 	txID, err := q.GetSharedTransaction(ctx, db.GetSharedTransactionParams{BudgetID: budgetID, SharedExpenseID: expense})
 	exists := err == nil

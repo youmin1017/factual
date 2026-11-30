@@ -125,6 +125,38 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/auth/oidc/{code}/join': {
+    parameters: {
+      query: {
+        /** @description The join or claim link's token (ADR-132). */
+        token: string
+        username: string
+        displayName: string
+      }
+      header?: never
+      path: {
+        code: components['parameters']['ProviderCode']
+      }
+      cookie?: never
+    }
+    /**
+     * Start registering through a join or claim link with an identity provider
+     * @description Registering through a one-time link by linking a sign-in identity
+     *     instead of choosing a password (ADR-132; the link is the explicit
+     *     approval ADR-047 asks for). Checks the link and the names, sets the
+     *     flow cookie and redirects to the IdP, or to /join/<token>?error=<code>.
+     *     The callback makes the user (or claims the placeholder), links the
+     *     identity, uses the link and logs in.
+     */
+    get: operations['startOidcJoin']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/auth/oidc/callback': {
     parameters: {
       query?: never
@@ -137,6 +169,7 @@ export interface paths {
      * @description Completes the flow from the flow cookie. Login: sets the session cookie
      *     and redirects to the requested page, or to /login?error=<code>. Link:
      *     redirects to /settings/users?linked=<provider> or /settings/users?error=<code>.
+     *     Join: sets the session cookie and redirects to /, or to /join/<token>?error=<code>.
      */
     get: operations['oidcCallback']
     put?: never
@@ -218,7 +251,13 @@ export interface paths {
     }
     get?: never
     put?: never
-    /** Register through a join link, and log in */
+    /**
+     * Register through a join or claim link, and log in
+     * @description A join link makes a new user. A claim link makes the placeholder it
+     *     names (ADR-016) a user who can log in, keeping its shared expenses;
+     *     their friend and group accounts open with the first budget they
+     *     make (ADR-105).
+     */
     post: operations['joinWithLink']
     delete?: never
     options?: never
@@ -254,7 +293,10 @@ export interface paths {
      * The registered users and the open one-time links
      * @description Users who can log in (with a password or a linked identity);
      *     placeholder friends are their creators' (ADR-104) and not listed.
-     *     Links are those not used, revoked or expired.
+     *     Links are those not used, revoked or expired. Who may manage users
+     *     gets every user and link; who may only invite (members, when the
+     *     instance lets them, ADR-131) gets themselves and the join links they
+     *     made.
      */
     get: operations['listUsers']
     put?: never
@@ -277,10 +319,12 @@ export interface paths {
     /**
      * Apply the users page's buffer in one database transaction (:w)
      * @description Changes users' roles and whether they may log in, makes new links
-     *     (keyed by ids the client chose; their tokens are returned once) and
-     *     revokes links. The caller cannot change their own role or disable
-     *     themselves, and an enabled admin always remains. All or nothing,
-     *     with problems per user or link (ADR-044).
+     *     (keyed by ids the client chose; their tokens are returned once),
+     *     revokes links and changes the instance settings. The caller cannot
+     *     change their own role or disable themselves, and an enabled admin
+     *     always remains. Who may only invite makes and revokes their own join
+     *     links (`forbidden` for anything else). All or nothing, with problems
+     *     per user or link (ADR-044).
      */
     post: operations['saveUsers']
     delete?: never
@@ -1262,6 +1306,53 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/shares/{token}': {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        token: string
+      }
+      cookie?: never
+    }
+    /**
+     * A group's or a friend's splitting, read through its share link
+     * @description The shared expenses, each member's balance and the names of the
+     *     people in them; never anything from anyone's budget (accounts,
+     *     categories, their own notes). `link_invalid` (404) for a token that
+     *     does not exist or was revoked.
+     */
+    get: operations['getShare']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/friend-requests': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * The open friend requests the caller sent and received
+     * @description Registered users become friends by request and acceptance (ADR-132,
+     *     ADR-139), a request naming the other's exact username; they are
+     *     made, accepted and declined through the 分帳 page's batch.
+     */
+    get: operations['listFriendRequests']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/friends/{friendId}': {
     parameters: {
       query?: never
@@ -1355,9 +1446,13 @@ export interface paths {
      *     New friends are placeholders (ADR-104) with a friend account in the
      *     caller's default budget; a group's members are friends, new ones of
      *     the same batch included, and replace its members (the caller stays
-     *     its admin). Applied in that order: friends, groups, deleted groups,
-     *     deleted friends. All or nothing, with problems reported per friend or
-     *     group (ADR-044); `name_taken` (409) when two accounts of the budget
+     *     its admin). New claim links let a placeholder the caller added
+     *     register as themselves (one open link each, ADR-132; their tokens
+     *     are returned once); revoking one ends it. Friend requests to
+     *     registered users go by exact username and are accepted or declined
+     *     here too (ADR-139). Applied in that order: friends, groups, deleted
+     *     groups, deleted friends (with their links), links, requests. All or nothing, with problems reported per friend, group or
+     *     link (ADR-044); `name_taken` (409) when two accounts of the budget
      *     would have one name.
      */
     post: operations['saveSplitting']
@@ -1621,6 +1716,12 @@ export interface components {
      */
     OidcProviderKind: 'oidc' | 'github' | 'discord'
     OidcProvider: {
+      /**
+       * @description Whether the provider's verified emails are believed, so that one on
+       *     the approved list registers by signing in (ADR-133); off for a
+       *     provider whose users may type any address.
+       */
+      trustEmail: boolean
       /** Format: uuid */
       id: string
       code: string
@@ -1651,6 +1752,7 @@ export interface components {
       encryptionConfigured: boolean
     }
     OidcProviderUpsert: {
+      trustEmail: boolean
       /**
        * Format: uuid
        * @description The provider's id; chosen by the client for a new one.
@@ -1697,17 +1799,21 @@ export interface components {
     BatchErrors: {
       errors: components['schemas']['BatchProblem'][]
     }
-    /**
-     * @description `join` registers a new user; `reset` sets a user's password.
-     * @enum {string}
-     */
-    LinkPurpose: 'join' | 'reset'
     LinkInfo: {
-      purpose: components['schemas']['LinkPurpose']
+      /**
+       * @description `join` registers a new user, `claim` registers as a placeholder
+       *     friend (ADR-016, ADR-132), `reset` sets a user's password.
+       * @enum {string}
+       */
+      purpose: 'join' | 'claim' | 'reset'
       /** Format: date-time */
       expiresAt: string
-      /** @description For a reset link, the user whose password it sets; empty for a join link. */
+      /** @description For a reset link, the user whose password it sets; empty otherwise. */
       username: string
+      /** @description For a claim link, the name the placeholder was given; empty otherwise. */
+      displayName: string
+      /** @description Who made the link (display name). */
+      invitedBy: string
     }
     JoinRequest: {
       token: string
@@ -1718,6 +1824,20 @@ export interface components {
     ResetRequest: {
       token: string
       password: string
+    }
+    ApprovedEmail: {
+      /** Format: uuid */
+      id: string
+      email: string
+      note: string
+      /** @description Who added it (display name). */
+      createdBy: string
+      /** Format: date-time */
+      createdAt: string
+    }
+    InstanceSettings: {
+      /** @description Members may make join links too (the invite permission, ADR-131). */
+      membersCanInvite: boolean
     }
     UserSummary: {
       /** Format: uuid */
@@ -1738,6 +1858,11 @@ export interface components {
       /** Format: date-time */
       createdAt: string
     }
+    /**
+     * @description `join` registers a new user; `reset` sets a user's password.
+     * @enum {string}
+     */
+    LinkPurpose: 'join' | 'reset'
     OpenLink: {
       /** Format: uuid */
       id: string
@@ -1761,8 +1886,17 @@ export interface components {
       token: string | null
     }
     UsersPage: {
+      /** @description Approved emails not used yet (ADR-133); empty for who may only invite. */
+      emails: components['schemas']['ApprovedEmail'][]
+      settings: components['schemas']['InstanceSettings']
       users: components['schemas']['UserSummary'][]
       links: components['schemas']['OpenLink'][]
+    }
+    NewApprovedEmail: {
+      /** Format: uuid */
+      id: string
+      email: string
+      note: string
     }
     UserChange: {
       /** Format: uuid */
@@ -1783,6 +1917,11 @@ export interface components {
       note: string
     }
     UsersBatch: {
+      /** @description Emails to approve (manage_users, ADR-133). */
+      emails: components['schemas']['NewApprovedEmail'][]
+      removeEmails: string[]
+      /** @description New instance settings (manage_users); null leaves them. */
+      settings: components['schemas']['InstanceSettings'] | null
       users: components['schemas']['UserChange'][]
       links: components['schemas']['NewLink'][]
       revoke: string[]
@@ -1794,6 +1933,8 @@ export interface components {
       token: string
     }
     UsersBatchSaved: {
+      approved: number
+      removed: number
       updated: number
       created: components['schemas']['CreatedLink'][]
       revoked: number
@@ -2855,6 +2996,28 @@ export interface components {
       /** Format: int32 */
       deleted: number
     }
+    ClaimInvite: {
+      /** Format: uuid */
+      id: string
+      /**
+       * @description The link's secret, the page being /join/<token>; null when the
+       *     server has no FACTUAL_ENCRYPTION_KEY to keep it (ADR-135).
+       */
+      token: string | null
+      /** Format: date-time */
+      expiresAt: string
+    }
+    ShareLink: {
+      /** Format: uuid */
+      id: string
+      /**
+       * @description The link's secret, the page being /s/<token>; null when the server
+       *     has no FACTUAL_ENCRYPTION_KEY to keep it (ADR-135).
+       */
+      token: string | null
+      /** Format: date-time */
+      createdAt: string
+    }
     Friend: {
       /**
        * Format: uuid
@@ -2866,7 +3029,7 @@ export interface components {
       placeholder: boolean
       /**
        * Format: uuid
-       * @description The caller's default budget, which holds the friend account.
+       * @description The budget the caller's side is recorded in (ADR-129; their default budget unless they chose another), which holds the friend account.
        */
       budgetId: string | null
       /**
@@ -2884,15 +3047,80 @@ export interface components {
        * @description Shared expenses and settlements between the two (a friend with none can be removed).
        */
       expenseCount: number
+      /** @description The open link that lets this placeholder register as themselves (ADR-132); only its creator sees it. */
+      invite: components['schemas']['ClaimInvite'] | null
+      /** @description The open read-only link of the caller's splitting with this friend (ADR-134). */
+      share: components['schemas']['ShareLink'] | null
     }
     FriendInput: {
       displayName: string
+    }
+    SharedMember: {
+      /** Format: uuid */
+      userId: string
+      displayName: string
+      /** Format: int64 */
+      paid: number
+      /** Format: int64 */
+      share: number
+      /**
+       * Format: int64
+       * @description paid - share: what they are owed (negative: what they owe).
+       */
+      balance: number
     }
     /**
      * @description A settlement is money paid back; its payer pays the whole amount and the receiver's share is all of it (ADR-034).
      * @enum {string}
      */
     SharedKind: 'expense' | 'settlement'
+    SharedPayer: {
+      /** Format: uuid */
+      userId: string
+      /** Format: int64 */
+      amount: number
+    }
+    SharedEntry: {
+      /** Format: uuid */
+      id: string
+      kind: components['schemas']['SharedKind']
+      /** Format: date */
+      date: string
+      description: string
+      /** Format: int64 */
+      total: number
+      payers: components['schemas']['SharedPayer'][]
+      shares: components['schemas']['SharedPayer'][]
+    }
+    SharedSplitting: {
+      /**
+       * Format: int32
+       * @description Decimal places of the currency (ADR-056).
+       */
+      minorUnits: number
+      /** @enum {string} */
+      kind: 'group' | 'friend'
+      /** @description The group's name, or the two people's names. */
+      name: string
+      currency: string
+      /** @description Everyone in it, the admin (or the one who shared) first. */
+      members: components['schemas']['SharedMember'][]
+      /** @description Oldest first. */
+      expenses: components['schemas']['SharedEntry'][]
+    }
+    FriendRequest: {
+      /**
+       * Format: uuid
+       * @description The other user.
+       */
+      userId: string
+      username: string
+      displayName: string
+      /** @description They asked the caller (who may accept or decline); false when the caller asked them. */
+      incoming: boolean
+      /** Format: date-time */
+      createdAt: string
+    }
     ForeignAmount: {
       currency: string
       /**
@@ -2905,12 +3133,6 @@ export interface components {
     }
     /** @enum {string} */
     SplitMethod: 'equal' | 'exact' | 'percent' | 'shares'
-    SharedPayer: {
-      /** Format: uuid */
-      userId: string
-      /** Format: int64 */
-      amount: number
-    }
     SharedShare: {
       /** Format: uuid */
       userId: string
@@ -3028,17 +3250,105 @@ export interface components {
       members: string[]
       archived: boolean
     }
+    InviteUpsert: {
+      /**
+       * Format: uuid
+       * @description The link's id, chosen by the client.
+       */
+      id: string
+      /**
+       * Format: uuid
+       * @description The placeholder friend it makes a user of (new ones of the batch too).
+       */
+      friendId: string
+    }
+    FriendRequestInput: {
+      /**
+       * Format: uuid
+       * @description The line's id, chosen by the client; problems are reported under it.
+       */
+      id: string
+      username: string
+    }
+    ShareUpsert: {
+      /**
+       * Format: uuid
+       * @description The link's id, chosen by the client.
+       */
+      id: string
+      /**
+       * Format: uuid
+       * @description The group (whose admin the caller is) or the friend it shows.
+       */
+      partyId: string
+    }
+    PartyBudget: {
+      /**
+       * Format: uuid
+       * @description The friend or the group.
+       */
+      partyId: string
+      /**
+       * Format: uuid
+       * @description The budget; null for the caller's default budget.
+       */
+      budgetId: string | null
+    }
     SplittingBatch: {
       friends: components['schemas']['FriendUpsert'][]
       deleteFriends: string[]
       groups: components['schemas']['GroupUpsert'][]
       deleteGroups: string[]
+      /** @description New links for placeholder friends the caller added to claim (ADR-132). */
+      invites: components['schemas']['InviteUpsert'][]
+      /** @description Open claim links to revoke, by id. */
+      revokeInvites: string[]
+      /**
+       * @description Friend requests to registered users, by exact username (ADR-139);
+       *     one to someone who already asked the caller accepts theirs.
+       */
+      requests: components['schemas']['FriendRequestInput'][]
+      /** @description Requests received to accept, by the user who sent them. */
+      acceptRequests: string[]
+      /** @description Requests received to decline, or sent to withdraw, by the other user. */
+      declineRequests: string[]
+      /**
+       * @description New read-only links of a group (its admin) or of the caller's
+       *     splitting with a friend (ADR-134); one replaces the open one.
+       */
+      shares: components['schemas']['ShareUpsert'][]
+      /** @description Open share links to revoke, by id. */
+      revokeShares: string[]
+      /**
+       * @description Which budget the caller's side with a friend or in a group is
+       *     recorded in (ADR-129), new friends and groups of the batch
+       *     included; a budget they can write in, of the group's currency (a
+       *     friend's: of the expenses with them). Moving one that has
+       *     transactions opens its account in the new budget with the net
+       *     position and closes the old one with its history.
+       */
+      budgets: components['schemas']['PartyBudget'][]
     }
     SplittingBatchSaved: {
       /** Format: int32 */
       upserted: number
       /** Format: int32 */
       deleted: number
+      /** @description The new links' tokens, shown once. */
+      invites: components['schemas']['CreatedLink'][]
+      /** Format: int32 */
+      revoked: number
+      /** Format: int32 */
+      requested: number
+      /**
+       * Format: int32
+       * @description Requests accepted, those a new request answered included.
+       */
+      accepted: number
+      /** Format: int32 */
+      declined: number
+      /** @description The new share links' tokens (the page is /s/<token>). */
+      shares: components['schemas']['CreatedLink'][]
     }
     /** @enum {string} */
     GroupRole: 'admin' | 'member'
@@ -3066,6 +3376,8 @@ export interface components {
       balance: number
     }
     Group: {
+      /** @description The group's open read-only link (ADR-134); only its admin sees it. */
+      share: components['schemas']['ShareLink'] | null
       /** Format: uuid */
       id: string
       name: string
@@ -3078,7 +3390,7 @@ export interface components {
       members: components['schemas']['GroupMember'][]
       /**
        * Format: uuid
-       * @description The caller's default budget, which holds the group account.
+       * @description The budget the caller's membership is recorded in (ADR-129; their default budget unless they chose another), which holds the group account.
        */
       budgetId: string | null
       /**
@@ -3353,6 +3665,25 @@ export interface operations {
     responses: {
       302: components['responses']['Redirect']
       401: components['responses']['Unauthorized']
+    }
+  }
+  startOidcJoin: {
+    parameters: {
+      query: {
+        /** @description The join or claim link's token (ADR-132). */
+        token: string
+        username: string
+        displayName: string
+      }
+      header?: never
+      path: {
+        code: components['parameters']['ProviderCode']
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      302: components['responses']['Redirect']
     }
   }
   oidcCallback: {
@@ -5010,6 +5341,50 @@ export interface operations {
       400: components['responses']['BadRequest']
       401: components['responses']['Unauthorized']
       409: components['responses']['Conflict']
+    }
+  }
+  getShare: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        token: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The splitting */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['SharedSplitting']
+        }
+      }
+      404: components['responses']['NotFound']
+    }
+  }
+  listFriendRequests: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Open requests, newest first */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['FriendRequest'][]
+        }
+      }
+      401: components['responses']['Unauthorized']
     }
   }
   deleteFriend: {

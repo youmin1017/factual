@@ -28,13 +28,16 @@ import (
 // are kinds of their own (oauth_sites.go, ADR-125). The flow is the
 // authorization code flow with PKCE, state and nonce. Its state lives in a short-lived, encrypted cookie,
 // not in the database. An identity only logs in after its owner linked it
-// from their profile; unknown identities are rejected (no auto-provisioning).
-// Identities are matched by (provider, subject), never by email.
+// from their profile or registered with it through a one-time link (ADR-132);
+// unknown identities are rejected (no auto-provisioning). Identities are
+// matched by (provider, subject), never by email.
 
 // Flow modes.
 const (
 	FlowLogin = "login"
 	FlowLink  = "link"
+	// FlowJoin registers through a join or claim link (ADR-132).
+	FlowJoin = "join"
 )
 
 const (
@@ -117,12 +120,31 @@ type flow struct {
 	UserID     uuid.UUID `json:"u"`
 	Redirect   string    `json:"r"`
 	Expires    int64     `json:"e"`
+	Join       *JoinFlow `json:"j,omitempty"`
+}
+
+// JoinFlow is what registering through a link carries to the callback: the
+// link and the names typed on the join page.
+type JoinFlow struct {
+	Token       string `json:"t"`
+	Username    string `json:"u"`
+	DisplayName string `json:"d"`
 }
 
 // Start begins a flow with the provider code. It returns the IdP URL to send
 // the browser to and the sealed flow for the flow cookie. userID is the
 // caller for FlowLink; redirect is where to land afterwards (an app path).
 func (o *OIDC) Start(ctx context.Context, code, mode string, userID uuid.UUID, redirect string) (string, string, error) {
+	return o.start(ctx, code, flow{Mode: mode, UserID: userID, Redirect: redirect})
+}
+
+// StartJoin begins registering through a link; redirect is the join page,
+// where errors go.
+func (o *OIDC) StartJoin(ctx context.Context, code string, join JoinFlow, redirect string) (string, string, error) {
+	return o.start(ctx, code, flow{Mode: FlowJoin, Redirect: redirect, Join: &join})
+}
+
+func (o *OIDC) start(ctx context.Context, code string, f flow) (string, string, error) {
 	p, err := o.q.GetEnabledOIDCProviderByCode(ctx, code)
 	if isNoRows(err) {
 		return "", "", ErrProviderUnavailable
@@ -134,10 +156,8 @@ func (o *OIDC) Start(ctx context.Context, code, mode string, userID uuid.UUID, r
 	if err != nil {
 		return "", "", err
 	}
-	f := flow{
-		ProviderID: p.ID, State: randomToken(), Nonce: randomToken(), Verifier: oauth2.GenerateVerifier(),
-		Mode: mode, UserID: userID, Redirect: redirect, Expires: o.now().Add(FlowTTL).Unix(),
-	}
+	f.ProviderID, f.State, f.Nonce, f.Verifier = p.ID, randomToken(), randomToken(), oauth2.GenerateVerifier()
+	f.Expires = o.now().Add(FlowTTL).Unix()
 	raw, err := json.Marshal(f)
 	if err != nil {
 		return "", "", err
@@ -159,10 +179,13 @@ type Identity struct {
 	ProviderCode string
 	Subject      string
 	Email        string
+	// EmailVerified: the provider vouches for the email (ADR-133).
+	EmailVerified bool
 	// From the flow:
 	Mode     string
 	UserID   uuid.UUID
 	Redirect string
+	Join     *JoinFlow
 }
 
 // FlowInfo opens the flow cookie without completing the flow, to know where
@@ -203,12 +226,13 @@ func (o *OIDC) Finish(ctx context.Context, sealed, state, code string) (Identity
 	if err != nil {
 		return Identity{}, fmt.Errorf("redeem code: %w", err)
 	}
-	id := Identity{ProviderID: p.ID, ProviderCode: p.Code, Mode: f.Mode, UserID: f.UserID, Redirect: f.Redirect}
+	id := Identity{ProviderID: p.ID, ProviderCode: p.Code, Mode: f.Mode, UserID: f.UserID, Redirect: f.Redirect, Join: f.Join}
 	if s, ok := sites[p.Kind]; ok {
-		id.Subject, id.Email, err = s.user(ctx, cfg.Client(ctx, tok), siteBase(p))
+		u, err := s.user(ctx, cfg.Client(ctx, tok), siteBase(p))
 		if err != nil {
 			return Identity{}, fmt.Errorf("read %s user: %w", p.Kind, err)
 		}
+		id.Subject, id.Email, id.EmailVerified = u.subject, u.email, u.verified
 		return id, nil
 	}
 	rawID, ok := tok.Extra("id_token").(string)
@@ -223,12 +247,13 @@ func (o *OIDC) Finish(ctx context.Context, sealed, state, code string) (Identity
 		return Identity{}, errors.New("id token nonce mismatch")
 	}
 	var claims struct {
-		Email string `json:"email"`
+		Email         string `json:"email"`
+		EmailVerified bool   `json:"email_verified"`
 	}
 	if err := idTok.Claims(&claims); err != nil {
 		return Identity{}, err
 	}
-	id.Subject, id.Email = idTok.Subject, claims.Email
+	id.Subject, id.Email, id.EmailVerified = idTok.Subject, claims.Email, claims.EmailVerified
 	return id, nil
 }
 

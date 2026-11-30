@@ -13,6 +13,57 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimPlaceholder = `-- name: ClaimPlaceholder :execrows
+update users
+   set username = $1, display_name = $2,
+       password_hash = $3, role = 'member'
+ where id = $4 and username is null
+`
+
+type ClaimPlaceholderParams struct {
+	Username     pgtype.Text
+	DisplayName  string
+	PasswordHash pgtype.Text
+	ID           uuid.UUID
+}
+
+// Makes a placeholder (ADR-016) a user who can log in, keeping its row and
+// so its shared expenses, friendships and group memberships; 0 rows when it
+// is no longer a placeholder.
+func (q *Queries) ClaimPlaceholder(ctx context.Context, arg ClaimPlaceholderParams) (int64, error) {
+	result, err := q.db.Exec(ctx, claimPlaceholder,
+		arg.Username,
+		arg.DisplayName,
+		arg.PasswordHash,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const createApprovedEmail = `-- name: CreateApprovedEmail :exec
+insert into approved_emails (id, email, note, created_by) values ($1, $2, $3, $4)
+`
+
+type CreateApprovedEmailParams struct {
+	ID        uuid.UUID
+	Email     string
+	Note      string
+	CreatedBy uuid.UUID
+}
+
+func (q *Queries) CreateApprovedEmail(ctx context.Context, arg CreateApprovedEmailParams) error {
+	_, err := q.db.Exec(ctx, createApprovedEmail,
+		arg.ID,
+		arg.Email,
+		arg.Note,
+		arg.CreatedBy,
+	)
+	return err
+}
+
 const createLink = `-- name: CreateLink :exec
 insert into links (id, token_hash, token_sealed, purpose, user_id, note, created_by, expires_at, created_at)
 values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -45,6 +96,18 @@ func (q *Queries) CreateLink(ctx context.Context, arg CreateLinkParams) error {
 	return err
 }
 
+const deleteApprovedEmail = `-- name: DeleteApprovedEmail :execrows
+delete from approved_emails where id = $1 and used_at is null
+`
+
+func (q *Queries) DeleteApprovedEmail(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteApprovedEmail, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteUserSessions = `-- name: DeleteUserSessions :exec
 delete from sessions where user_id = $1
 `
@@ -56,9 +119,12 @@ func (q *Queries) DeleteUserSessions(ctx context.Context, userID uuid.UUID) erro
 
 const getOpenLink = `-- name: GetOpenLink :one
 select l.id, l.purpose, l.user_id, l.expires_at,
-       coalesce(u.username, '')::text as username
+       coalesce(u.username, '')::text as username,
+       coalesce(u.display_name, '')::text as display_name,
+       c.display_name as invited_by
   from links l
   left join users u on u.id = l.user_id
+  join users c on c.id = l.created_by
  where l.token_hash = $1 and l.used_at is null and l.revoked_at is null
    and l.expires_at > $2::timestamptz
 `
@@ -69,11 +135,13 @@ type GetOpenLinkParams struct {
 }
 
 type GetOpenLinkRow struct {
-	ID        uuid.UUID
-	Purpose   string
-	UserID    pgtype.UUID
-	ExpiresAt time.Time
-	Username  string
+	ID          uuid.UUID
+	Purpose     string
+	UserID      pgtype.UUID
+	ExpiresAt   time.Time
+	Username    string
+	DisplayName string
+	InvitedBy   string
 }
 
 // A link that can still be used, by its token's hash, with the user it names.
@@ -86,8 +154,53 @@ func (q *Queries) GetOpenLink(ctx context.Context, arg GetOpenLinkParams) (GetOp
 		&i.UserID,
 		&i.ExpiresAt,
 		&i.Username,
+		&i.DisplayName,
+		&i.InvitedBy,
 	)
 	return i, err
+}
+
+const listApprovedEmails = `-- name: ListApprovedEmails :many
+select a.id, a.email, a.note, a.created_at, c.display_name as created_by
+  from approved_emails a
+  join users c on c.id = a.created_by
+ where a.used_at is null
+ order by a.created_at desc, a.id
+`
+
+type ListApprovedEmailsRow struct {
+	ID        uuid.UUID
+	Email     string
+	Note      string
+	CreatedAt time.Time
+	CreatedBy string
+}
+
+// The approved emails not used yet (ADR-133), newest first.
+func (q *Queries) ListApprovedEmails(ctx context.Context) ([]ListApprovedEmailsRow, error) {
+	rows, err := q.db.Query(ctx, listApprovedEmails)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListApprovedEmailsRow
+	for rows.Next() {
+		var i ListApprovedEmailsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Email,
+			&i.Note,
+			&i.CreatedAt,
+			&i.CreatedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listOpenLinks = `-- name: ListOpenLinks :many
@@ -97,12 +210,14 @@ select l.id, l.purpose, l.user_id, l.note, l.created_at, l.expires_at, l.token_s
   join users c on c.id = l.created_by
  where l.used_at is null and l.revoked_at is null and l.expires_at > $1::timestamptz
    and l.purpose = any($2::text[])
+   and ($3::uuid is null or l.created_by = $3::uuid)
  order by l.created_at desc, l.id
 `
 
 type ListOpenLinksParams struct {
-	Now      time.Time
-	Purposes []string
+	Now       time.Time
+	Purposes  []string
+	CreatedBy pgtype.UUID
 }
 
 type ListOpenLinksRow struct {
@@ -118,7 +233,7 @@ type ListOpenLinksRow struct {
 
 // Links not used, revoked or expired, newest first.
 func (q *Queries) ListOpenLinks(ctx context.Context, arg ListOpenLinksParams) ([]ListOpenLinksRow, error) {
-	rows, err := q.db.Query(ctx, listOpenLinks, arg.Now, arg.Purposes)
+	rows, err := q.db.Query(ctx, listOpenLinks, arg.Now, arg.Purposes, arg.CreatedBy)
 	if err != nil {
 		return nil, err
 	}
@@ -207,16 +322,19 @@ func (q *Queries) ListRegisteredUsers(ctx context.Context) ([]ListRegisteredUser
 
 const revokeLink = `-- name: RevokeLink :execrows
 update links set revoked_at = $1::timestamptz
- where id = $2 and used_at is null and revoked_at is null
+ where id = $2 and used_at is null and revoked_at is null and purpose in ('join', 'reset')
+   and ($3::uuid is null or created_by = $3::uuid)
 `
 
 type RevokeLinkParams struct {
-	Now time.Time
-	ID  uuid.UUID
+	Now       time.Time
+	ID        uuid.UUID
+	CreatedBy pgtype.UUID
 }
 
+// Revokes an open join or reset link; with created_by, only one that user made.
 func (q *Queries) RevokeLink(ctx context.Context, arg RevokeLinkParams) (int64, error) {
-	result, err := q.db.Exec(ctx, revokeLink, arg.Now, arg.ID)
+	result, err := q.db.Exec(ctx, revokeLink, arg.Now, arg.ID, arg.CreatedBy)
 	if err != nil {
 		return 0, err
 	}
@@ -239,6 +357,26 @@ type SetUserAccessParams struct {
 func (q *Queries) SetUserAccess(ctx context.Context, arg SetUserAccessParams) error {
 	_, err := q.db.Exec(ctx, setUserAccess, arg.Role, arg.Active, arg.ID)
 	return err
+}
+
+const takeApprovedEmail = `-- name: TakeApprovedEmail :one
+update approved_emails set used_at = $1::timestamptz, used_by = $2
+ where lower(email) = lower($3::text) and used_at is null
+returning id
+`
+
+type TakeApprovedEmailParams struct {
+	Now    time.Time
+	UsedBy pgtype.UUID
+	Email  string
+}
+
+// Uses up the open entry for an email; no rows when there is none.
+func (q *Queries) TakeApprovedEmail(ctx context.Context, arg TakeApprovedEmailParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, takeApprovedEmail, arg.Now, arg.UsedBy, arg.Email)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const useLink = `-- name: UseLink :execrows

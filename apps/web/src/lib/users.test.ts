@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import {
   accountLines,
+  approveCommand,
   deleteBlocked,
   linkUrl,
   lockedReason,
@@ -12,16 +13,20 @@ import {
   ownLines,
   passwordProblem,
   profileChange,
+  rowFromEmail,
+  settingCommand,
+  settingsText,
   toBatch,
   unlinkProblem,
   userPatch,
   userRows,
   userStatus,
   usernameOf,
+  validEmail,
   validateUserRow,
   whenText,
 } from './users.ts'
-import type { OpenLink, UserSummary } from './users.ts'
+import type { OpenLink, UserRow, UserSummary } from './users.ts'
 
 const user = (
   id: string,
@@ -116,9 +121,76 @@ const users = [
       { id: 'reset', purpose: 'reset', userId: 'ming', note: '' },
     ],
     revoke: ['old'],
+    settings: null,
+    emails: [],
+    removeEmails: [],
   })
   assert.equal(validateUserRow(edited[5], edited), null)
   assert.ok(validateUserRow(newResetRow('r', 'nobody'), edited))
+}
+
+// Members may make join links when the admin says so (ADR-131).
+{
+  const off = { membersCanInvite: false }
+  assert.deepEqual(settingCommand('set invite', off, true), {
+    membersCanInvite: true,
+  })
+  assert.deepEqual(
+    settingCommand('set  noinvite', { membersCanInvite: true }, true),
+    off,
+  )
+  assert.match(settingCommand('set invite', off, false) as string, /管理員/)
+  assert.match(settingCommand('set nonsense', off, true) as string, /不認得/)
+  assert.match(settingsText(off), /只有管理員/)
+  assert.deepEqual(toBatch([], { membersCanInvite: true }).settings, {
+    membersCanInvite: true,
+  })
+}
+
+// Approved emails (ADR-133): `:approve <email> <note>` adds a line, saved
+// with the batch; dd removes a saved one.
+{
+  const typed = approveCommand('approve Hua@Corp.test 阿華的', true, 'e1')
+  assert.ok(typeof typed !== 'string')
+  assert.equal(typed.username, 'hua@corp.test')
+  assert.equal(typed.note, '阿華的')
+  assert.match(approveCommand('approve x@y.z', false, 'e2') as string, /管理員/)
+  const empty = approveCommand('approve', true, 'e3') as UserRow
+  assert.equal(validateUserRow(empty, [empty])?.field, 'name')
+  assert.ok(
+    validEmail('a@b.c') && !validEmail('a b@c.d') && !validEmail('ab.c'),
+  )
+  const saved = rowFromEmail({
+    id: 'e0',
+    email: 'ming@corp.test',
+    note: '',
+    createdBy: 'admin',
+    createdAt: '2026-11-20T00:00:00Z',
+  })
+  assert.equal(validateUserRow(typed, [saved, typed]), null)
+  assert.equal(
+    validateUserRow({ ...typed, username: 'ming@corp.test' }, [saved])?.field,
+    'name',
+  )
+  assert.equal(
+    validateUserRow({ ...typed, id: 'e4', username: 'hua@corp.test' }, [typed])
+      ?.message,
+    '這個 email 已經核准了',
+  )
+  assert.match(lockedReason(saved, 'name', 'me') ?? '', /dd/)
+  assert.equal(lockedReason(typed, 'detail', 'me'), null)
+  assert.deepEqual(userPatch(typed, 'name', 'A@B.C'), {
+    ...typed,
+    username: 'a@b.c',
+  })
+  assert.equal(loginText(saved), '用第三方帳號登入即註冊')
+  const batch = toBatch([typed, { ...saved, deleted: true }])
+  assert.deepEqual(batch.emails, [
+    { id: 'e1', email: 'hua@corp.test', note: '阿華的' },
+  ])
+  assert.deepEqual(batch.removeEmails, ['e0'])
+  assert.deepEqual(batch.links, [])
+  assert.deepEqual(batch.revoke, [])
 }
 
 // Users are not deleted; links lead to the join or reset page.

@@ -2,17 +2,20 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  CopyIcon,
   LinkIcon,
+  MailIcon,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { CommandLine } from '#/components/command-line'
 import { api } from '#/lib/api'
 import { errorCodeMessage } from '#/lib/apiError'
 import { oidcLinkUrl } from '#/lib/auth'
+import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
 import { movePane, windowDirection } from '#/lib/panes'
 import { rankCell } from '#/lib/register'
 import {
+  approveCommand,
   deleteBlocked,
   linkUrl,
   lockedReason,
@@ -25,6 +28,8 @@ import {
   passwordProblem,
   profileChange,
   roleLabels,
+  settingCommand,
+  settingsText,
   toBatch,
   unlinkProblem,
   userCellText,
@@ -41,13 +46,16 @@ import {
 } from '#/lib/users'
 import { cn } from '#/lib/utils'
 import { BrandIcon } from '../brand-icon'
+import { CopyButton } from '../copy-button'
 import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, userKeys } from '../register/key-help'
 import { useKeyFeed } from '../register/use-key-feed'
 import type { Key, Keymap } from '#/lib/keymap'
 import type {
   AccountLine,
+  ApprovedEmail,
   InstanceRole,
+  InstanceSettings,
   OpenLink,
   OwnGroup,
   OwnLine,
@@ -184,12 +192,18 @@ export interface UsersData {
   accounts: Array<AccountLine>
   /** Whether the caller has a password. */
   hasPassword: boolean
+  /** The instance settings (ADR-131). */
+  settings: InstanceSettings
+  /** Emails approved to register by signing in (ADR-133). */
+  emails: Array<ApprovedEmail>
 }
 
 interface Props {
   me: string
   /** Whether the caller may manage users (otherwise they see only themselves). */
   manage: boolean
+  /** Whether the caller may make join links (admins, or members when allowed). */
+  invite: boolean
   data: UsersData
   keymap: Keymap
   /** Said first, e.g. that an account was linked. */
@@ -198,13 +212,24 @@ interface Props {
   reload: () => Promise<UsersData>
 }
 
-export function UserGrid({ me, manage, data, keymap, notice, reload }: Props) {
+/** The `:` commands of the page, from its `?` reference. */
+const COMMANDS = commandsOf(userKeys)
+
+export function UserGrid({
+  me,
+  manage,
+  invite,
+  data,
+  keymap,
+  notice,
+  reload,
+}: Props) {
   const [room, setRoom] = useState(0)
   const layout = layoutOf(room)
   const columns = userColumns
   const [loaded, setLoaded] = useState(data)
   const [rows, setRows] = useState<Array<UserRow>>(() =>
-    initialRows(userRows(data.users, data.links), readDraft()),
+    initialRows(userRows(data.users, data.links, data.emails), readDraft()),
   )
   const [cursor, setCursor] = useState(() => ({
     row: Math.max(
@@ -235,6 +260,10 @@ export function UserGrid({ me, manage, data, keymap, notice, reload }: Props) {
   const [saving, setSaving] = useState(false)
   const [anchor, setAnchor] = useState(0)
   const [help, setHelp] = useState(false)
+  /** The instance settings as `:set` left them (saved with :w). */
+  const [settings, setSettings] = useState(data.settings)
+  /** The link last copied, for its button to show it (a new `at` each time). */
+  const [copied, setCopied] = useState<{ id: string; at: number } | null>(null)
   /** Tokens of links made on this page, for a server without an encryption key. */
   const [tokens, setTokens] = useState<ReadonlyMap<string, string>>(new Map())
 
@@ -250,8 +279,13 @@ export function UserGrid({ me, manage, data, keymap, notice, reload }: Props) {
 
   const states: Array<UserRowStatus> = rows.map(userStatus)
   const typed = passwords.current || passwords.next || passwords.again
+  const settingsChanged =
+    settings.membersCanInvite !== loaded.settings.membersCanInvite
   const dirty =
-    states.filter((s) => s !== 'clean').length + (typed ? 1 : 0) + unlink.size
+    states.filter((s) => s !== 'clean').length +
+    (typed ? 1 : 0) +
+    unlink.size +
+    (settingsChanged ? 1 : 0)
   const current = rows.at(cursor.row)
   const column = columns[cursor.col]
   const own = ownLines(open, loaded.hasPassword, loaded.accounts)
@@ -412,7 +446,7 @@ export function UserGrid({ me, manage, data, keymap, notice, reload }: Props) {
 
   /** `o`, `:invite`: a join link at the end, its note open. */
   function openInvite(note?: string) {
-    if (!manage) return say('只有管理員能邀請新的使用者', 'error')
+    if (!invite) return say('只有管理員能邀請新的使用者', 'error')
     const row = newJoinRow(crypto.randomUUID(), note ?? '')
     const next = [...rows, row]
     change(next)
@@ -529,13 +563,14 @@ export function UserGrid({ me, manage, data, keymap, notice, reload }: Props) {
 
   /** A link's token: as the server keeps it (ADR-135), or as made here. */
   function tokenOf(row: UserRow): string | null {
-    if (row.kind === 'user') return null
+    if (row.kind === 'user' || row.kind === 'email') return null
     return tokens.get(row.id) ?? (row.base as OpenLink | null)?.token ?? null
   }
 
   /** `yy` and the copy button: copies a link while it can be used. */
   async function copyLink(row: UserRow | undefined) {
-    if (!row || row.kind === 'user') return say('游標移到連結上再 yy', 'error')
+    if (!row || row.kind === 'user' || row.kind === 'email')
+      return say('游標移到連結上再 yy', 'error')
     const token = tokenOf(row)
     if (!token)
       return say(
@@ -544,12 +579,13 @@ export function UserGrid({ me, manage, data, keymap, notice, reload }: Props) {
           : '先 :w 儲存，連結才會產生',
         'error',
       )
-    await copy(linkUrl(window.location.origin, row, token))
+    await copy(linkUrl(window.location.origin, row, token), row.id)
   }
 
-  async function copy(url: string) {
+  async function copy(url: string, id: string) {
     try {
       await navigator.clipboard.writeText(url)
+      setCopied({ id, at: Date.now() })
       say(`已複製：${url}`)
     } catch {
       say(`複製不了，請自己選取：${url}`)
@@ -752,10 +788,15 @@ export function UserGrid({ me, manage, data, keymap, notice, reload }: Props) {
       )
 
     const profile = profileChange(rows, me)
-    const body = toBatch(rows)
+    const body = toBatch(rows, settingsChanged ? settings : null)
     const batch =
-      manage &&
-      (body.users.length > 0 || body.links.length > 0 || body.revoke.length > 0)
+      (manage || invite) &&
+      (body.users.length > 0 ||
+        body.links.length > 0 ||
+        body.revoke.length > 0 ||
+        body.emails.length > 0 ||
+        body.removeEmails.length > 0 ||
+        body.settings !== null)
     if (!profile && !typedNow && unlink.size === 0 && !batch) {
       say('沒有需要儲存的變更')
       return true
@@ -846,13 +887,14 @@ export function UserGrid({ me, manage, data, keymap, notice, reload }: Props) {
       }
 
       const fresh = await reload()
-      const next = userRows(fresh.users, fresh.links)
+      const next = userRows(fresh.users, fresh.links, fresh.emails)
       const made = new Map(tokens)
       for (const c of created) made.set(c.id, c.token)
       writeDraft(null)
       history.current = { undo: [], redo: [] }
       setTokens(made)
       setLoaded(fresh)
+      setSettings(fresh.settings)
       setRows(next)
       setUnlink(new Set())
       setProblems(new Map())
@@ -863,7 +905,7 @@ export function UserGrid({ me, manage, data, keymap, notice, reload }: Props) {
       const first = created.at(0)
       const row = first && next.find((r) => r.id === first.id)
       if (row) {
-        await copy(linkUrl(window.location.origin, row, first.token))
+        await copy(linkUrl(window.location.origin, row, first.token), row.id)
         if (created.length > 1)
           say(`${summary}；第一條連結已複製，其他的按「複製連結」`)
       } else say(summary)
@@ -877,7 +919,7 @@ export function UserGrid({ me, manage, data, keymap, notice, reload }: Props) {
   }
 
   function discard() {
-    const fresh = userRows(loaded.users, loaded.links)
+    const fresh = userRows(loaded.users, loaded.links, loaded.emails)
     writeDraft(null)
     change(fresh)
     setPasswords(noPasswords)
@@ -897,7 +939,24 @@ export function UserGrid({ me, manage, data, keymap, notice, reload }: Props) {
     else if (cmd === 'invite' || cmd.startsWith('invite '))
       openInvite(cmd.slice('invite'.length).trim())
     else if (cmd === 'reset') addReset()
-    else if (/^winc(md)? [hjkl]$/.test(cmd)) {
+    else if (cmd === 'approve' || cmd.startsWith('approve ')) {
+      const row = approveCommand(cmd, manage, crypto.randomUUID())
+      if (typeof row === 'string') return say(row, 'error')
+      const next = [...rows, row]
+      change(next)
+      setSub(null)
+      setCursor({ row: next.length - 1, col: columns.indexOf('name') })
+      say(
+        row.username
+          ? '已加一個預先核准的 email：:w 儲存後，用信任 email 的第三方帳號以它登入就會建立帳號'
+          : '在帳號欄輸入要核准的 email（i 編輯）',
+      )
+    } else if (cmd.startsWith('set')) {
+      const next = settingCommand(cmd, settings, manage)
+      if (typeof next === 'string') return say(next, 'error')
+      setSettings(next)
+      say(`${settingsText(next)}；:w 儲存`)
+    } else if (/^winc(md)? [hjkl]$/.test(cmd)) {
       const dir = windowDirection(cmd.slice(-1))
       if (dir) movePane(dir, gridRef.current)
     } else if (/^\d+$/.test(cmd)) moveTo(Number(cmd) - 1, cursor.col)
@@ -1432,6 +1491,7 @@ export function UserGrid({ me, manage, data, keymap, notice, reload }: Props) {
                     me={me}
                     canCopy={tokenOf(row) !== null}
                     onCopy={() => void copyLink(row)}
+                    copied={copied?.id === row.id ? copied.at : 0}
                     first={
                       index > 0 &&
                       rows[index - 1].kind === 'user' &&
@@ -1461,7 +1521,9 @@ export function UserGrid({ me, manage, data, keymap, notice, reload }: Props) {
                             ? row.kind === 'user'
                               ? '顯示名稱'
                               : '備註'
-                            : userLabels[column]
+                            : column === 'name' && row.kind === 'email'
+                              ? 'email'
+                              : userLabels[column]
                         }
                         width={layout.widths[column]}
                         options={feed.waiting ? [] : options}
@@ -1505,17 +1567,12 @@ export function UserGrid({ me, manage, data, keymap, notice, reload }: Props) {
 
       <div className="flex h-8 shrink-0 items-center font-mono text-sm">
         {mode === 'command' ? (
-          <label className="flex w-full items-center">
-            <span className="text-kraft">:</span>
-            <input
-              autoFocus
-              value={command}
-              aria-label="指令"
-              onChange={(e) => setCommand(e.target.value)}
-              onKeyDown={feed.onTextKeyDown}
-              className="flex-1 bg-transparent px-1 outline-none"
-            />
-          </label>
+          <CommandLine
+            value={command}
+            onChange={setCommand}
+            onKeyDown={feed.onTextKeyDown}
+            commands={COMMANDS}
+          />
         ) : saving ? (
           <span className="text-muted-foreground">儲存中…</span>
         ) : line ? (
@@ -1536,8 +1593,10 @@ export function UserGrid({ me, manage, data, keymap, notice, reload }: Props) {
             {selection
               ? `已選 ${selection.to - selection.from + 1} 列 · x 停用/啟用 · d 作廢連結 · Esc 取消`
               : manage
-                ? 'hjkl 移動 · i 編輯 · za 展開密碼和第三方帳號 · x 停用 · o 邀請 · :reset 重設密碼 · :w 儲存 · ? 快捷鍵'
-                : 'i 改帳號和名稱 · za 展開密碼和第三方帳號 · :w 儲存 · ? 快捷鍵'}
+                ? `hjkl 移動 · i 編輯 · x 停用 · o 邀請 · :reset 重設密碼 · :w 儲存 · ? 快捷鍵 · ${settingsText(settings)}${settingsChanged ? '（未儲存）' : ''}`
+                : invite
+                  ? 'i 改帳號和名稱 · za 展開密碼和第三方帳號 · o 邀請新的使用者 · dd 作廢連結 · :w 儲存 · ? 快捷鍵'
+                  : 'i 改帳號和名稱 · za 展開密碼和第三方帳號 · :w 儲存 · ? 快捷鍵'}
           </span>
         )}
       </div>
@@ -1555,6 +1614,7 @@ function UserLine({
   me,
   canCopy,
   onCopy,
+  copied,
   first,
   onPick,
 }: {
@@ -1568,6 +1628,8 @@ function UserLine({
   /** Whether the link's token is known (it can be copied). */
   canCopy: boolean
   onCopy: () => void
+  /** When the link was last copied (0: not just now), for its button. */
+  copied: number
   /** The first link after the users: a rule above it. */
   first: boolean
   onPick: (col: number, enter: boolean) => void
@@ -1593,6 +1655,15 @@ function UserLine({
                   </span>
                 )}
               </>
+            ) : row.kind === 'email' ? (
+              <>
+                <MailIcon className={cn('size-3.5 shrink-0', muted)} />
+                <span className="truncate font-mono">
+                  {row.username || (
+                    <span className="text-muted-foreground/60">email</span>
+                  )}
+                </span>
+              </>
             ) : (
               <>
                 <LinkIcon className={cn('size-3.5 shrink-0', muted)} />
@@ -1613,7 +1684,8 @@ function UserLine({
                 ? row.displayName
                 : row.note || (
                     <span className="text-muted-foreground/60">
-                      {row.kind === 'join' && !row.base
+                      {(row.kind === 'join' || row.kind === 'email') &&
+                      !row.base
                         ? '給誰的（可不填）'
                         : ''}
                     </span>
@@ -1633,20 +1705,12 @@ function UserLine({
             <span className="truncate">{loginText(row)}</span>
             {/* The mouse's way to copy, as yy is the keyboard's. */}
             {canCopy && !row.deleted && (
-              <button
-                type="button"
-                tabIndex={-1}
+              <CopyButton
                 title="複製連結（yy）"
-                className="ml-auto flex shrink-0 items-center gap-1 text-xs text-kraft hover:text-foreground"
-                onMouseDown={(e) => {
-                  e.preventDefault()
-                  e.stopPropagation()
-                  onCopy()
-                }}
-              >
-                <CopyIcon className="size-3.5" />
-                複製連結
-              </button>
+                label="複製連結"
+                copied={copied}
+                onCopy={onCopy}
+              />
             )}
           </span>
         )

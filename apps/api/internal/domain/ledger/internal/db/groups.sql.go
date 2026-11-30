@@ -256,7 +256,7 @@ func (q *Queries) ListGroupExpenses(ctx context.Context, groupID uuid.NullUUID) 
 }
 
 const listGroupMembers = `-- name: ListGroupMembers :many
-select gm.group_id, u.id as user_id, u.display_name, (u.password_hash is null)::boolean as placeholder, gm.role,
+select gm.group_id, u.id as user_id, u.display_name, (u.username is null)::boolean as placeholder, gm.role,
        coalesce((select sum(p.amount) from shared_expense_payers p
                    join shared_expenses se on se.id = p.expense_id
                   where se.group_id = gm.group_id and se.deleted_at is null and p.user_id = u.id), 0)::bigint as paid,
@@ -318,14 +318,16 @@ func (q *Queries) ListGroupMembers(ctx context.Context, groupIds []uuid.UUID) ([
 const listGroups = `-- name: ListGroups :many
 
 select g.id, g.name, g.currency, (g.archived_at is not null)::boolean as archived, g.created_by,
-       me.default_budget_id as budget_id, a.id as account_id,
+       b.id as budget_id, a.id as account_id,
        coalesce(ab.balance, 0)::bigint as balance,
        (select count(*) from shared_expenses se
          where se.group_id = g.id and se.deleted_at is null)::integer as expense_count
   from users me
   join group_members gm on gm.user_id = me.id and gm.left_at is null
   join groups g on g.id = gm.group_id
-  left join accounts a on a.budget_id = me.default_budget_id and a.group_id = g.id
+  -- The caller's membership's budget (ADR-129), or their default budget.
+  left join budgets b on b.id = coalesce(gm.budget_id, me.default_budget_id)
+  left join accounts a on a.budget_id = b.id and a.group_id = g.id
   left join account_balances ab on ab.account_id = a.id
  where me.id = $1
    and ($2::uuid is null or g.id = $2::uuid)

@@ -88,20 +88,22 @@ select s.user_id,
        coalesce(u.username, '')::text       as username,
        u.display_name,
        u.role,
-       (u.disabled_at is not null)::boolean as disabled
+       (u.disabled_at is not null)::boolean as disabled,
+       (select members_can_invite from instance_settings)::boolean as members_can_invite
   from sessions s
   join users u on u.id = s.user_id
  where s.token_hash = $1
 `
 
 type GetSessionByTokenHashRow struct {
-	UserID      uuid.UUID
-	LastSeenAt  time.Time
-	ExpiresAt   time.Time
-	Username    string
-	DisplayName string
-	Role        string
-	Disabled    bool
+	UserID           uuid.UUID
+	LastSeenAt       time.Time
+	ExpiresAt        time.Time
+	Username         string
+	DisplayName      string
+	Role             string
+	Disabled         bool
+	MembersCanInvite bool
 }
 
 func (q *Queries) GetSessionByTokenHash(ctx context.Context, tokenHash []byte) (GetSessionByTokenHashRow, error) {
@@ -115,6 +117,7 @@ func (q *Queries) GetSessionByTokenHash(ctx context.Context, tokenHash []byte) (
 		&i.DisplayName,
 		&i.Role,
 		&i.Disabled,
+		&i.MembersCanInvite,
 	)
 	return i, err
 }

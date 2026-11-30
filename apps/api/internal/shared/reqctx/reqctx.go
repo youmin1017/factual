@@ -19,10 +19,13 @@ type Principal struct {
 	DisplayName string
 	// Role is the caller's instance role (ADR-131).
 	Role roles.Role
+	// Settings are the instance settings that widen what roles grant.
+	Settings roles.Settings
 }
 
-// Can reports whether the caller's instance role grants p.
-func (p Principal) Can(perm roles.Permission) bool { return p.Role.Can(perm) }
+// Can reports whether the caller's instance role grants p, under the
+// instance settings.
+func (p Principal) Can(perm roles.Permission) bool { return p.Role.Grants(perm, p.Settings) }
 
 // Client describes where a request comes from; stored with sessions.
 type Client struct {

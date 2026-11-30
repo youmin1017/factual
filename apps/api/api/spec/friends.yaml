@@ -56,6 +56,28 @@ paths:
         '409':
           $ref: './common.yaml#/responses/Conflict'
 
+  friendRequests:
+    get:
+      operationId: listFriendRequests
+      tags: [splitting]
+      summary: The open friend requests the caller sent and received
+      description: |
+        Registered users become friends by request and acceptance (ADR-132,
+        ADR-139), a request naming the other's exact username; they are
+        made, accepted and declined through the 分帳 page's batch.
+      x-auth: authenticated
+      responses:
+        '200':
+          description: Open requests, newest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/schemas/FriendRequest'
+        '401':
+          $ref: './common.yaml#/responses/Unauthorized'
+
   friend:
     parameters:
       - $ref: './common.yaml#/parameters/FriendId'
@@ -170,7 +192,7 @@ paths:
 schemas:
   Friend:
     type: object
-    required: [id, displayName, placeholder, budgetId, accountId, balance, expenseCount]
+    required: [id, displayName, placeholder, budgetId, accountId, balance, expenseCount, invite, share]
     properties:
       id:
         type: string
@@ -185,7 +207,7 @@ schemas:
         type: string
         format: uuid
         nullable: true
-        description: The caller's default budget, which holds the friend account.
+        description: The budget the caller's side is recorded in (ADR-129; their default budget unless they chose another), which holds the friend account.
       accountId:
         type: string
         format: uuid
@@ -199,6 +221,52 @@ schemas:
         type: integer
         format: int32
         description: Shared expenses and settlements between the two (a friend with none can be removed).
+      invite:
+        allOf:
+          - $ref: '#/schemas/ClaimInvite'
+        nullable: true
+        description: The open link that lets this placeholder register as themselves (ADR-132); only its creator sees it.
+      share:
+        allOf:
+          - $ref: './shares.yaml#/schemas/ShareLink'
+        nullable: true
+        description: The open read-only link of the caller's splitting with this friend (ADR-134).
+
+  FriendRequest:
+    type: object
+    required: [userId, username, displayName, incoming, createdAt]
+    properties:
+      userId:
+        type: string
+        format: uuid
+        description: The other user.
+      username:
+        type: string
+      displayName:
+        type: string
+      incoming:
+        type: boolean
+        description: They asked the caller (who may accept or decline); false when the caller asked them.
+      createdAt:
+        type: string
+        format: date-time
+
+  ClaimInvite:
+    type: object
+    required: [id, token, expiresAt]
+    properties:
+      id:
+        type: string
+        format: uuid
+      token:
+        type: string
+        nullable: true
+        description: |
+          The link's secret, the page being /join/<token>; null when the
+          server has no FACTUAL_ENCRYPTION_KEY to keep it (ADR-135).
+      expiresAt:
+        type: string
+        format: date-time
 
   FriendInput:
     type: object

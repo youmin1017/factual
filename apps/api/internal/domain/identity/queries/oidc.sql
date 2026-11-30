@@ -11,17 +11,17 @@ select * from oidc_providers where id = $1;
 select * from oidc_providers where code = $1 and enabled;
 
 -- name: CreateOIDCProvider :exec
-insert into oidc_providers (id, code, name, kind, issuer, client_id, client_secret, scopes, icon, sort, enabled, remark, created_by, updated_by)
+insert into oidc_providers (id, code, name, kind, issuer, client_id, client_secret, scopes, icon, sort, enabled, remark, trust_email, created_by, updated_by)
 values (sqlc.arg(id), sqlc.arg(code), sqlc.arg(name), sqlc.arg(kind), sqlc.arg(issuer), sqlc.arg(client_id),
         sqlc.arg(client_secret), sqlc.arg(scopes)::text[], sqlc.arg(icon), sqlc.arg(sort), sqlc.arg(enabled),
-        sqlc.arg(remark), sqlc.arg(created_by), sqlc.arg(created_by));
+        sqlc.arg(remark), sqlc.arg(trust_email), sqlc.arg(created_by), sqlc.arg(created_by));
 
 -- name: UpdateOIDCProvider :exec
 update oidc_providers
    set code = sqlc.arg(code), name = sqlc.arg(name), issuer = sqlc.arg(issuer), client_id = sqlc.arg(client_id),
        client_secret = sqlc.arg(client_secret), scopes = sqlc.arg(scopes)::text[], icon = sqlc.arg(icon),
        sort = sqlc.arg(sort), enabled = sqlc.arg(enabled), remark = sqlc.arg(remark),
-       updated_by = sqlc.arg(updated_by), updated_at = now()
+       trust_email = sqlc.arg(trust_email), updated_by = sqlc.arg(updated_by), updated_at = now()
  where id = sqlc.arg(id);
 
 -- name: DeleteOIDCProvider :exec

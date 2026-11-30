@@ -43,6 +43,8 @@ paths:
     $ref: './auth.yaml#/paths/oidcLogin'
   /auth/oidc/{code}/link:
     $ref: './auth.yaml#/paths/oidcLink'
+  /auth/oidc/{code}/join:
+    $ref: './auth.yaml#/paths/oidcJoin'
   /auth/oidc/callback:
     $ref: './auth.yaml#/paths/oidcCallback'
   /oidc-providers:
@@ -156,6 +158,10 @@ paths:
 
   /friends:
     $ref: './friends.yaml#/paths/friends'
+  /shares/{token}:
+    $ref: './shares.yaml#/paths/share'
+  /friend-requests:
+    $ref: './friends.yaml#/paths/friendRequests'
   /friends/{friendId}:
     $ref: './friends.yaml#/paths/friend'
   /friends/{friendId}/expenses:

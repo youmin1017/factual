@@ -33,7 +33,14 @@ type site struct {
 	defaultURL          string
 	defaultScopes       []string
 	// user reads who signed in; c carries the access token.
-	user func(ctx context.Context, c *http.Client, base string) (subject, email string, err error)
+	user func(ctx context.Context, c *http.Client, base string) (siteUser, error)
+}
+
+// siteUser is who a site says signed in: their numeric id, their email and
+// whether the site verified it (ADR-133).
+type siteUser struct {
+	subject, email string
+	verified       bool
 }
 
 var sites = map[string]site{
@@ -88,55 +95,53 @@ func githubAPI(base string) string {
 	return base + "/api/v3"
 }
 
-func githubUser(ctx context.Context, c *http.Client, base string) (string, string, error) {
+func githubUser(ctx context.Context, c *http.Client, base string) (siteUser, error) {
 	api := githubAPI(base)
 	var u struct {
 		ID    int64  `json:"id"`
 		Email string `json:"email"`
 	}
 	if err := getJSON(ctx, c, api+"/user", &u); err != nil {
-		return "", "", err
+		return siteUser{}, err
 	}
 	if u.ID == 0 {
-		return "", "", errors.New("github user has no id")
+		return siteUser{}, errors.New("github user has no id")
 	}
-	email := u.Email
-	if email == "" {
-		// A private address needs the user:email scope; without it the
-		// identity just has no address (it is never matched on anyway).
-		var emails []struct {
-			Email    string `json:"email"`
-			Primary  bool   `json:"primary"`
-			Verified bool   `json:"verified"`
-		}
-		if getJSON(ctx, c, api+"/user/emails", &emails) == nil {
-			for _, e := range emails {
-				if e.Primary && e.Verified {
-					email = e.Email
-				}
+	out := siteUser{subject: strconv.FormatInt(u.ID, 10), email: u.Email}
+	// The primary address, when GitHub verified it (ADR-133); the public
+	// profile's address otherwise, unverified.
+	var emails []struct {
+		Email    string `json:"email"`
+		Primary  bool   `json:"primary"`
+		Verified bool   `json:"verified"`
+	}
+	if getJSON(ctx, c, api+"/user/emails", &emails) == nil {
+		for _, e := range emails {
+			if e.Primary && e.Verified {
+				out.email, out.verified = e.Email, true
 			}
 		}
 	}
-	return strconv.FormatInt(u.ID, 10), email, nil
+	return out, nil
 }
 
-func discordUser(ctx context.Context, c *http.Client, base string) (string, string, error) {
+func discordUser(ctx context.Context, c *http.Client, base string) (siteUser, error) {
 	var u struct {
 		ID       string `json:"id"`
 		Email    string `json:"email"`
 		Verified bool   `json:"verified"`
 	}
 	if err := getJSON(ctx, c, base+"/api/users/@me", &u); err != nil {
-		return "", "", err
+		return siteUser{}, err
 	}
 	if u.ID == "" {
-		return "", "", errors.New("discord user has no id")
+		return siteUser{}, errors.New("discord user has no id")
 	}
-	email := ""
+	out := siteUser{subject: u.ID}
 	if u.Verified {
-		email = u.Email
+		out.email, out.verified = u.Email, true
 	}
-	return u.ID, email, nil
+	return out, nil
 }
 
 func getJSON(ctx context.Context, c *http.Client, endpoint string, into any) error {

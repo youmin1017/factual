@@ -2,7 +2,12 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { SplittingGrid } from '#/components/friends/splitting-grid'
 import { apiErrorMessage } from '#/lib/apiError'
-import { friendsQuery, groupsQuery, homeBudget } from '#/lib/budget'
+import {
+  friendRequestsQuery,
+  friendsQuery,
+  groupsQuery,
+  homeBudget,
+} from '#/lib/budget'
 import { formatAmount } from '#/lib/money'
 import { useKeymap } from '#/lib/preferences'
 
@@ -23,10 +28,11 @@ function FriendsPage() {
   const owned = { staleTime: Infinity, refetchOnWindowFocus: false }
   const friends = useQuery({ ...friendsQuery, ...owned })
   const groups = useQuery({ ...groupsQuery, ...owned })
+  const requests = useQuery({ ...friendRequestsQuery, ...owned })
   const budget = homeBudget(budgets)
   const minorUnits = budget?.minorUnits ?? 0
 
-  const failed = [friends, groups].find((q) => q.isError)
+  const failed = [friends, groups, requests].find((q) => q.isError)
   if (failed) {
     return (
       <p className="text-sm text-destructive" role="alert">
@@ -47,11 +53,19 @@ function FriendsPage() {
         queryClient.invalidateQueries({ queryKey: ['get', path] }),
       ),
     )
-    const [f, g] = await Promise.all([
+    // Moving a friend or group to another budget (ADR-129) changes both
+    // budgets' pools and registers.
+    await Promise.all(
+      ['budget-month', 'register'].map((key) =>
+        queryClient.invalidateQueries({ queryKey: [key] }),
+      ),
+    )
+    const [f, g, r] = await Promise.all([
       queryClient.fetchQuery({ ...friendsQuery, staleTime: 0 }),
       queryClient.fetchQuery({ ...groupsQuery, staleTime: 0 }),
+      queryClient.fetchQuery({ ...friendRequestsQuery, staleTime: 0 }),
     ])
-    return { friends: f, groups: g }
+    return { friends: f, groups: g, requests: r }
   }
 
   const all = [...(friends.data ?? []), ...(groups.data ?? [])]
@@ -63,9 +77,11 @@ function FriendsPage() {
       <div className="border-b pb-4">
         <h1 className="text-2xl font-semibold">分帳</h1>
         <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-          朋友還沒有帳號也能先記：輸入名字就好，只有你看得到。每位朋友和每個群組在「
+          朋友還沒有帳號也能先記：輸入名字就好，只有你看得到；之後用 :invite
+          給對方一條連結，註冊後就是這位朋友。已經有帳號的朋友，名稱打 @帳號
+          送出朋友邀請。每位朋友和每個群組在「帳本」欄的帳本（預設是「
           {budget?.name ?? '預設帳本'}
-          」有一個往來帳戶，餘額就是對方欠你（負的是你欠對方）多少；你的份照常算進預算。
+          」）有一個往來帳戶，餘額就是對方欠你（負的是你欠對方）多少；你的份照常算進那個帳本的預算。換帳本時，往來帳戶會以目前的結餘在新帳本開帳，舊的關閉並保留紀錄。
           {friends.data && groups.data && (
             <>
               {' '}
@@ -90,13 +106,15 @@ function FriendsPage() {
           </Link>
           ，分帳要記到帳本裡。
         </p>
-      ) : !friends.data || !groups.data ? (
+      ) : !friends.data || !groups.data || !requests.data ? (
         <p className="text-sm text-muted-foreground">載入中…</p>
       ) : (
         <SplittingGrid
           me={user.id}
           groups={groups.data}
           friends={friends.data}
+          requests={requests.data}
+          budgets={budgets}
           minorUnits={minorUnits}
           keymap={keymap}
           reload={reload}

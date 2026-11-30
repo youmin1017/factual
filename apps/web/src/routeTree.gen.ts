@@ -16,6 +16,7 @@ import { Route as AppProfileRouteImport } from './routes/_app/profile'
 import { Route as AppSetupRouteImport } from './routes/_app/setup'
 import { Route as JoinTokenRouteImport } from './routes/join.$token'
 import { Route as ResetTokenRouteImport } from './routes/reset.$token'
+import { Route as STokenRouteImport } from './routes/s.$token'
 import { Route as AppBBudgetIdRouteImport } from './routes/_app/b/$budgetId'
 import { Route as AppFriendsIndexRouteImport } from './routes/_app/friends/index'
 import { Route as AppFriendsFriendIdRouteImport } from './routes/_app/friends/$friendId'
@@ -63,6 +64,11 @@ const JoinTokenRoute = JoinTokenRouteImport.update({
 const ResetTokenRoute = ResetTokenRouteImport.update({
   id: '/reset/$token',
   path: '/reset/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const STokenRoute = STokenRouteImport.update({
+  id: '/s/$token',
+  path: '/s/$token',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AppBBudgetIdRoute = AppBBudgetIdRouteImport.update({
@@ -146,6 +152,7 @@ export interface FileRoutesByFullPath {
   '/setup': typeof AppSetupRoute
   '/join/$token': typeof JoinTokenRoute
   '/reset/$token': typeof ResetTokenRoute
+  '/s/$token': typeof STokenRoute
   '/b/$budgetId': typeof AppBBudgetIdRouteWithChildren
   '/friends/$friendId': typeof AppFriendsFriendIdRoute
   '/groups/$groupId': typeof AppGroupsGroupIdRoute
@@ -167,6 +174,7 @@ export interface FileRoutesByTo {
   '/setup': typeof AppSetupRoute
   '/join/$token': typeof JoinTokenRoute
   '/reset/$token': typeof ResetTokenRoute
+  '/s/$token': typeof STokenRoute
   '/': typeof AppIndexRoute
   '/friends/$friendId': typeof AppFriendsFriendIdRoute
   '/groups/$groupId': typeof AppGroupsGroupIdRoute
@@ -190,6 +198,7 @@ export interface FileRoutesById {
   '/_app/setup': typeof AppSetupRoute
   '/join/$token': typeof JoinTokenRoute
   '/reset/$token': typeof ResetTokenRoute
+  '/s/$token': typeof STokenRoute
   '/_app/': typeof AppIndexRoute
   '/_app/b/$budgetId': typeof AppBBudgetIdRouteWithChildren
   '/_app/friends/$friendId': typeof AppFriendsFriendIdRoute
@@ -215,6 +224,7 @@ export interface FileRouteTypes {
     | '/setup'
     | '/join/$token'
     | '/reset/$token'
+    | '/s/$token'
     | '/b/$budgetId'
     | '/friends/$friendId'
     | '/groups/$groupId'
@@ -236,6 +246,7 @@ export interface FileRouteTypes {
     | '/setup'
     | '/join/$token'
     | '/reset/$token'
+    | '/s/$token'
     | '/'
     | '/friends/$friendId'
     | '/groups/$groupId'
@@ -258,6 +269,7 @@ export interface FileRouteTypes {
     | '/_app/setup'
     | '/join/$token'
     | '/reset/$token'
+    | '/s/$token'
     | '/_app/'
     | '/_app/b/$budgetId'
     | '/_app/friends/$friendId'
@@ -280,6 +292,7 @@ export interface RootRouteChildren {
   LoginRoute: typeof LoginRoute
   JoinTokenRoute: typeof JoinTokenRoute
   ResetTokenRoute: typeof ResetTokenRoute
+  STokenRoute: typeof STokenRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -331,6 +344,13 @@ declare module '@tanstack/react-router' {
       path: '/reset/$token'
       fullPath: '/reset/$token'
       preLoaderRoute: typeof ResetTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/s/$token': {
+      id: '/s/$token'
+      path: '/s/$token'
+      fullPath: '/s/$token'
+      preLoaderRoute: typeof STokenRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_app/b/$budgetId': {
@@ -491,6 +511,7 @@ const rootRouteChildren: RootRouteChildren = {
   LoginRoute: LoginRoute,
   JoinTokenRoute: JoinTokenRoute,
   ResetTokenRoute: ResetTokenRoute,
+  STokenRoute: STokenRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

@@ -107,6 +107,8 @@ const messages: Record<string, string> = {
   invalid_calendar:
     '不是行政機關辦公日曆表的 CSV（西元日期,星期,是否放假,備註），或年份不完整；請用檔名結尾是 utf8bom.csv 的版本',
   no_default_budget: '分帳要記到帳本裡，請先建立帳本',
+  splitting_currency:
+    '你之前的分帳是用另一種幣別記的；第一個帳本要用那個幣別，分帳才記得進去',
   name_taken: '帳本裡已經有同名的帳戶，換個名字',
   not_placeholder: '朋友已經有自己的帳號，名字由他自己改',
   friend_in_use: '還有和這位朋友的分帳，刪掉分帳後才能移除',

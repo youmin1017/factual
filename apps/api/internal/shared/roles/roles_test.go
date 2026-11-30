@@ -24,3 +24,13 @@ func TestRolesGrantTheirPermissions(t *testing.T) {
 		t.Fatal("Known")
 	}
 }
+
+func TestSettingsGrantMembersInvite(t *testing.T) {
+	on := Settings{MembersCanInvite: true}
+	if Member.Grants(Invite, Settings{}) || !Member.Grants(Invite, on) || Member.Grants(ManageUsers, on) {
+		t.Fatal("members_can_invite grants members invite, and only that")
+	}
+	if !slices.Equal(Member.PermissionsWith(on), []Permission{Invite}) || !slices.Equal(Admin.PermissionsWith(Settings{}), All) {
+		t.Fatalf("permissions = %v, %v", Member.PermissionsWith(on), Admin.PermissionsWith(Settings{}))
+	}
+}

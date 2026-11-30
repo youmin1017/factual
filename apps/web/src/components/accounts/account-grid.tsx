@@ -2,6 +2,7 @@ import { useQueries } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { CommandLine } from '#/components/command-line'
 import {
   accountCellText,
   accountColumns,
@@ -36,6 +37,7 @@ import {
   cardLines,
   cardValuesOf,
 } from '#/lib/card-lines'
+import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
 import { loanFieldValues } from '#/lib/loan'
 import {
@@ -265,6 +267,9 @@ function places(rows: Array<AccountRow>): Map<string, number> {
 function savedPlaces(accounts: Array<Account>): Map<string, number> {
   return new Map(accounts.map((a, i) => [a.id, i]))
 }
+
+/** The `:` commands of the page, from its `?` reference. */
+const COMMANDS = commandsOf(accountKeys)
 
 export function AccountGrid({
   budgetId,
@@ -1974,17 +1979,12 @@ export function AccountGrid({
 
       <div className="flex h-8 shrink-0 items-center font-mono text-sm">
         {mode === 'command' ? (
-          <label className="flex w-full items-center">
-            <span className="text-kraft">:</span>
-            <input
-              autoFocus
-              value={command}
-              aria-label="指令"
-              onChange={(e) => setCommand(e.target.value)}
-              onKeyDown={feed.onTextKeyDown}
-              className="flex-1 bg-transparent px-1 outline-none"
-            />
-          </label>
+          <CommandLine
+            value={command}
+            onChange={setCommand}
+            onKeyDown={feed.onTextKeyDown}
+            commands={COMMANDS}
+          />
         ) : saving ? (
           <span className="text-muted-foreground">儲存中…</span>
         ) : line ? (

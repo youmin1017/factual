@@ -1,10 +1,18 @@
 // Run with: node --experimental-strip-types src/lib/splitting.test.ts
 import assert from 'node:assert/strict'
 import {
+  acceptLine,
   applyMemberPick,
+  askedUsername,
+  budgetOptions,
+  budgetPatch,
+  budgetText,
   deleteBlocked,
   dropMember,
   insertIndex,
+  inviteLine,
+  inviteText,
+  inviteUrl,
   lockedReason,
   memberOptions,
   membersText,
@@ -14,8 +22,16 @@ import {
   partyRows,
   partyStatus,
   placeByKind,
+  requestText,
+  rowFromFriend,
+  rowFromGroup,
+  shareLine,
+  shareText,
+  shareUrl,
   takeMember,
   toBatch,
+  uninviteLine,
+  unshareLine,
   validateParty,
 } from './splitting.ts'
 import type { Friend, Group } from './split.ts'
@@ -33,6 +49,8 @@ const friend = (
   accountId: `a-${id}`,
   balance: 0,
   expenseCount: 0,
+  invite: null,
+  share: null,
   ...extra,
 })
 const member = (userId: string, displayName: string, extra = {}) => ({
@@ -46,6 +64,7 @@ const member = (userId: string, displayName: string, extra = {}) => ({
   ...extra,
 })
 const trip: Group = {
+  share: null,
   id: 'trip',
   name: '花蓮',
   currency: 'TWD',
@@ -214,6 +233,269 @@ assert.deepEqual(toBatch(edited, 'me'), {
   ],
   deleteFriends: ['joe'],
   deleteGroups: [],
+  invites: [],
+  revokeInvites: [],
+  requests: [],
+  acceptRequests: [],
+  declineRequests: [],
+  shares: [],
+  revokeShares: [],
+  budgets: [],
 })
+
+// Claim links (ADR-132): :invite marks a new one on a placeholder line, or
+// copies the open one; :uninvite drops the new one or revokes the open one.
+const ids = () => 'link'
+const ming = rows[1]
+assert.deepEqual(inviteLine(ming, ids), {
+  invite: { id: 'link', action: 'new' },
+})
+assert.match(inviteLine(rows[0], ids) as string, /群組/)
+assert.match(inviteLine(rows[3], ids) as string, /已經有自己的帳號/)
+const invited: PartyRow = { ...ming, invite: { id: 'link', action: 'new' } }
+assert.equal(partyStatus(invited, 'me'), 'changed')
+assert.equal(inviteText(invited), '儲存後產生連結')
+assert.match(inviteLine(invited, ids) as string, /:w/)
+assert.deepEqual(uninviteLine(invited), { invite: null })
+assert.equal(partyStatus({ ...invited, invite: null }, 'me'), 'clean')
+
+const open = {
+  id: 'old',
+  token: 'tok',
+  expiresAt: new Date(2026, 11, 7, 12).toISOString(),
+}
+const withLink = rowFromFriend(friend('ming', '小明', { invite: open }))
+assert.equal(inviteLine(withLink, ids), 'copy')
+assert.equal(inviteText(withLink), '連結 12/7 前有效')
+assert.deepEqual(uninviteLine(withLink), {
+  invite: { id: 'old', action: 'revoke' },
+})
+const revoked: PartyRow = {
+  ...withLink,
+  invite: { id: 'old', action: 'revoke' },
+}
+assert.equal(inviteText(revoked), '將作廢')
+// Inviting again after revoking makes a new link (it replaces the old one).
+assert.deepEqual(inviteLine(revoked, ids), {
+  invite: { id: 'link', action: 'new' },
+})
+assert.match(uninviteLine(rows[2]) as string, /沒有邀請連結/)
+assert.equal(inviteText(rows[3]), '已加入')
+assert.equal(
+  inviteUrl('https://f.example', 'tok'),
+  'https://f.example/join/tok',
+)
+
+assert.deepEqual(
+  toBatch(
+    [
+      invited,
+      revoked,
+      { ...rows[2], deleted: true, invite: { id: 'x', action: 'new' } },
+    ],
+    'me',
+  ),
+  {
+    friends: [],
+    groups: [],
+    deleteFriends: ['hua'],
+    deleteGroups: [],
+    invites: [{ id: 'link', friendId: 'ming' }],
+    revokeInvites: ['old'],
+    requests: [],
+    acceptRequests: [],
+    declineRequests: [],
+    shares: [],
+    revokeShares: [],
+    budgets: [],
+  },
+)
+assert.equal(
+  validateParty({ ...rows[3], invite: { id: 'x', action: 'new' } }, rows)
+    ?.field,
+  'invite',
+)
+
+// Friend requests (ADR-139): a new friend line named @username asks; open
+// requests are lines after the friends, accepted with :accept and declined
+// (or withdrawn) with dd.
+const incoming = {
+  userId: 'amy',
+  username: 'amy',
+  displayName: 'Amy',
+  incoming: true,
+  createdAt: '2026-11-20T00:00:00Z',
+}
+const outgoing = {
+  ...incoming,
+  userId: 'bob',
+  username: 'bob',
+  displayName: 'Bob',
+  incoming: false,
+}
+const withRequests = partyRows([trip], friends, 'me', [incoming, outgoing])
+assert.deepEqual(
+  withRequests.map((r) => r.kind),
+  ['group', 'friend', 'friend', 'friend', 'request', 'request'],
+)
+assert.equal(insertIndex(withRequests, 'friend', 99), 4)
+assert.equal(
+  insertIndex(
+    withRequests.filter((r) => r.kind !== 'friend'),
+    'friend',
+    0,
+  ),
+  1,
+)
+const amy = withRequests[4]
+const bob = withRequests[5]
+assert.equal(partyStatus(amy, 'me'), 'clean')
+assert.equal(requestText(amy), '想加你為朋友（:accept）')
+assert.equal(requestText(bob), '等對方接受')
+assert.deepEqual(acceptLine(amy), { accepted: true })
+assert.match(acceptLine(bob) as string, /等對方接受/)
+assert.match(acceptLine(rows[1]) as string, /:accept/)
+assert.match(lockedReason(amy, 'name') ?? '', /:accept/)
+assert.equal(deleteBlocked(bob, withRequests), null)
+const asking: PartyRow = { ...newPartyRow('line', 'friend'), name: '@ Carol ' }
+assert.equal(askedUsername(asking), 'Carol')
+assert.equal(validateParty(asking, [...withRequests, asking]), null)
+assert.equal(
+  validateParty({ ...asking, name: '@' }, withRequests)?.field,
+  'name',
+)
+assert.match(inviteLine(asking, ids) as string, /不需要/)
+assert.deepEqual(
+  toBatch(
+    [
+      ...withRequests.slice(0, 4),
+      { ...amy, accepted: true },
+      { ...bob, deleted: true },
+      asking,
+    ],
+    'me',
+  ),
+  {
+    friends: [],
+    groups: [],
+    deleteFriends: [],
+    deleteGroups: [],
+    invites: [],
+    revokeInvites: [],
+    requests: [{ id: 'line', username: 'Carol' }],
+    acceptRequests: ['amy'],
+    declineRequests: ['bob'],
+    shares: [],
+    revokeShares: [],
+    budgets: [],
+  },
+)
+assert.equal(partyPatch('kind', '邀請'), '請從清單選：朋友或群組')
+assert.ok(
+  memberOptions(
+    withRequests,
+    withRequests[0],
+    { members: [], added: [] },
+    '@zed',
+  ).every((o) => !o.value.startsWith('new:')),
+)
+
+// Share links (ADR-134): :share marks a new one or copies the open one,
+// :unshare revokes; a group only by its admin.
+assert.deepEqual(shareLine(rows[1], 'me', ids), {
+  share: { id: 'link', action: 'new' },
+})
+assert.deepEqual(shareLine(rows[0], 'me', ids), {
+  share: { id: 'link', action: 'new' },
+})
+assert.match(shareLine(rows[0], 'ming', ids) as string, /管理者/)
+assert.match(shareLine(amy, 'me', ids) as string, /朋友邀請/)
+const shared = rowFromGroup(
+  {
+    ...trip,
+    share: { id: 's', token: 't', createdAt: '2026-11-20T00:00:00Z' },
+  },
+  'me',
+)
+assert.equal(shareLine(shared, 'me', ids), 'copy')
+assert.equal(shareText(shared), '分享中')
+assert.deepEqual(unshareLine(shared), { share: { id: 's', action: 'revoke' } })
+assert.match(unshareLine(rows[1]) as string, /沒有分享連結/)
+const sharing: PartyRow = { ...rows[1], share: { id: 'n', action: 'new' } }
+assert.equal(partyStatus(sharing, 'me'), 'changed')
+assert.equal(shareText(sharing), '儲存後產生連結')
+const batch = toBatch(
+  [sharing, { ...shared, share: { id: 's', action: 'revoke' } }],
+  'me',
+)
+assert.deepEqual(batch.shares, [{ id: 'n', partyId: 'ming' }])
+assert.deepEqual(batch.revokeShares, ['s'])
+assert.deepEqual(batch.friends, [])
+assert.deepEqual(
+  batch.groups.map((g) => g.id),
+  ['trip'],
+)
+assert.equal(shareUrl('https://f.example', 't'), 'https://f.example/s/t')
+
+// The 帳本 column (ADR-129): writable budgets, of a saved group's currency.
+const budgets = [
+  {
+    id: 'b',
+    name: '家用',
+    currency: 'TWD',
+    role: 'owner' as const,
+    isDefault: true,
+  },
+  {
+    id: 'trip-b',
+    name: '旅行',
+    currency: 'TWD',
+    role: 'editor' as const,
+    isDefault: false,
+  },
+  {
+    id: 'usd',
+    name: '美金',
+    currency: 'USD',
+    role: 'owner' as const,
+    isDefault: false,
+  },
+  {
+    id: 'ro',
+    name: '爸媽的',
+    currency: 'TWD',
+    role: 'viewer' as const,
+    isDefault: false,
+  },
+]
+assert.deepEqual(
+  budgetOptions(rows[0], budgets).map((b) => b.id),
+  ['b', 'trip-b'],
+)
+assert.deepEqual(
+  budgetOptions(rows[1], budgets).map((b) => b.id),
+  ['b', 'trip-b', 'usd'],
+)
+assert.equal(budgetText(rows[1], budgets), '家用')
+assert.equal(budgetText(newPartyRow('n', 'friend'), budgets), '家用')
+assert.equal(budgetText(amy, budgets), '—')
+assert.deepEqual(budgetPatch(rows[0], '旅行', budgets), { budgetId: 'trip-b' })
+assert.match(budgetPatch(rows[0], '美金', budgets) as string, /TWD/)
+assert.match(budgetPatch(rows[1], '爸媽的', budgets) as string, /能記帳/)
+const movedTrip: PartyRow = { ...rows[0], budgetId: 'trip-b' }
+assert.equal(partyStatus(movedTrip, 'me'), 'changed')
+assert.deepEqual(toBatch([movedTrip, rows[1]], 'me').budgets, [
+  { partyId: 'trip', budgetId: 'trip-b' },
+])
+const newFriend: PartyRow = {
+  ...newPartyRow('nf', 'friend'),
+  name: '新朋友',
+  budgetId: 'trip-b',
+}
+assert.deepEqual(toBatch([newFriend], 'me').budgets, [
+  { partyId: 'nf', budgetId: 'trip-b' },
+])
+assert.deepEqual(toBatch([{ ...newFriend, budgetId: null }], 'me').budgets, [])
+assert.match(lockedReason(asking, 'budget') ?? '', /接受/)
 
 console.log('splitting: ok')

@@ -265,7 +265,19 @@ func TestGroupsArePrivate(t *testing.T) {
 }
 
 func saveSplitting(b *browser, batch api.SplittingBatch) (int, map[uuid.UUID]api.BatchProblem) {
-	for _, l := range []*[]uuid.UUID{&batch.DeleteFriends, &batch.DeleteGroups} {
+	if batch.Invites == nil {
+		batch.Invites = []api.InviteUpsert{}
+	}
+	if batch.Requests == nil {
+		batch.Requests = []api.FriendRequestInput{}
+	}
+	if batch.Shares == nil {
+		batch.Shares = []api.ShareUpsert{}
+	}
+	if batch.Budgets == nil {
+		batch.Budgets = []api.PartyBudget{}
+	}
+	for _, l := range []*[]uuid.UUID{&batch.DeleteFriends, &batch.DeleteGroups, &batch.RevokeInvites, &batch.AcceptRequests, &batch.DeclineRequests, &batch.RevokeShares} {
 		if *l == nil {
 			*l = []uuid.UUID{}
 		}

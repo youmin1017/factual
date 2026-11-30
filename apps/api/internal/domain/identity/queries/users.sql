@@ -13,7 +13,8 @@ select id,
        coalesce(email, '')::text         as email,
        coalesce(password_hash, '')::text as password_hash,
        role,
-       (disabled_at is not null)::boolean as disabled
+       (disabled_at is not null)::boolean as disabled,
+       (select members_can_invite from instance_settings)::boolean as members_can_invite
   from users
  where lower(username) = lower(sqlc.arg(username)::text);
 
@@ -24,13 +25,16 @@ select id,
        coalesce(email, '')::text         as email,
        coalesce(password_hash, '')::text as password_hash,
        role,
-       (disabled_at is not null)::boolean as disabled
+       (disabled_at is not null)::boolean as disabled,
+       (select members_can_invite from instance_settings)::boolean as members_can_invite
   from users
- where id = $1;
+ where users.id = $1;
 
 -- name: CreateUser :one
+-- A user who can log in; without a password, one who registered with a
+-- sign-in identity (ADR-132).
 insert into users (username, display_name, password_hash, role)
-values (sqlc.arg(username)::text, sqlc.arg(display_name), sqlc.arg(password_hash)::text, sqlc.arg(role))
+values (sqlc.arg(username)::text, sqlc.arg(display_name), sqlc.narg(password_hash)::text, sqlc.arg(role))
 returning id;
 
 -- name: SetUserLastLogin :exec
@@ -50,3 +54,9 @@ update users set editor_keymap = sqlc.arg(editor_keymap), amount_grouping = sqlc
 update users
    set username = sqlc.arg(username)::text, display_name = sqlc.arg(display_name)
  where id = sqlc.arg(id);
+
+-- name: GetInstanceSettings :one
+select members_can_invite from instance_settings;
+
+-- name: SetMembersCanInvite :exec
+update instance_settings set members_can_invite = $1;
