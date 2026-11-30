@@ -795,6 +795,12 @@ export function lockedReason(
 /** A balance in words: 小明欠我 300、群組欠我 300、我欠… 、已結清. */
 export function partyBalanceText(row: PartyRow, minorUnits: number): string {
   if (row.kind === 'request') return requestText(row)
+  return formatAmount(balanceOf(row), minorUnits)
+}
+
+/** The 往來 cell's tooltip: who owes whom, in words. */
+export function partyBalanceHint(row: PartyRow, minorUnits: number): string {
+  if (row.kind === 'request') return requestHint(row)
   const balance = balanceOf(row)
   const money = formatAmount(Math.abs(balance), minorUnits)
   const who = row.kind === 'group' ? '群組' : row.name

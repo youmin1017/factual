@@ -45,6 +45,7 @@ import {
   newPartyRow,
   openInvite,
   openShare,
+  partyBalanceHint,
   partyBalanceText,
   partyCellText,
   partyColumns,
@@ -57,7 +58,6 @@ import {
   placeByKind,
   policyLabels,
   registered,
-  requestHint,
   requestOf,
   shareLine,
   shareText,
@@ -1638,7 +1638,7 @@ function PartyLine({
                     : muted,
             )}
           >
-            <Hinted hint={row.kind === 'request' ? requestHint(row) : ''}>
+            <Hinted hint={row.base ? partyBalanceHint(row, minorUnits) : ''}>
               <span className="truncate">
                 {row.base ? partyBalanceText(row, minorUnits) : ''}
               </span>
