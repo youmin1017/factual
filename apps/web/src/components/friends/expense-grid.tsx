@@ -28,7 +28,6 @@ import {
   nameOf,
   needs,
   newSplitRow,
-  payerText,
   rowFromExpense,
   runningBalances,
   settleUp,
@@ -39,18 +38,15 @@ import {
   splitProblemColumn,
   splitProblemMessages,
   splitStatus,
-  splitText,
   toSplitInput,
   validateSplit,
 } from '#/lib/split'
 import {
-  SEVERAL_LABEL,
-  methodOptions,
-  methodPatch,
-  methodText,
+  choiceOptions,
+  choicePatch,
+  choiceText,
+  hasLines,
   needsLines,
-  payerOptions,
-  payerPatch,
   splitLineLocked,
   splitLinePatch,
   splitLineText,
@@ -85,8 +81,7 @@ const widths: Record<SplitColumn, number> = {
   date: 72,
   description: 140,
   amount: 120,
-  paidBy: 96,
-  split: 88,
+  split: 168,
   mine: 88,
   balance: 96,
   category: 120,
@@ -334,9 +329,12 @@ export function ExpenseGrid({
     return () => observer.disconnect()
   }, [])
   const memberCount = people.members.length
+  /** Whether an expense's member lines are shown: opened, and it has them. */
+  const linesOpen = (row: SplitRow) =>
+    expanded.has(row.id) && hasLines(row, people)
   /** The member line the cursor is on, while its expense is open. */
   const subLine =
-    sub !== null && current && expanded.has(current.id) && sub < memberCount
+    sub !== null && current && linesOpen(current) && sub < memberCount
       ? sub
       : null
   /** Where each line starts, the open ones' member lines below them. */
@@ -344,7 +342,7 @@ export function ExpenseGrid({
   let bottom = 0
   for (const r of rows) {
     tops.push(bottom)
-    bottom += ROW_HEIGHT * (1 + (expanded.has(r.id) ? memberCount : 0))
+    bottom += ROW_HEIGHT * (1 + (linesOpen(r) ? memberCount : 0))
   }
   const topOf = (index: number) => tops[index] ?? index * ROW_HEIGHT
   const cursorTop =
@@ -494,7 +492,7 @@ export function ExpenseGrid({
       at,
       row,
       'description',
-      '輸入項目，例如：晚餐、計程車；Tab 到下一欄（金額、誰付、分法）',
+      '輸入項目，例如：晚餐、計程車；Tab 到下一欄（金額、誰付・怎麼分）',
     )
   }
 
@@ -695,7 +693,7 @@ export function ExpenseGrid({
 
   function editable(row: SplitRow, col: SplitColumn): string | null {
     if (row.deleted) return '這筆分帳已標記刪除，按 u 復原或 dd 取消'
-    if (col === 'mine') return '我的份是從金額和分法算出來的'
+    if (col === 'mine') return '我的份是從金額和怎麼分算出來的'
     if (col === 'balance')
       return friendName
         ? `往來是到這一筆為止 ${friendName} 欠我（負的是我欠）多少`
@@ -731,6 +729,12 @@ export function ExpenseGrid({
   /** za / zo / zc: opens or closes the member lines under the line. */
   function setOpen(row: SplitRow | undefined, open: boolean | 'toggle') {
     if (!row) return
+    if (open !== false && !hasLines(row, people) && !linesOpen(row))
+      return say(
+        row.settlement
+          ? '還款沒有成員列'
+          : '這樣分不用逐人填；選「指定金額」「比例」或「份數」才有成員列',
+      )
     const next = new Set(expanded)
     const want = open === 'toggle' ? !next.has(row.id) : open
     if (want) next.add(row.id)
@@ -745,7 +749,7 @@ export function ExpenseGrid({
     let k = subLine
     const isOpen = (index: number) => {
       const row = rows.at(index)
-      return row !== undefined && expanded.has(row.id)
+      return row !== undefined && linesOpen(row)
     }
     for (let i = 0; i < Math.abs(n); i++) {
       if (n > 0) {
@@ -766,9 +770,9 @@ export function ExpenseGrid({
     setSub(k)
   }
 
-  /** The member line's field under a column: 誰付 is what they paid, 分法 their part. */
+  /** The member line's field under a column: 金額 is what they paid (several paid), 誰付・怎麼分 their part. */
   function lineField(col: SplitColumn): SplitLineField | null {
-    if (col === 'paidBy') return 'paid'
+    if (col === 'amount') return 'paid'
     if (col === 'split') return 'part'
     return null
   }
@@ -784,7 +788,7 @@ export function ExpenseGrid({
     const id = people.members[member]?.id
     if (!field || !id)
       return say(
-        '成員列只能改「誰付」欄的付了多少，和「分法」欄的分攤',
+        '成員列只能改「誰付・怎麼分」欄的分攤（多人付時還有「金額」欄的付了多少）',
         'error',
       )
     const reason = splitLineLocked(row, people, id, field)
@@ -803,23 +807,20 @@ export function ExpenseGrid({
     setMode('insert')
   }
 
-  /** A cell's value as the line's own cells take it: 誰付 and 分法 from their lists. */
+  /** A cell's value as the line's own cells take it: 誰付・怎麼分 from its list. */
   function cellPatch(
     row: SplitRow,
     col: SplitColumn,
     text: string,
   ): Partial<SplitRow> | string {
-    if (col === 'paidBy') return payerPatch(row, people, text)
-    if (col === 'split') return methodPatch(row, people, text)
+    if (col === 'split') return choicePatch(row, people, text)
     return splitPatch(col, text, ctx, now)
   }
 
   /** The text a cell starts with when edited. */
   function cellText(row: SplitRow, col: SplitColumn): string {
-    if (col === 'paidBy')
-      return row.payer ? nameOf(people, row.payer) : SEVERAL_LABEL
-    if (col === 'split') return methodText(row)
-    return splitCellText(row, col, ctx, people)
+    if (col === 'split') return choiceText(row, people)
+    return splitCellText(row, col, ctx)
   }
 
   function suggestions(): Array<Suggestion> {
@@ -831,12 +832,10 @@ export function ExpenseGrid({
       rankCell(list, edit, own, (o) => o.value)
     if (subLine !== null) return []
     switch (column) {
-      case 'paidBy':
-        return pickFrom(
-          payerOptions(current, people).map((v) => ({ value: v, label: v })),
-        )
       case 'split':
-        return pickFrom(methodOptions().map((v) => ({ value: v, label: v })))
+        return pickFrom(
+          choiceOptions(current, people).map((v) => ({ value: v, label: v })),
+        )
       case 'category':
         return pickFrom(
           [...ctx.categories.values()]
@@ -872,7 +871,7 @@ export function ExpenseGrid({
         ? edit
         : highlighted
     }
-    if (subLine === null && (column === 'paidBy' || column === 'split'))
+    if (subLine === null && column === 'split')
       return options.some((o) => o.value === edit.trim()) ? edit : highlighted
     return edit
   }
@@ -909,11 +908,7 @@ export function ExpenseGrid({
     }
     setMessage(null)
     // A split to fill in per member opens its member lines.
-    if (
-      subLine === null &&
-      (column === 'paidBy' || column === 'split') &&
-      needsLines(next)
-    ) {
+    if (subLine === null && column === 'split' && needsLines(next, people)) {
       setOpen(next, true)
       say('在底下每個人的那一列填上金額（za 收合）')
     }
@@ -1449,7 +1444,7 @@ export function ExpenseGrid({
               )}
 
               {rows.map((row, index) =>
-                expanded.has(row.id)
+                linesOpen(row)
                   ? splitLines(row, people, ctx.minorUnits).map((l, k) => (
                       <MemberLine
                         key={`${row.id}:${l.member}`}
@@ -1475,7 +1470,7 @@ export function ExpenseGrid({
                   row={row}
                   index={index}
                   top={topOf(index)}
-                  open={expanded.has(row.id)}
+                  open={linesOpen(row)}
                   onToggle={() => setOpen(row, 'toggle')}
                   layout={layout}
                   state={states[index]}
@@ -1714,24 +1709,14 @@ function ExpenseLine({
             {money(row.total)}
           </span>
         )
-      case 'paidBy':
-        return (
-          <span key={c} data-col={col} className={cn(cell, bad)}>
-            <span className="truncate">
-              {payerText(row, people, ctx.minorUnits)}
-            </span>
-          </span>
-        )
       case 'split':
         return (
           <span
             key={c}
             data-col={col}
-            className={cn(cell, 'text-xs', row.settlement && 'text-kraft', bad)}
+            className={cn(cell, row.settlement && 'text-kraft', bad)}
           >
-            <span className="truncate">
-              {splitText(row, people, ctx.minorUnits)}
-            </span>
+            <span className="truncate">{choiceText(row, people)}</span>
           </span>
         )
       case 'mine':
@@ -1901,8 +1886,9 @@ function GroupSummary({
 }
 
 /**
- * A member's line under an open expense (ADR-142): their name, what they
- * paid (under 誰付), their part (under 分法) and what their share comes to
+ * A member's line under an open expense (ADR-142, ADR-144): their name,
+ * their part (under 誰付・怎麼分), what they paid when several did (under
+ * 金額) and what their share comes to when it is not the part itself
  * (under 我的份).
  */
 function MemberLine({
@@ -1938,18 +1924,20 @@ function MemberLine({
           data-col={col}
           className={cn(
             cell,
-            // Under 誰付 and 分法 from the left, as the line's own cells
-            // are, so each reads under its title; 我的份 from the right.
-            (c === 'paidBy' || c === 'split') && 'amount text-foreground',
+            // The part from the left, under its title as the line's own
+            // cell is; amounts from the right.
+            c === 'split' && 'amount text-foreground',
+            c === 'amount' && 'amount justify-end text-foreground',
             c === 'mine' && 'amount justify-end',
           )}
         >
           {c === 'description' ? (
             <span className="truncate pl-5">{view.name}</span>
-          ) : c === 'paidBy' ? (
-            view.paid || (
+          ) : c === 'amount' ? (
+            view.showPaid &&
+            (view.paid || (
               <span className="text-muted-foreground/50">{view.paidHint}</span>
-            )
+            ))
           ) : c === 'split' ? (
             view.part ? (
               <span className={cn(view.partDerived && 'text-muted-foreground')}>
@@ -1959,7 +1947,7 @@ function MemberLine({
               <span className="text-muted-foreground/50">{view.partHint}</span>
             )
           ) : c === 'mine' ? (
-            view.share
+            view.showShare && view.share
           ) : (
             ''
           )}
