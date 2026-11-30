@@ -22,6 +22,7 @@ import {
   memberOptions,
   membersText,
   newPartyRow,
+  partyBalanceHint,
   partyBalanceText,
   partyPatch,
   partyRows,
@@ -115,9 +116,11 @@ assert.deepEqual(
 assert.deepEqual(rows[0].members, ['ming', 'hua'])
 assert.equal(membersText(rows[0], rows), '小明、小華')
 assert.ok(rows.every((r) => partyStatus(r, 'me') === 'clean'))
-assert.equal(partyBalanceText(rows[0], 0), '群組 欠我 2,000')
-assert.equal(partyBalanceText(rows[1], 0), '小明 欠我 300')
-assert.equal(partyBalanceText(rows[2], 0), '已結清')
+assert.equal(partyBalanceText(rows[0], 0), '2,000')
+assert.equal(partyBalanceHint(rows[0], 0), '群組 欠我 2,000')
+assert.equal(partyBalanceHint(rows[1], 0), '小明 欠我 300')
+assert.equal(partyBalanceText(rows[2], 0), '0')
+assert.equal(partyBalanceHint(rows[2], 0), '已結清')
 
 // New lines go to the end of their kind; a kind change moves the line.
 assert.equal(insertIndex(rows, 'group', 3), 1)

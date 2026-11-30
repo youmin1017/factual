@@ -1,18 +1,10 @@
-import { LockIcon } from 'lucide-react'
+import { ChevronDownIcon, ChevronRightIcon, LockIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
 import { api } from '#/lib/api'
 import { errorCodeMessage } from '#/lib/apiError'
-import { currencies } from '#/lib/budget'
 import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
-import {
-  focusField,
-  formKey,
-  openForm,
-  settleForm,
-  takeTyped,
-} from '#/lib/form'
 import { formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
 import {
@@ -23,14 +15,12 @@ import {
   rankCell,
 } from '#/lib/register'
 import {
-  applySplitForm,
   balanceText,
   changedByText,
   currencyUnits,
   derivedSplitColumns,
   describeLine,
   effectOf,
-  formColumns,
   lineLocked,
   memberBalanceText,
   memberBalances,
@@ -44,8 +34,6 @@ import {
   settleUp,
   splitCellText,
   splitColumns,
-  splitFormFields,
-  splitFormValues,
   splitLabels,
   splitPatch,
   splitProblemColumn,
@@ -55,12 +43,24 @@ import {
   toSplitInput,
   validateSplit,
 } from '#/lib/split'
+import {
+  SEVERAL_LABEL,
+  methodOptions,
+  methodPatch,
+  methodText,
+  needsLines,
+  payerOptions,
+  payerPatch,
+  splitLineLocked,
+  splitLinePatch,
+  splitLineText,
+  splitLineToggles,
+  splitLines,
+} from '#/lib/split-lines'
 import { cn } from '#/lib/utils'
-import { FormPopover } from '../form-popover'
 import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, friendKeys } from '../register/key-help'
 import { useKeyFeed } from '../register/use-key-feed'
-import type { FormState } from '#/lib/form'
 import type { Key, Keymap } from '#/lib/keymap'
 import type { Context } from '#/lib/register'
 import type {
@@ -71,6 +71,7 @@ import type {
   SplitRow,
   SplitRowStatus,
 } from '#/lib/split'
+import type { SplitLineField, SplitLineView } from '#/lib/split-lines'
 import type { Suggestion } from '../register/cell-editor'
 
 // The shared expenses with a friend (M12, ADR-106) or in a group (M13,
@@ -129,7 +130,7 @@ function layoutOf(room: number): Layout {
   }
 }
 
-type Mode = 'normal' | 'visual' | 'insert' | 'form' | 'command'
+type Mode = 'normal' | 'visual' | 'insert' | 'command'
 
 interface Message {
   text: string
@@ -243,7 +244,6 @@ const COMMANDS = commandsOf(friendKeys)
 export function ExpenseGrid({
   scope,
   people,
-  currency,
   ctx,
   expenses,
   keymap,
@@ -280,8 +280,10 @@ export function ExpenseGrid({
   const [anchor, setAnchor] = useState(0)
   const [bulk, setBulk] = useState(false)
   const [help, setHelp] = useState(false)
-  /** The split form (ADR-107), while it is open under the cursor's cell. */
-  const [form, setForm] = useState<FormState | null>(null)
+  /** Expenses whose member lines are open under them (ADR-142). */
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
+  /** The member line under the cursor's expense, or null on the expense itself. */
+  const [sub, setSub] = useState<number | null>(null)
 
   const gridRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -313,7 +315,7 @@ export function ExpenseGrid({
       : null
 
   useEffect(() => {
-    setEditorStatus({ mode: mode === 'form' ? 'insert' : mode, dirty })
+    setEditorStatus({ mode, dirty })
   }, [mode, dirty])
   useEffect(() => () => setEditorStatus(null), [])
   useEffect(() => {
@@ -331,14 +333,31 @@ export function ExpenseGrid({
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
+  const memberCount = people.members.length
+  /** The member line the cursor is on, while its expense is open. */
+  const subLine =
+    sub !== null && current && expanded.has(current.id) && sub < memberCount
+      ? sub
+      : null
+  /** Where each line starts, the open ones' member lines below them. */
+  const tops: Array<number> = []
+  let bottom = 0
+  for (const r of rows) {
+    tops.push(bottom)
+    bottom += ROW_HEIGHT * (1 + (expanded.has(r.id) ? memberCount : 0))
+  }
+  const topOf = (index: number) => tops[index] ?? index * ROW_HEIGHT
+  const cursorTop =
+    topOf(cursor.row) + (subLine === null ? 0 : (subLine + 1) * ROW_HEIGHT)
+
   useEffect(() => {
     const el = scrollRef.current
     if (!el) return
-    const top = (cursor.row + 1) * ROW_HEIGHT
+    const top = cursorTop + ROW_HEIGHT
     if (top < el.scrollTop + ROW_HEIGHT) el.scrollTop = top - ROW_HEIGHT
     else if (top + ROW_HEIGHT > el.scrollTop + el.clientHeight)
       el.scrollTop = top + ROW_HEIGHT - el.clientHeight
-  }, [cursor.row])
+  }, [cursorTop])
 
   // ---------- buffer changes
 
@@ -422,6 +441,7 @@ export function ExpenseGrid({
   }
 
   function moveTo(row: number, col: number) {
+    if (clamp(row) !== cursor.row) setSub(null)
     setCursor({
       row: clamp(row),
       col: Math.max(0, Math.min(col, columns.length - 1)),
@@ -623,11 +643,6 @@ export function ExpenseGrid({
       .slice(range.from, range.to + 1)
       .filter((r) => !r.deleted)
     if (usable.length === 0) return say('選取的分帳都已標記刪除', 'error')
-    if (formColumns.has(column)) {
-      setBulk(true)
-      openForm_(current ?? usable[0], column)
-      return say(`表單的設定會套用到 ${usable.length} 筆分帳；Enter 套用`)
-    }
     setEdit('')
     setPick(0)
     setNavigated(false)
@@ -652,7 +667,7 @@ export function ExpenseGrid({
         skipped++
         return null
       }
-      const patch = splitPatch(column, text, ctx, now)
+      const patch = cellPatch(row, column, text)
       if (typeof patch === 'string') {
         error ||= patch
         skipped++
@@ -700,115 +715,128 @@ export function ExpenseGrid({
     const row = rows.at(index)
     const col = columns[colIndex]
     if (!row) return say('還沒有分帳，按 o 新增一筆')
+    if (index === cursor.row && subLine !== null)
+      return startLineEdit(row, subLine, col, clear)
     const reason = editable(row, col)
     if (reason) return say(reason, 'error')
-    if (formColumns.has(col)) {
-      setBulk(false)
-      return openForm_(row, col)
-    }
-    setEdit(clear ? '' : splitCellText(row, col, ctx, people))
+    setEdit(clear ? '' : cellText(row, col))
     setPick(0)
     setNavigated(false)
     setBulk(false)
     setMode('insert')
   }
 
-  // ---------- the split form
+  // ---------- member lines (ADR-142)
 
-  const currencyOptions = currencies
-    .filter((c) => c.code !== currency)
-    .map((c) => ({ value: c.code, label: c.label }))
-
-  function formFieldsOf(values: Record<string, string>) {
-    return splitFormFields(values, people, currencyOptions)
+  /** za / zo / zc: opens or closes the member lines under the line. */
+  function setOpen(row: SplitRow | undefined, open: boolean | 'toggle') {
+    if (!row) return
+    const next = new Set(expanded)
+    const want = open === 'toggle' ? !next.has(row.id) : open
+    if (want) next.add(row.id)
+    else next.delete(row.id)
+    setExpanded(next)
+    if (!want) setSub(null)
   }
 
-  /** Opens the split form on a line, at the field of the column. */
-  function openForm_(row: SplitRow, col: SplitColumn) {
-    const values = splitFormValues(row, people, ctx.minorUnits)
-    const at = col === 'paidBy' ? 'payer' : row.settlement ? 'kind' : 'method'
-    setForm(openForm(values, formFieldsOf(values), at))
-    setMode('form')
-    setMessage(null)
-  }
-
-  function closeForm() {
-    setForm(null)
-    if (bulk) endVisual()
-    else setMode('normal')
-  }
-
-  /** Writes the form's values into the cursor's line, or every selected one. */
-  function commitForm(values: Record<string, string>): string | null {
-    if (!current) return null
-    const ids = bulk && selection ? idsIn(selection) : [current.id]
-    const failed = { error: '', count: 0 }
-    const changed = patchRows(ids, (row) => {
-      if (row.deleted) return null
-      const patch = applySplitForm(row, values, people, ctx.minorUnits)
-      if (typeof patch === 'string') {
-        failed.error ||= patch
-        failed.count++
-        return null
-      }
-      return patch
-    })
-    if (failed.error && changed === 0) return failed.error
-    opened.current = null
-    if (bulk && selection) {
-      lastVisual.current = { anchor, row: cursor.row }
-      setCursor((c) => ({ ...c, row: selection.from }))
-      say(
-        `已修改 ${changed} 筆分帳的分攤${
-          failed.count > 0 ? `，略過 ${failed.count} 筆（${failed.error}）` : ''
-        }`,
-        failed.error ? 'error' : 'info',
-      )
+  /** j / k through the lines and the open member lines. */
+  function stepLine(n: number) {
+    let r = cursor.row
+    let k = subLine
+    const isOpen = (index: number) => {
+      const row = rows.at(index)
+      return row !== undefined && expanded.has(row.id)
     }
+    for (let i = 0; i < Math.abs(n); i++) {
+      if (n > 0) {
+        if (k === null && isOpen(r)) k = 0
+        else if (k !== null && k < memberCount - 1) k++
+        else if (r < rows.length - 1) {
+          r++
+          k = null
+        }
+      } else if (k !== null && k > 0) k--
+      else if (k === 0) k = null
+      else if (r > 0) {
+        r--
+        k = isOpen(r) ? memberCount - 1 : null
+      }
+    }
+    setCursor((c) => ({ ...c, row: r }))
+    setSub(k)
+  }
+
+  /** The member line's field under a column: 誰付 is what they paid, 分法 their part. */
+  function lineField(col: SplitColumn): SplitLineField | null {
+    if (col === 'paidBy') return 'paid'
+    if (col === 'split') return 'part'
     return null
   }
 
-  function runForm(k: Key): boolean {
-    if (!form) return false
-    const fields = formFieldsOf(form.values)
-    const result = formKey(form, fields, k, now)
-    if (!('done' in result)) {
-      setForm(settleForm(result.state, formFieldsOf(result.state.values)))
-      return true
+  /** Starts editing a member line's cell (a switch is switched at once). */
+  function startLineEdit(
+    row: SplitRow,
+    member: number,
+    col: SplitColumn,
+    clear: boolean,
+  ) {
+    const field = lineField(col)
+    const id = people.members[member]?.id
+    if (!field || !id)
+      return say(
+        '成員列只能改「誰付」欄的付了多少，和「分法」欄的分攤',
+        'error',
+      )
+    const reason = splitLineLocked(row, people, id, field)
+    if (reason) return say(reason, 'error')
+    if (splitLineToggles(row, field)) {
+      const patch = splitLinePatch(row, people, id, field, '', ctx.minorUnits)
+      if (typeof patch === 'string') return say(patch, 'error')
+      change(rows.with(cursor.row, { ...row, ...patch }))
+      clearProblems([row.id])
+      return
     }
-    if (result.done === 'cancel') {
-      closeForm()
-      say('已取消編輯')
-      return true
-    }
-    const error = commitForm(result.state.values)
-    if (error) {
-      setForm({ ...result.state, error })
-      return true
-    }
-    closeForm()
-    return true
+    setEdit(clear ? '' : splitLineText(row, people, id, field, ctx.minorUnits))
+    setPick(0)
+    setNavigated(false)
+    setBulk(false)
+    setMode('insert')
   }
 
-  /** What the form's values come to on the cursor's line. */
-  function formPreview(): string | undefined {
-    if (!form || !current) return undefined
-    const patch = applySplitForm(current, form.values, people, ctx.minorUnits)
-    if (typeof patch === 'string') return patch
-    return (
-      describeLine({ ...current, ...patch }, people, ctx.minorUnits) ??
-      '先在金額欄輸入總額'
-    )
+  /** A cell's value as the line's own cells take it: 誰付 and 分法 from their lists. */
+  function cellPatch(
+    row: SplitRow,
+    col: SplitColumn,
+    text: string,
+  ): Partial<SplitRow> | string {
+    if (col === 'paidBy') return payerPatch(row, people, text)
+    if (col === 'split') return methodPatch(row, people, text)
+    return splitPatch(col, text, ctx, now)
+  }
+
+  /** The text a cell starts with when edited. */
+  function cellText(row: SplitRow, col: SplitColumn): string {
+    if (col === 'paidBy')
+      return row.payer ? nameOf(people, row.payer) : SEVERAL_LABEL
+    if (col === 'split') return methodText(row)
+    return splitCellText(row, col, ctx, people)
   }
 
   function suggestions(): Array<Suggestion> {
     if (mode !== 'insert' || !current) return []
     // The cell's own text, while nothing has been typed over it: every
     // option is offered, that one first (rankCell).
-    const own = bulk ? null : splitCellText(current, column, ctx, people)
+    const own = bulk ? null : cellText(current, column)
     const pickFrom = (list: Array<Suggestion>) =>
       rankCell(list, edit, own, (o) => o.value)
+    if (subLine !== null) return []
     switch (column) {
+      case 'paidBy':
+        return pickFrom(
+          payerOptions(current, people).map((v) => ({ value: v, label: v })),
+        )
+      case 'split':
+        return pickFrom(methodOptions().map((v) => ({ value: v, label: v })))
       case 'category':
         return pickFrom(
           [...ctx.categories.values()]
@@ -844,6 +872,8 @@ export function ExpenseGrid({
         ? edit
         : highlighted
     }
+    if (subLine === null && (column === 'paidBy' || column === 'split'))
+      return options.some((o) => o.value === edit.trim()) ? edit : highlighted
     return edit
   }
 
@@ -862,7 +892,12 @@ export function ExpenseGrid({
     if (!current) return null
     if (bulk) return commitBulk(text, cancelIfEmpty) ? current : null
     opened.current = null
-    const patch = splitPatch(column, text, ctx, now)
+    const member = subLine === null ? null : people.members[subLine]?.id
+    const field = lineField(column)
+    const patch =
+      member && field
+        ? splitLinePatch(current, people, member, field, text, ctx.minorUnits)
+        : cellPatch(current, column, text)
     if (typeof patch === 'string') {
       say(patch, 'error')
       return null
@@ -873,13 +908,22 @@ export function ExpenseGrid({
       clearProblems([current.id])
     }
     setMessage(null)
+    // A split to fill in per member opens its member lines.
+    if (
+      subLine === null &&
+      (column === 'paidBy' || column === 'split') &&
+      needsLines(next)
+    ) {
+      setOpen(next, true)
+      say('在底下每個人的那一列填上金額（za 收合）')
+    }
     return next
   }
 
   function finishCell(move: 'stay' | 'next' | 'prev'): void {
     const row = commitCell(chosenText())
     if (!row) return
-    if (move === 'stay' || bulk) {
+    if (move === 'stay' || bulk || subLine !== null) {
       setMode('normal')
       return
     }
@@ -893,8 +937,7 @@ export function ExpenseGrid({
       if (!editable(row, columns[col])) break
     }
     setCursor((c) => ({ ...c, col }))
-    if (formColumns.has(columns[col])) return openForm_(row, columns[col])
-    setEdit(splitCellText(row, columns[col], ctx, people))
+    setEdit(cellText(row, columns[col]))
     setPick(0)
     setNavigated(false)
   }
@@ -1049,6 +1092,9 @@ export function ExpenseGrid({
 
     if (p.op) {
       const op = p.op + k
+      if (op === 'za') return done(() => setOpen(current, 'toggle'))
+      if (op === 'zo') return done(() => setOpen(current, true))
+      if (op === 'zc') return done(() => setOpen(current, false))
       if (op === 'dd') return done(() => deleteRange(counted))
       if (op === 'yy') return done(() => yank(counted))
       if (op === 'gg')
@@ -1069,10 +1115,10 @@ export function ExpenseGrid({
     switch (k) {
       case 'j':
       case '<Down>':
-        return done(() => moveTo(cursor.row + count, cursor.col))
+        return done(() => stepLine(count))
       case 'k':
       case '<Up>':
-        return done(() => moveTo(cursor.row - count, cursor.col))
+        return done(() => stepLine(-count))
       case 'l':
       case '<Right>':
       case 'w':
@@ -1099,6 +1145,7 @@ export function ExpenseGrid({
       case '<C-u>':
         return done(() => moveTo(cursor.row - half, cursor.col))
       case 'g':
+      case 'z':
       case '<C-w>':
         pending.current = { count: p.count, op: k }
         return true
@@ -1269,7 +1316,6 @@ export function ExpenseGrid({
   }
 
   const feed = useKeyFeed(keymap, 'friends', (k) => {
-    if (mode === 'form') return runForm(k)
     if (mode === 'insert') return runInsert(k)
     if (mode === 'command') return runCommandKey(k)
     return runNormal(k)
@@ -1367,17 +1413,16 @@ export function ExpenseGrid({
               </p>
             )}
 
-            <div
-              style={{ height: rows.length * ROW_HEIGHT }}
-              className="relative"
-            >
+            <div style={{ height: bottom }} className="relative">
               {selection && (
                 <div
                   aria-hidden
                   className="pointer-events-none absolute inset-x-0 border-l-2 border-kraft bg-kraft/15"
                   style={{
-                    top: selection.from * ROW_HEIGHT,
-                    height: (selection.to - selection.from + 1) * ROW_HEIGHT,
+                    top: topOf(selection.from),
+                    height:
+                      (tops[selection.to + 1] ?? bottom) -
+                      topOf(selection.from),
                   }}
                 />
               )}
@@ -1386,14 +1431,14 @@ export function ExpenseGrid({
                   <div
                     aria-hidden
                     className="pointer-events-none absolute inset-x-0 bg-accent/50"
-                    style={{ top: cursor.row * ROW_HEIGHT, height: ROW_HEIGHT }}
+                    style={{ top: cursorTop, height: ROW_HEIGHT }}
                   />
                   {mode !== 'insert' && (
                     <div
                       aria-hidden
                       className="pointer-events-none absolute z-10 border-2 border-kraft/40 group-focus:border-kraft"
                       style={{
-                        top: cursor.row * ROW_HEIGHT,
+                        top: cursorTop,
                         left: layout.lefts[column],
                         width: layout.widths[column],
                         height: ROW_HEIGHT,
@@ -1403,11 +1448,35 @@ export function ExpenseGrid({
                 </>
               )}
 
+              {rows.map((row, index) =>
+                expanded.has(row.id)
+                  ? splitLines(row, people, ctx.minorUnits).map((l, k) => (
+                      <MemberLine
+                        key={`${row.id}:${l.member}`}
+                        view={l}
+                        top={topOf(index) + (k + 1) * ROW_HEIGHT}
+                        layout={layout}
+                        onPick={(col, enter) => {
+                          if (mode === 'insert' && !commitCell(edit)) return
+                          if (mode === 'visual') endVisual()
+                          setMode('normal')
+                          setCursor({ row: index, col })
+                          setSub(k)
+                          if (enter) startLineEdit(row, k, columns[col], false)
+                        }}
+                      />
+                    ))
+                  : null,
+              )}
+
               {rows.map((row, index) => (
                 <ExpenseLine
                   key={row.id}
                   row={row}
                   index={index}
+                  top={topOf(index)}
+                  open={expanded.has(row.id)}
+                  onToggle={() => setOpen(row, 'toggle')}
                   layout={layout}
                   state={states[index]}
                   problem={problems.get(row.id)}
@@ -1426,59 +1495,18 @@ export function ExpenseGrid({
                     }
                     if (mode === 'visual') endVisual()
                     setMode('normal')
+                    setSub(null)
                     setCursor({ row: index, col })
                     if (enter) startInsertAt(index, col)
                   }}
                 />
               ))}
 
-              {mode === 'form' && form && current && (
-                <div
-                  className="absolute z-30"
-                  style={{
-                    top: (cursor.row + 1) * ROW_HEIGHT,
-                    left: layout.lefts[column],
-                  }}
-                >
-                  <FormPopover
-                    title={
-                      bulk && selection
-                        ? `分攤（選取的 ${selection.to - selection.from + 1} 筆）`
-                        : '分攤'
-                    }
-                    fields={formFieldsOf(form.values)}
-                    state={form}
-                    preview={formPreview()}
-                    width={layout.widths[column] + layout.widths.split}
-                    onKeyDown={feed.onNormalKeyDown}
-                    onField={(field) =>
-                      setForm(
-                        focusField(
-                          takeTyped(form, formFieldsOf(form.values), now),
-                          formFieldsOf(form.values),
-                          field,
-                        ),
-                      )
-                    }
-                    onChoose={(field, value) => {
-                      const next = {
-                        ...form,
-                        values: { ...form.values, [field]: value },
-                        field,
-                        typed: null,
-                        error: null,
-                      }
-                      setForm(settleForm(next, formFieldsOf(next.values)))
-                    }}
-                  />
-                </div>
-              )}
-
               {mode === 'insert' && current && (
                 <div
                   className="absolute z-30"
                   style={{
-                    top: cursor.row * ROW_HEIGHT,
+                    top: cursorTop,
                     left: layout.lefts[column],
                     width: layout.widths[column],
                   }}
@@ -1582,6 +1610,9 @@ export function ExpenseGrid({
 function ExpenseLine({
   row,
   index,
+  top,
+  open,
+  onToggle,
   layout,
   state,
   problem,
@@ -1593,6 +1624,11 @@ function ExpenseLine({
 }: {
   row: SplitRow
   index: number
+  /** Where it starts (open lines above it push it down). */
+  top: number
+  /** Its member lines are open under it. */
+  open: boolean
+  onToggle: () => void
   layout: Layout
   state: SplitRowStatus
   problem: SplitProblem | undefined
@@ -1625,6 +1661,25 @@ function ExpenseLine({
       case 'description':
         return (
           <span key={c} data-col={col} className={cn(cell, bad)}>
+            {/* The mouse's za: the member lines under the line. */}
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label={open ? '收合每個人的分攤' : '展開每個人的分攤'}
+              title={open ? '收合（za）' : '展開每個人的分攤（za）'}
+              className="-ml-1 mr-1 shrink-0 text-muted-foreground hover:text-foreground"
+              onMouseDown={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                onToggle()
+              }}
+            >
+              {open ? (
+                <ChevronDownIcon className="size-3.5" />
+              ) : (
+                <ChevronRightIcon className="size-3.5" />
+              )}
+            </button>
             <span className="truncate">{row.description}</span>
             {changedByText(row, people) && (
               <span className="ml-2 shrink-0 text-xs text-muted-foreground">
@@ -1751,7 +1806,7 @@ function ExpenseLine({
         row.deleted && 'text-muted-foreground line-through',
       )}
       style={{
-        top: index * ROW_HEIGHT,
+        top,
         height: ROW_HEIGHT,
         gridTemplateColumns: layout.template,
       }}
@@ -1841,6 +1896,66 @@ function GroupSummary({
           </>
         )}
       </p>
+    </div>
+  )
+}
+
+/**
+ * A member's line under an open expense (ADR-142): their name, what they
+ * paid (under 誰付), their part (under 分法) and what their share comes to
+ * (under 我的份).
+ */
+function MemberLine({
+  view,
+  top,
+  layout,
+  onPick,
+}: {
+  view: SplitLineView
+  top: number
+  layout: Layout
+  onPick: (col: number, enter: boolean) => void
+}) {
+  const cell = 'flex items-center overflow-hidden px-2 whitespace-nowrap'
+  return (
+    <div
+      role="row"
+      className="absolute inset-x-0 grid border-b border-rule/40 bg-muted/20 text-sm text-muted-foreground"
+      style={{ top, height: ROW_HEIGHT, gridTemplateColumns: layout.template }}
+      onMouseDown={(e) => {
+        const target = (e.target as HTMLElement).closest<HTMLElement>(
+          '[data-col]',
+        )
+        if (!target) return
+        e.preventDefault()
+        onPick(Number(target.dataset.col), e.detail === 2)
+      }}
+    >
+      <span />
+      {splitColumns.map((c, col) => (
+        <span
+          key={c}
+          data-col={col}
+          className={cn(
+            cell,
+            (c === 'paidBy' || c === 'split' || c === 'mine') &&
+              'amount justify-end',
+            (c === 'paidBy' || c === 'split') && 'text-foreground',
+          )}
+        >
+          {c === 'description' ? (
+            <span className="truncate pl-5">{view.name}</span>
+          ) : c === 'paidBy' ? (
+            view.paid
+          ) : c === 'split' ? (
+            view.part
+          ) : c === 'mine' ? (
+            view.share
+          ) : (
+            ''
+          )}
+        </span>
+      ))}
     </div>
   )
 }
