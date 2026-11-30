@@ -143,6 +143,16 @@ assert.match(splitLineLocked(p, pair, 'me', 'part') ?? '', /平分/)
 const exact = apply(p, methodPatch(p, pair, '指定金額'))
 assert.equal(splitLineLocked(exact, pair, 'me', 'part'), null)
 assert.match(splitLineLocked(exact, pair, 'ming', 'part') ?? '', /總額減掉/)
+// The caller's part starts at half; the friend's shows the rest.
+assert.deepEqual(exact.amounts, { me: 500 })
+assert.equal(splitLines(exact, pair, 0)[1].part, '500')
+assert.equal(splitLines(exact, pair, 0)[1].partDerived, true)
+const pct = apply(p, methodPatch(p, pair, '比例'))
+assert.deepEqual(pct.weights, { me: 50 })
+const thirty = apply(pct, splitLinePatch(pct, pair, 'me', 'part', '30', 0))
+assert.equal(splitLines(thirty, pair, 0)[1].part, '70%')
+assert.equal(splitLines(thirty, pair, 0)[0].paidHint, '付了')
+assert.equal(splitLines(thirty, pair, 0)[0].partHint, '%')
 const mine = apply(exact, splitLinePatch(exact, pair, 'me', 'part', '700', 0))
 assert.deepEqual(Object.fromEntries(sharesOf(mine, pair) ?? []), {
   me: 700,

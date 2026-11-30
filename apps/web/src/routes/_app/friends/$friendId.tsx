@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { ArrowLeftIcon } from 'lucide-react'
 import { ExpenseGrid } from '#/components/friends/expense-grid'
+import { PageTitle } from '#/components/page-title'
 import { apiErrorMessage } from '#/lib/apiError'
 import {
   accountsQuery,
@@ -116,13 +117,17 @@ function FriendPage() {
             <ArrowLeftIcon className="size-3.5" />
             分帳
           </Link>
-          <h1 className="text-2xl font-semibold">{friend.displayName}</h1>
-          <p className="text-sm text-muted-foreground">
-            一起付的花費和還款。我的份記進「{budget.name}
-            」的類別，往來帳戶記著誰欠誰。
-            {friend.placeholder &&
-              `${friend.displayName} 還沒有帳號，只有你看得到這些分帳。`}
-          </p>
+          <PageTitle
+            title={friend.displayName}
+            hint={
+              <>
+                一起付的花費和還款。我的份記進「{budget.name}
+                」的類別，往來帳戶記著誰欠誰。每筆的箭頭（za）展開每個人付了多少、分攤多少。
+                {friend.placeholder &&
+                  ` ${friend.displayName} 還沒有帳號，只有你看得到這些分帳。`}
+              </>
+            }
+          />
         </div>
       </div>
       <ExpenseGrid
