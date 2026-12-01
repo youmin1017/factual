@@ -412,10 +412,14 @@ export function kindLabel(kind: NewAccountKind): string {
   return kindOptions.find((k) => k.value === kind)?.label ?? kind
 }
 
-/** A card's statement and due days in a few characters: 5 結 / 20 繳. */
+/** A card's statement and due days in a few characters: 5 結 · 20 繳, 20 結 · 後 18 天繳. */
 export function cardText(card: CardSettings | null | string): string {
   if (typeof card === 'string') return '未填完'
-  return card ? `${card.statementDay} 結 · ${card.dueDay} 繳` : ''
+  if (!card) return ''
+  const due = card.dueAfterStatement
+    ? `後 ${card.dueDay} 天繳`
+    : `${card.dueDay} 繳`
+  return `${card.statementDay} 結 · ${due}`
 }
 
 // ---------- what can be edited

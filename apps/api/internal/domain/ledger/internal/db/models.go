@@ -703,11 +703,12 @@ func (e SplitMethod) Valid() bool {
 }
 
 type CreditCard struct {
-	AccountID        uuid.UUID
-	StatementDay     int16
-	DueDay           int16
-	CreditLimit      pgtype.Int8
-	AutopayAccountID uuid.NullUUID
+	AccountID         uuid.UUID
+	StatementDay      int16
+	DueDay            int16
+	CreditLimit       pgtype.Int8
+	AutopayAccountID  uuid.NullUUID
+	DueAfterStatement bool
 }
 
 type ScheduleSkip struct {

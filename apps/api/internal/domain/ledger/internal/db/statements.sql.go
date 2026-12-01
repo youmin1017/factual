@@ -138,7 +138,7 @@ func (q *Queries) CreateStatement(ctx context.Context, arg CreateStatementParams
 }
 
 const getCardSettings = `-- name: GetCardSettings :one
-select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id
+select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id, c.due_after_statement
   from credit_cards c
   join accounts a on a.id = c.account_id
  where a.budget_id = $1 and c.account_id = $2
@@ -158,6 +158,7 @@ func (q *Queries) GetCardSettings(ctx context.Context, arg GetCardSettingsParams
 		&i.DueDay,
 		&i.CreditLimit,
 		&i.AutopayAccountID,
+		&i.DueAfterStatement,
 	)
 	return i, err
 }
@@ -250,7 +251,7 @@ func (q *Queries) LatestClosedStatement(ctx context.Context, arg LatestClosedSta
 }
 
 const listCardSettings = `-- name: ListCardSettings :many
-select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id
+select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id, c.due_after_statement
   from credit_cards c
   join accounts a on a.id = c.account_id
  where a.budget_id = $1
@@ -271,6 +272,7 @@ func (q *Queries) ListCardSettings(ctx context.Context, budgetID uuid.UUID) ([]C
 			&i.DueDay,
 			&i.CreditLimit,
 			&i.AutopayAccountID,
+			&i.DueAfterStatement,
 		); err != nil {
 			return nil, err
 		}
@@ -284,7 +286,7 @@ func (q *Queries) ListCardSettings(ctx context.Context, budgetID uuid.UUID) ([]C
 
 const listClosableStatements = `-- name: ListClosableStatements :many
 select s.id, s.budget_id, s.account_id, s.period_start, s.period_end, s.due_date,
-       c.statement_day, c.due_day
+       c.statement_day, c.due_day, c.due_after_statement
   from statements s
   join credit_cards c on c.account_id = s.account_id
  where s.closed_at is null and s.period_end < $1::date
@@ -292,14 +294,15 @@ select s.id, s.budget_id, s.account_id, s.period_start, s.period_end, s.due_date
 `
 
 type ListClosableStatementsRow struct {
-	ID           uuid.UUID
-	BudgetID     uuid.UUID
-	AccountID    uuid.UUID
-	PeriodStart  time.Time
-	PeriodEnd    time.Time
-	DueDate      time.Time
-	StatementDay int16
-	DueDay       int16
+	ID                uuid.UUID
+	BudgetID          uuid.UUID
+	AccountID         uuid.UUID
+	PeriodStart       time.Time
+	PeriodEnd         time.Time
+	DueDate           time.Time
+	StatementDay      int16
+	DueDay            int16
+	DueAfterStatement bool
 }
 
 // Open statements whose last day is before `today`, of cards that still
@@ -322,6 +325,7 @@ func (q *Queries) ListClosableStatements(ctx context.Context, today time.Time) (
 			&i.DueDate,
 			&i.StatementDay,
 			&i.DueDay,
+			&i.DueAfterStatement,
 		); err != nil {
 			return nil, err
 		}
@@ -586,19 +590,21 @@ func (q *Queries) UpdateOpenStatement(ctx context.Context, arg UpdateOpenStateme
 }
 
 const upsertCardSettings = `-- name: UpsertCardSettings :exec
-insert into credit_cards (account_id, statement_day, due_day, credit_limit, autopay_account_id)
-values ($1, $2, $3, $4, $5)
+insert into credit_cards (account_id, statement_day, due_day, due_after_statement, credit_limit, autopay_account_id)
+values ($1, $2, $3, $4, $5, $6)
 on conflict (account_id) do update
    set statement_day = excluded.statement_day, due_day = excluded.due_day,
+       due_after_statement = excluded.due_after_statement,
        credit_limit = excluded.credit_limit, autopay_account_id = excluded.autopay_account_id
 `
 
 type UpsertCardSettingsParams struct {
-	AccountID        uuid.UUID
-	StatementDay     int16
-	DueDay           int16
-	CreditLimit      pgtype.Int8
-	AutopayAccountID uuid.NullUUID
+	AccountID         uuid.UUID
+	StatementDay      int16
+	DueDay            int16
+	DueAfterStatement bool
+	CreditLimit       pgtype.Int8
+	AutopayAccountID  uuid.NullUUID
 }
 
 func (q *Queries) UpsertCardSettings(ctx context.Context, arg UpsertCardSettingsParams) error {
@@ -606,6 +612,7 @@ func (q *Queries) UpsertCardSettings(ctx context.Context, arg UpsertCardSettings
 		arg.AccountID,
 		arg.StatementDay,
 		arg.DueDay,
+		arg.DueAfterStatement,
 		arg.CreditLimit,
 		arg.AutopayAccountID,
 	)

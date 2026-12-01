@@ -455,9 +455,9 @@ export function AccountGrid({
       const v = row.cardEdit ?? cardValuesOf(row.card, minorUnits)
       const cell = (c: DetailCell) => c as CardCell
       return {
-        lines: cardLines,
+        lines: cardLines(v),
         text: (c) => cardCellText(v, cell(c), cardRefs),
-        placeholder: (c) => cardCellPlaceholder(cell(c)),
+        placeholder: (c) => cardCellPlaceholder(v, cell(c)),
         numeric: (c) => cardCellNumeric(cell(c)),
         options: (c) => cardCellOptions(cell(c), cardRefs),
         locked: () => null,

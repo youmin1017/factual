@@ -1,20 +1,21 @@
 -- name: GetCardSettings :one
-select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id
+select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id, c.due_after_statement
   from credit_cards c
   join accounts a on a.id = c.account_id
  where a.budget_id = $1 and c.account_id = $2;
 
 -- name: ListCardSettings :many
-select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id
+select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id, c.due_after_statement
   from credit_cards c
   join accounts a on a.id = c.account_id
  where a.budget_id = $1;
 
 -- name: UpsertCardSettings :exec
-insert into credit_cards (account_id, statement_day, due_day, credit_limit, autopay_account_id)
-values ($1, $2, $3, $4, $5)
+insert into credit_cards (account_id, statement_day, due_day, due_after_statement, credit_limit, autopay_account_id)
+values ($1, $2, $3, $4, $5, $6)
 on conflict (account_id) do update
    set statement_day = excluded.statement_day, due_day = excluded.due_day,
+       due_after_statement = excluded.due_after_statement,
        credit_limit = excluded.credit_limit, autopay_account_id = excluded.autopay_account_id;
 
 -- name: GetOpenStatement :one
@@ -49,7 +50,7 @@ update statements
 -- Open statements whose last day is before `today`, of cards that still
 -- have their settings.
 select s.id, s.budget_id, s.account_id, s.period_start, s.period_end, s.due_date,
-       c.statement_day, c.due_day
+       c.statement_day, c.due_day, c.due_after_statement
   from statements s
   join credit_cards c on c.account_id = s.account_id
  where s.closed_at is null and s.period_end < sqlc.arg(today)::date

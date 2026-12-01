@@ -2299,9 +2299,15 @@ export interface components {
       statementDay: number
       /**
        * Format: int32
-       * @description 繳款截止日; in the month after the statement day when it is not later than it.
+       * @description 繳款截止日: a day of the month (1 to 31), in the month after the
+       *     statement day when it is not later than it; or, with
+       *     `dueAfterStatement`, the number of days after the statement day
+       *     (1 to 60, 結帳日 + N 天, ADR-148). Either way moved to the next
+       *     working day.
        */
       dueDay: number
+      /** @description Whether `dueDay` counts days after the statement day rather than naming a day of the month. */
+      dueAfterStatement: boolean
       /** Format: int64 */
       creditLimit: number | null
       /**

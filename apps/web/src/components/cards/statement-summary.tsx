@@ -97,7 +97,10 @@ export function StatementSummary({
           className="h-auto p-0 text-muted-foreground"
           onClick={() => setSetup(true)}
         >
-          每月 {card.statementDay} 日結帳、{card.dueDay} 日截止
+          每月 {card.statementDay} 日結帳、
+          {card.dueAfterStatement
+            ? `結帳後 ${card.dueDay} 天截止`
+            : `${card.dueDay} 日截止`}
         </Button>
         {statements.length > 0 && (
           <Button

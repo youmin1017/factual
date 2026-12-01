@@ -50,6 +50,7 @@ const data: CardStatements = {
   card: {
     statementDay: 5,
     dueDay: 25,
+    dueAfterStatement: false,
     creditLimit: null,
     autopayAccountId: null,
   },

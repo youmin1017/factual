@@ -27,6 +27,8 @@ import type { Account, Budget, CardSettings } from '#/lib/budget'
 /** A card's statement settings as typed (ADR-088). */
 export interface CardFieldValues {
   statementDay: string
+  /** Whether dueDay counts days after the statement day (ADR-148). */
+  dueAfter: boolean
   dueDay: string
   limit: string
   /** The autopay account's id; '' for none (ADR-090). */
@@ -39,6 +41,7 @@ export function cardFieldValues(
 ): CardFieldValues {
   return {
     statementDay: card ? String(card.statementDay) : '',
+    dueAfter: card?.dueAfterStatement ?? false,
     dueDay: card ? String(card.dueDay) : '',
     limit:
       card?.creditLimit != null
@@ -57,14 +60,19 @@ export function parseCardFields(
   minorUnits: number,
 ): CardSettings | null | string {
   if (!v.statementDay.trim() && !v.dueDay.trim() && !v.limit.trim()) return null
-  const day = (text: string) => {
+  const day = (text: string, max: number) => {
     const n = Number(text.trim())
-    return Number.isInteger(n) && n >= 1 && n <= 31 ? n : null
+    return text.trim() !== '' && Number.isInteger(n) && n >= 1 && n <= max
+      ? n
+      : null
   }
-  const statementDay = day(v.statementDay)
-  const dueDay = day(v.dueDay)
-  if (statementDay === null || dueDay === null)
-    return '結帳日和繳款截止日請輸入 1 到 31'
+  const statementDay = day(v.statementDay, 31)
+  if (statementDay === null) return '結帳日請輸入 1 到 31'
+  const dueDay = day(v.dueDay, v.dueAfter ? 60 : 31)
+  if (dueDay === null)
+    return v.dueAfter
+      ? '繳款截止日請輸入結帳日後 1 到 60 天'
+      : '繳款截止日請輸入 1 到 31'
   let creditLimit: number | null = null
   if (v.limit.trim()) {
     creditLimit = parseAmount(v.limit, minorUnits)
@@ -73,6 +81,7 @@ export function parseCardFields(
   return {
     statementDay,
     dueDay,
+    dueAfterStatement: v.dueAfter,
     creditLimit,
     autopayAccountId: v.autopay || null,
   }
@@ -117,13 +126,36 @@ export function CardFields({
   )
   return (
     <div className="space-y-2">
-      <div className="grid grid-cols-3 gap-3">
+      <div className="grid grid-cols-2 gap-3">
         {field('statementDay', '結帳日', '5')}
-        {field('dueDay', '繳款截止日', '25')}
+        <div className="space-y-2">
+          <Label htmlFor="card-dueBasis">截止日算法</Label>
+          <Select
+            value={values.dueAfter ? 'after' : 'day'}
+            onValueChange={(b) =>
+              onChange({ ...values, dueAfter: b === 'after' })
+            }
+          >
+            <SelectTrigger id="card-dueBasis" className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="day">每月固定日</SelectItem>
+              <SelectItem value="after">結帳日後天數</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        {field(
+          'dueDay',
+          values.dueAfter ? '繳款截止日（結帳後天數）' : '繳款截止日（日）',
+          values.dueAfter ? '18' : '25',
+        )}
         {field('limit', '信用額度', '選填')}
       </div>
       <p className="text-xs leading-relaxed text-muted-foreground">
-        每個月的幾號。結帳日的隔天自動結帳，截止日遇假日順延；繳款日不晚於結帳日時算下個月。
+        {values.dueAfter
+          ? '結帳日是每個月的幾號，截止日是結帳日後的第幾天（例如結帳日 + 18 天）。結帳日的隔天自動結帳，截止日遇假日順延。'
+          : '每個月的幾號。結帳日的隔天自動結帳，截止日遇假日順延；繳款日不晚於結帳日時算下個月。'}
       </p>
       <div className="space-y-2 pt-2">
         <Label htmlFor="card-autopay">自動扣繳</Label>

@@ -4,6 +4,7 @@ import {
   accountCellText,
   accountStatus,
   balancePatch,
+  cardText,
   kindPatch,
   lockedReason,
   newAccountRow,
@@ -109,7 +110,13 @@ const named = { ...less, name: '國泰 CUBE' }
 assert.equal(validateAccount(named, [named])?.field, 'card')
 const settled = {
   ...named,
-  cardEdit: { statementDay: '5', dueDay: '25', limit: '', autopay: '' },
+  cardEdit: {
+    statementDay: '5',
+    dueAfter: false,
+    dueDay: '25',
+    limit: '',
+    autopay: '',
+  },
 }
 assert.equal(validateAccount(settled, [settled]), null)
 const sent = toAccountInput(settled, 0)
@@ -145,6 +152,7 @@ const savedVisa: AccountRow = {
     card: {
       statementDay: 5,
       dueDay: 20,
+      dueAfterStatement: false,
       creditLimit: null,
       autopayAccountId: null,
     },
@@ -155,6 +163,7 @@ const savedVisa: AccountRow = {
   card: {
     statementDay: 5,
     dueDay: 20,
+    dueAfterStatement: false,
     creditLimit: null,
     autopayAccountId: null,
   },
@@ -162,7 +171,13 @@ const savedVisa: AccountRow = {
 assert.equal(accountStatus(savedVisa), 'clean')
 const edited = {
   ...savedVisa,
-  cardEdit: { statementDay: '5', dueDay: '20', limit: '', autopay: '' },
+  cardEdit: {
+    statementDay: '5',
+    dueAfter: false,
+    dueDay: '20',
+    limit: '',
+    autopay: '',
+  },
 }
 // Lines taken unchanged leave it clean; a new due day changes it.
 assert.equal(accountStatus(edited), 'clean')
@@ -171,9 +186,34 @@ assert.equal(accountStatus(later), 'changed')
 assert.deepEqual(toAccountInput(later, 0).card, {
   statementDay: 5,
   dueDay: 25,
+  dueAfterStatement: false,
   creditLimit: null,
   autopayAccountId: null,
 })
+// 結帳日 + N 天 is a change too, and is sent as such (ADR-148).
+const afterward = {
+  ...edited,
+  cardEdit: { ...edited.cardEdit, dueAfter: true, dueDay: '18' },
+}
+assert.equal(accountStatus(afterward), 'changed')
+assert.deepEqual(toAccountInput(afterward, 0).card, {
+  statementDay: 5,
+  dueDay: 18,
+  dueAfterStatement: true,
+  creditLimit: null,
+  autopayAccountId: null,
+})
+assert.equal(cardText(savedVisa.card), '5 結 · 20 繳')
+assert.equal(
+  cardText({
+    statementDay: 5,
+    dueDay: 18,
+    dueAfterStatement: true,
+    creditLimit: null,
+    autopayAccountId: null,
+  }),
+  '5 結 · 後 18 天繳',
+)
 const half = {
   ...edited,
   name: '國泰卡',
