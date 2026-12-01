@@ -3,6 +3,8 @@ package ledger
 import (
 	"errors"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/teambition/rrule-go"
@@ -19,7 +21,7 @@ const shiftPad = 20 * 24 * time.Hour
 
 // rule is a schedule's recurrence with how it moves off days off.
 type rule struct {
-	rr    *rrule.RRule
+	rr    *recurrence
 	shift db.HolidayShift
 	// off reports whether a day is off (ADR-087).
 	off func(time.Time) bool
@@ -35,10 +37,65 @@ type occurrence struct {
 
 var errRule = errors.New("invalid rule")
 
-// parseRule reads an RRULE (without DTSTART) anchored at start. Only daily
-// and longer frequencies make sense for transactions.
-func parseRule(text string, start time.Time) (*rrule.RRule, error) {
-	opt, err := rrule.StrToROptionInLocation(text, time.UTC)
+// recurrence is an RRULE's dates, moved later by a number of days. Only a
+// card's autopay is moved (ADR-148): when its due date is N days after the
+// statement day, its rule is the statement day's with `;X-AFTER=N`, a part
+// of our own that the schedules page never writes and its batch refuses.
+type recurrence struct {
+	rr    *rrule.RRule
+	after int
+}
+
+func (r *recurrence) later(t time.Time) time.Time {
+	if t.IsZero() {
+		return t
+	}
+	return t.AddDate(0, 0, r.after)
+}
+
+func (r *recurrence) earlier(t time.Time) time.Time { return t.AddDate(0, 0, -r.after) }
+
+// Between returns the dates from after to before.
+func (r *recurrence) Between(after, before time.Time, inc bool) []time.Time {
+	out := r.rr.Between(r.earlier(after), r.earlier(before), inc)
+	for i, t := range out {
+		out[i] = r.later(t)
+	}
+	return out
+}
+
+// After returns the first date after t (on it with inc), zero when none.
+func (r *recurrence) After(t time.Time, inc bool) time.Time {
+	return r.later(r.rr.After(r.earlier(t), inc))
+}
+
+// GetDTStart is where the recurrence starts.
+func (r *recurrence) GetDTStart() time.Time { return r.later(r.rr.GetDTStart()) }
+
+// maxAfter is the most days a recurrence is moved (a card's due date at
+// most 60 days after its statement day).
+const maxAfter = 60
+
+// parseRule reads an RRULE (without DTSTART) anchored at start, with an
+// optional `X-AFTER=N` part (above): its dates are then the RRULE's from N
+// days before start, moved N days later. Only daily and longer frequencies
+// make sense for transactions.
+func parseRule(text string, start time.Time) (*recurrence, error) {
+	after := 0
+	parts := strings.Split(text, ";")
+	kept := parts[:0]
+	for _, p := range parts {
+		if n, ok := strings.CutPrefix(p, "X-AFTER="); ok {
+			v, err := strconv.Atoi(n)
+			if err != nil || v < 1 || v > maxAfter || after != 0 {
+				return nil, errRule
+			}
+			after = v
+			continue
+		}
+		kept = append(kept, p)
+	}
+	opt, err := rrule.StrToROptionInLocation(strings.Join(kept, ";"), time.UTC)
 	if err != nil {
 		return nil, errRule
 	}
@@ -50,12 +107,12 @@ func parseRule(text string, start time.Time) (*rrule.RRule, error) {
 	if len(opt.Byhour) > 0 || len(opt.Byminute) > 0 || len(opt.Bysecond) > 0 {
 		return nil, errRule
 	}
-	opt.Dtstart = day(start)
+	opt.Dtstart = addDays(day(start), -after)
 	rr, err := rrule.NewRRule(*opt)
 	if err != nil {
 		return nil, errRule
 	}
-	return rr, nil
+	return &recurrence{rr: rr, after: after}, nil
 }
 
 func day(t time.Time) time.Time {

@@ -311,3 +311,73 @@ func TestCardAutopay(t *testing.T) {
 		t.Fatalf("autopay schedules left: %d %v", pays, err)
 	}
 }
+
+// A card due N days after its statement day (結帳日 + N 天, ADR-148): its
+// statements' due dates and its autopay follow the closing, whatever the
+// month's length.
+func TestCardDueAfterStatement(t *testing.T) {
+	hs := newHarness(t)
+	admin := hs.browser().mustLogin(adminName, adminPassword)
+	f := newLedgerFixture(t, admin)
+	ctx := context.Background()
+	setClock := func(d time.Time) { hs.ledger.SetClock(func() time.Time { return d }) }
+	defer setClock(testToday)
+	ymdT := func(y int, m time.Month, d int) time.Time { return time.Date(y, m, d, 0, 0, 0, 0, time.UTC) }
+	setCard := func(c api.CardSettings) int {
+		t.Helper()
+		return admin.do(http.MethodPut, budgetPath(f.budget, "/accounts/"+f.card.Id.String()), api.AccountUpdate{Name: f.card.Name, Card: &c}).Code
+	}
+
+	// Days after the statement day go up to 60; a day of the month to 31.
+	if code := setCard(api.CardSettings{StatementDay: 20, DueDay: 61, DueAfterStatement: true}); code != http.StatusBadRequest {
+		t.Fatalf("61 days after: %d", code)
+	}
+	if code := setCard(api.CardSettings{StatementDay: 20, DueDay: 45}); code != http.StatusBadRequest {
+		t.Fatalf("due day 45: %d", code)
+	}
+
+	// 1/25: closes on the 20th, due 18 days later, paid from the bank.
+	setClock(ymdT(2027, 1, 25))
+	if code := setCard(api.CardSettings{StatementDay: 20, DueDay: 18, DueAfterStatement: true, AutopayAccountId: &f.bank.Id}); code != http.StatusOK {
+		t.Fatalf("settings: %d", code)
+	}
+	got := statements(t, admin, f.budget, f.card)
+	if got.Card == nil || !got.Card.DueAfterStatement || got.Card.DueDay != 18 {
+		t.Fatalf("settings read back: %+v", got.Card)
+	}
+	// The open statement closes on 2/20 and is due 3/10, past a short February.
+	if got.Open == nil || got.Open.PeriodEnd.String() != "2027-02-20" || got.Open.DueDate.String() != "2027-03-10" {
+		t.Fatalf("open statement: %+v", got.Open)
+	}
+	wantStatus(t, save(admin, f.budget, []api.TransactionInput{spend(f.card.Id, f.food.Id, ymdT(2027, 2, 3), -1000)}), http.StatusOK)
+
+	// 2/21: it closed; the next one is due 3/20 + 18 = 4/7.
+	setClock(ymdT(2027, 2, 21))
+	if _, err := hs.ledger.CloseStatements(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got = statements(t, admin, f.budget, f.card)
+	if len(got.Statements) != 1 || got.Statements[0].DueDate.String() != "2027-03-10" || got.Statements[0].AmountDue != 1000 {
+		t.Fatalf("closed: %+v", got.Statements)
+	}
+	if got.Open == nil || got.Open.DueDate.String() != "2027-04-07" {
+		t.Fatalf("next open statement: %+v", got.Open)
+	}
+	// The autopay runs on the due date.
+	var autopays []api.Occurrence
+	for _, o := range upcoming(t, admin, f.budget, "2027-03-31") {
+		if o.TransferAccountId != nil && *o.TransferAccountId == f.card.Id {
+			autopays = append(autopays, o)
+		}
+	}
+	if len(autopays) != 1 || autopays[0].Date.String() != "2027-03-10" || autopays[0].Amount != -1000 {
+		t.Fatalf("autopay: %+v", autopays)
+	}
+	setClock(ymdT(2027, 3, 10))
+	if n, err := hs.ledger.PostAllDue(ctx); err != nil || n != 1 {
+		t.Fatalf("posted %d on the due date: %v", n, err)
+	}
+	if st := statements(t, admin, f.budget, f.card).Statements[0]; st.State != api.Paid {
+		t.Fatalf("after autopay: %+v", st)
+	}
+}

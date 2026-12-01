@@ -565,7 +565,7 @@ func (s *Service) saveLoan(ctx context.Context, q *db.Queries, budgetID, account
 		if err != nil {
 			return err
 		}
-		text := autopayRule(t.firstPayment.Day())
+		text := monthDayRule(t.firstPayment.Day())
 		r, err := s.scheduleRule(ctx, text, from, shift, from, from.AddDate(0, 2, 0))
 		if err != nil {
 			return err

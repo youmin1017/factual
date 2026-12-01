@@ -43,15 +43,32 @@ func closingOnOrAfter(d time.Time, statementDay int) time.Time {
 	return closingDay(d.Year(), d.Month()+1, statementDay)
 }
 
-// dueFor is the due date of the period closing on periodEnd: the due day of
-// the same month when it is later than the statement day, else of the next
-// month, moved to the next working day.
-func dueFor(periodEnd time.Time, statementDay, dueDay int, off func(time.Time) bool) time.Time {
-	month := periodEnd.Month()
-	if dueDay <= statementDay {
-		month++
+// dueRule is how a card's due date follows its statement day (ADR-148):
+// a day of the month, or a number of days after the statement day
+// (結帳日 + N 天), as each bank sets it.
+type dueRule struct {
+	day            int
+	afterStatement bool
+}
+
+func cardDue(c api.CardSettings) dueRule {
+	return dueRule{day: int(c.DueDay), afterStatement: c.DueAfterStatement}
+}
+
+// dueFor is the due date of the period closing on periodEnd: N days after
+// it, or the due day of the same month when it is later than the
+// statement day, else of the next month; moved to the next working day.
+func dueFor(periodEnd time.Time, statementDay int, rule dueRule, off func(time.Time) bool) time.Time {
+	var due time.Time
+	if rule.afterStatement {
+		due = periodEnd.AddDate(0, 0, rule.day)
+	} else {
+		month := periodEnd.Month()
+		if rule.day <= statementDay {
+			month++
+		}
+		due = closingDay(periodEnd.Year(), month, rule.day)
 	}
-	due := closingDay(periodEnd.Year(), month, dueDay)
 	for i := 0; i < 31 && off(due); i++ {
 		due = due.AddDate(0, 0, 1)
 	}
@@ -66,13 +83,13 @@ const dueWindow = 70 * 24 * time.Hour
 // the one there is gets its last day and due date again (its first day
 // stays), or a new one runs from the day after the last closing (or the
 // previous statement day) to the next statement day from today.
-func (s *Service) ensureOpenStatement(ctx context.Context, q *db.Queries, budgetID, card uuid.UUID, statementDay, dueDay int, off func(time.Time) bool) error {
+func (s *Service) ensureOpenStatement(ctx context.Context, q *db.Queries, budgetID, card uuid.UUID, statementDay int, due dueRule, off func(time.Time) bool) error {
 	today := s.today()
 	open, err := q.GetOpenStatement(ctx, db.GetOpenStatementParams{BudgetID: budgetID, AccountID: card})
 	if err == nil {
 		end := closingOnOrAfter(later(today, open.PeriodStart), statementDay)
 		return q.UpdateOpenStatement(ctx, db.UpdateOpenStatementParams{
-			BudgetID: budgetID, ID: open.ID, PeriodEnd: end, DueDate: dueFor(end, statementDay, dueDay, off),
+			BudgetID: budgetID, ID: open.ID, PeriodEnd: end, DueDate: dueFor(end, statementDay, due, off),
 		})
 	}
 	if !isNoRows(err) {
@@ -92,7 +109,7 @@ func (s *Service) ensureOpenStatement(ctx context.Context, q *db.Queries, budget
 	}
 	return q.CreateStatement(ctx, db.CreateStatementParams{
 		BudgetID: budgetID, AccountID: card, PeriodStart: start, PeriodEnd: end,
-		DueDate: dueFor(end, statementDay, dueDay, off),
+		DueDate: dueFor(end, statementDay, due, off),
 	})
 }
 
@@ -121,7 +138,7 @@ func openingBill(ctx context.Context, q *db.Queries, budgetID, card uuid.UUID, c
 	}
 	id, err := q.CreateClosedStatement(ctx, db.CreateClosedStatementParams{
 		BudgetID: budgetID, AccountID: card, PeriodStart: start, PeriodEnd: end,
-		DueDate: dueFor(end, sd, int(c.DueDay), off),
+		DueDate: dueFor(end, sd, cardDue(c), off),
 	})
 	if err != nil {
 		return err
@@ -155,7 +172,7 @@ func (s *Service) CloseStatements(ctx context.Context) (int, error) {
 			return closed, err
 		}
 		for _, st := range due {
-			sd, dd := int(st.StatementDay), int(st.DueDay)
+			sd, dd := int(st.StatementDay), dueRule{day: int(st.DueDay), afterStatement: st.DueAfterStatement}
 			err := s.inTx(ctx, func(q *db.Queries) error {
 				if _, err := q.BillEntries(ctx, db.BillEntriesParams{
 					StatementID: uuid.NullUUID{UUID: st.ID, Valid: true}, BudgetID: st.BudgetID,
@@ -185,7 +202,8 @@ func (s *Service) CloseStatements(ctx context.Context) (int, error) {
 
 func cardResponse(c db.CreditCard) *api.CardSettings {
 	out := &api.CardSettings{
-		StatementDay: int32(c.StatementDay), DueDay: int32(c.DueDay), AutopayAccountId: idPtr(c.AutopayAccountID),
+		StatementDay: int32(c.StatementDay), DueDay: int32(c.DueDay), DueAfterStatement: c.DueAfterStatement,
+		AutopayAccountId: idPtr(c.AutopayAccountID),
 	}
 	if c.CreditLimit.Valid {
 		limit := c.CreditLimit.Int64
@@ -210,8 +228,14 @@ func (s *Service) cardSettings(ctx context.Context, budgetID uuid.UUID) (map[uui
 // checkCard validates a card's settings: the days, the limit, and an
 // autopay account that is another budget account of the budget.
 func (s *Service) checkCard(ctx context.Context, budgetID, card uuid.UUID, c api.CardSettings) error {
-	if c.StatementDay < 1 || c.StatementDay > 31 || c.DueDay < 1 || c.DueDay > 31 {
-		return apperr.BadRequest("invalid_card", "statement and due days are 1 to 31")
+	if c.StatementDay < 1 || c.StatementDay > 31 {
+		return apperr.BadRequest("invalid_card", "the statement day is 1 to 31")
+	}
+	if c.DueAfterStatement && (c.DueDay < 1 || c.DueDay > maxAfter) {
+		return apperr.BadRequest("invalid_card", "the due date is 1 to 60 days after the statement day")
+	}
+	if !c.DueAfterStatement && (c.DueDay < 1 || c.DueDay > 31) {
+		return apperr.BadRequest("invalid_card", "the due day is 1 to 31")
 	}
 	if c.CreditLimit != nil && *c.CreditLimit < 0 {
 		return apperr.BadRequest("invalid_card", "the credit limit cannot be negative")
@@ -243,12 +267,12 @@ func (s *Service) saveCard(ctx context.Context, q *db.Queries, budgetID, card uu
 	}
 	err := q.UpsertCardSettings(ctx, db.UpsertCardSettingsParams{
 		AccountID: card, StatementDay: int16(c.StatementDay), DueDay: int16(c.DueDay),
-		CreditLimit: limit, AutopayAccountID: nullID(c.AutopayAccountId),
+		DueAfterStatement: c.DueAfterStatement, CreditLimit: limit, AutopayAccountID: nullID(c.AutopayAccountId),
 	})
 	if err != nil {
 		return err
 	}
-	if err := s.ensureOpenStatement(ctx, q, budgetID, card, int(c.StatementDay), int(c.DueDay), off); err != nil {
+	if err := s.ensureOpenStatement(ctx, q, budgetID, card, int(c.StatementDay), cardDue(c), off); err != nil {
 		return err
 	}
 	return s.saveAutopay(ctx, q, budgetID, card, c, off)

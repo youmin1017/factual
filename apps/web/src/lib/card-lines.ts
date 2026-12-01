@@ -5,10 +5,17 @@ import type { Option } from './form.ts'
 // A credit card's statement settings as lines of the accounts grid, under
 // the card's line, as a loan's terms are (ADR-110, ADR-117): two settings
 // to a line, edited with i like any cell; the account it is paid from is
-// picked from the completion list. Kept as text while edited, so a card
-// can be half filled in until :w. Pure, tested.
+// picked from the completion list, as is how its due date is counted: a
+// day of the month or a number of days after the statement day (ADR-148).
+// Kept as text while edited, so a card can be half filled in until :w.
+// Pure, tested.
 
-export type CardCellKey = 'statementDay' | 'dueDay' | 'limit' | 'autopay'
+export type CardCellKey =
+  | 'statementDay'
+  | 'dueBasis'
+  | 'dueDay'
+  | 'limit'
+  | 'autopay'
 
 export interface CardCell {
   key: CardCellKey
@@ -22,6 +29,8 @@ export interface CardLine {
 /** The settings as the lines hold them: text, '' for not set. */
 export interface CardValues {
   statementDay: string
+  /** Whether dueDay counts days after the statement day (結帳日 + N 天). */
+  dueAfter: boolean
   dueDay: string
   limit: string
   /** The account it is paid from; '' for none. */
@@ -34,20 +43,36 @@ export interface CardRefs {
   minorUnits: number
 }
 
-export const cardLines: Array<CardLine> = [
-  {
-    cells: [
-      { key: 'statementDay', label: '結帳日（日）' },
-      { key: 'dueDay', label: '繳款截止日（日）' },
-    ],
-  },
-  {
-    cells: [
-      { key: 'limit', label: '信用額度' },
-      { key: 'autopay', label: '自動扣繳' },
-    ],
-  },
-]
+/** The due day's range: a day of the month, or days after the statement day. */
+const MAX_DAY = 31
+const MAX_AFTER = 60
+
+const basisLabels = { day: '每月固定日', after: '結帳日後天數' }
+
+export function cardLines(v: CardValues): Array<CardLine> {
+  return [
+    {
+      cells: [
+        { key: 'statementDay', label: '結帳日（日）' },
+        { key: 'dueBasis', label: '截止日算法' },
+      ],
+    },
+    {
+      cells: [
+        {
+          key: 'dueDay',
+          label: v.dueAfter ? '繳款截止日（結帳後天數）' : '繳款截止日（日）',
+        },
+      ],
+    },
+    {
+      cells: [
+        { key: 'limit', label: '信用額度' },
+        { key: 'autopay', label: '自動扣繳' },
+      ],
+    },
+  ]
+}
 
 export function cardValuesOf(
   card: CardSettings | null,
@@ -55,6 +80,7 @@ export function cardValuesOf(
 ): CardValues {
   return {
     statementDay: card ? String(card.statementDay) : '',
+    dueAfter: card?.dueAfterStatement ?? false,
     dueDay: card ? String(card.dueDay) : '',
     limit:
       card?.creditLimit != null
@@ -75,6 +101,8 @@ export function cardCellText(
   switch (cell.key) {
     case 'statementDay':
       return v.statementDay
+    case 'dueBasis':
+      return v.dueAfter ? basisLabels.after : basisLabels.day
     case 'dueDay':
       return v.dueDay
     case 'limit':
@@ -85,8 +113,17 @@ export function cardCellText(
 }
 
 /** What an empty cell says, in the muted colour. */
-export function cardCellPlaceholder(cell: CardCell): string {
-  return cell.key === 'limit' ? '不填' : cell.key === 'autopay' ? '' : '1–31'
+export function cardCellPlaceholder(v: CardValues, cell: CardCell): string {
+  switch (cell.key) {
+    case 'limit':
+      return '不填'
+    case 'statementDay':
+      return `1–${MAX_DAY}`
+    case 'dueDay':
+      return v.dueAfter ? `1–${MAX_AFTER}，例如 18` : `1–${MAX_DAY}`
+    default:
+      return ''
+  }
 }
 
 /**
@@ -95,7 +132,7 @@ export function cardCellPlaceholder(cell: CardCell): string {
  */
 export function cardCellNumeric(cell: CardCell): 'amount' | 'number' | null {
   if (cell.key === 'limit') return 'amount'
-  return cell.key === 'autopay' ? null : 'number'
+  return cell.key === 'statementDay' || cell.key === 'dueDay' ? 'number' : null
 }
 
 /** The options of a choice, picked from the completion list; null for typed values. */
@@ -103,6 +140,11 @@ export function cardCellOptions(
   cell: CardCell,
   refs: CardRefs,
 ): Array<Option> | null {
+  if (cell.key === 'dueBasis')
+    return [
+      { value: 'day', label: basisLabels.day },
+      { value: 'after', label: basisLabels.after },
+    ]
   if (cell.key !== 'autopay') return null
   return [
     { value: '', label: NO_AUTOPAY },
@@ -123,9 +165,28 @@ export function cardCellPatch(
     case 'dueDay': {
       if (value === '') return { ...v, [cell.key]: '' }
       const n = Number(value)
-      if (!/^\d+$/.test(value) || n < 1 || n > 31)
-        return '請輸入 1 到 31 的日子，例如 5'
+      if (cell.key === 'dueDay' && v.dueAfter) {
+        if (!/^\d+$/.test(value) || n < 1 || n > MAX_AFTER)
+          return `請輸入結帳日後 1 到 ${MAX_AFTER} 天，例如 18`
+        return { ...v, dueDay: String(n) }
+      }
+      if (!/^\d+$/.test(value) || n < 1 || n > MAX_DAY)
+        return `請輸入 1 到 ${MAX_DAY} 的日子，例如 5`
       return { ...v, [cell.key]: String(n) }
+    }
+    case 'dueBasis': {
+      const after =
+        value === basisLabels.after || value === 'after'
+          ? true
+          : value === basisLabels.day || value === 'day'
+            ? false
+            : null
+      if (after === null)
+        return `截止日算法請選「${basisLabels.day}」或「${basisLabels.after}」`
+      if (after === v.dueAfter) return v
+      // A number that does not fit the other way is cleared, to be typed again.
+      const fits = Number(v.dueDay) <= (after ? MAX_AFTER : MAX_DAY)
+      return { ...v, dueAfter: after, dueDay: fits ? v.dueDay : '' }
     }
     case 'limit': {
       if (value === '') return { ...v, limit: '' }
@@ -156,6 +217,7 @@ export function cardFromValues(
   return {
     statementDay: Number(v.statementDay),
     dueDay: Number(v.dueDay),
+    dueAfterStatement: v.dueAfter,
     creditLimit,
     autopayAccountId: v.autopay || null,
   }

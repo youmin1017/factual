@@ -3529,6 +3529,7 @@ components:
       required:
         - statementDay
         - dueDay
+        - dueAfterStatement
         - creditLimit
         - autopayAccountId
       properties:
@@ -3542,8 +3543,16 @@ components:
           type: integer
           format: int32
           minimum: 1
-          maximum: 31
-          description: 繳款截止日; in the month after the statement day when it is not later than it.
+          maximum: 60
+          description: |
+            繳款截止日: a day of the month (1 to 31), in the month after the
+            statement day when it is not later than it; or, with
+            `dueAfterStatement`, the number of days after the statement day
+            (1 to 60, 結帳日 + N 天, ADR-148). Either way moved to the next
+            working day.
+        dueAfterStatement:
+          type: boolean
+          description: Whether `dueDay` counts days after the statement day rather than naming a day of the month.
         creditLimit:
           type: integer
           format: int64

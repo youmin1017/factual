@@ -20,18 +20,35 @@ import (
 	"factual/apps/api/internal/shared/reqctx"
 )
 
-// autopayRule is the RRULE of the due day: the day itself, or for days
-// after the 28th the last of them the month has (as a statement's due
-// date is).
-func autopayRule(dueDay int) string {
-	if dueDay <= 28 {
-		return fmt.Sprintf("FREQ=MONTHLY;BYMONTHDAY=%d", dueDay)
+// monthDayRule is the RRULE of a day of the month: the day itself, or for
+// days after the 28th the last of them the month has (as a statement's
+// closing and due dates are).
+func monthDayRule(dayOfMonth int) string {
+	if dayOfMonth <= 28 {
+		return fmt.Sprintf("FREQ=MONTHLY;BYMONTHDAY=%d", dayOfMonth)
 	}
 	days := make([]string, 0, 4)
-	for d := 28; d <= dueDay; d++ {
+	for d := 28; d <= dayOfMonth; d++ {
 		days = append(days, fmt.Sprint(d))
 	}
 	return "FREQ=MONTHLY;BYMONTHDAY=" + strings.Join(days, ",") + ";BYSETPOS=-1"
+}
+
+// autopayRule is the rule of a card's due dates: its due day, or N days
+// after its statement day (the statement day's rule moved, ADR-148).
+func autopayRule(statementDay int, due dueRule) string {
+	if due.afterStatement {
+		return fmt.Sprintf("%s;X-AFTER=%d", monthDayRule(statementDay), due.day)
+	}
+	return monthDayRule(due.day)
+}
+
+// autopaySource says when the autopay runs, as the schedule's text.
+func autopaySource(due dueRule) string {
+	if due.afterStatement {
+		return fmt.Sprintf("結帳日後 %d 天，遇假日延後", due.day)
+	}
+	return fmt.Sprintf("每月 %d 日，遇假日延後", due.day)
 }
 
 // saveAutopay gives the card its autopay schedule, or removes it when the
@@ -48,7 +65,7 @@ func (s *Service) saveAutopay(ctx context.Context, q *db.Queries, budgetID, card
 		return err
 	}
 	today := s.today()
-	text := autopayRule(int(c.DueDay))
+	text := autopayRule(int(c.StatementDay), cardDue(c))
 	rr, err := parseRule(text, today)
 	if err != nil {
 		return err
@@ -63,7 +80,7 @@ func (s *Service) saveAutopay(ctx context.Context, q *db.Queries, budgetID, card
 	}
 	return q.UpsertAutopaySchedule(ctx, db.UpsertAutopayScheduleParams{
 		ID: id, BudgetID: budgetID, CardID: uuid.NullUUID{UUID: card, Valid: true},
-		Source: fmt.Sprintf("每月 %d 日，遇假日延後", c.DueDay), Rrule: text, StartDate: today,
+		Source: autopaySource(cardDue(c)), Rrule: text, StartDate: today,
 		NextOccurrence: next, CreatedBy: by,
 	})
 }

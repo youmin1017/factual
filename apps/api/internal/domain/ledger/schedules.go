@@ -293,6 +293,9 @@ func (h *Handlers) SaveSchedules(ctx context.Context, req api.SaveSchedulesReque
 			continue
 		}
 		rr, err := parseRule(u.Rule, u.Start.Time)
+		if err == nil && rr.after != 0 {
+			err = errRule // only a card's autopay is moved (ADR-148)
+		}
 		if err != nil {
 			probs.add(u.Id, "rule", "invalid_rule", "the rule is not a daily, weekly, monthly or yearly RRULE")
 			continue

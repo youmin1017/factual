@@ -22,7 +22,11 @@ func mustRule(t *testing.T, text string, start time.Time, shift db.HolidayShift,
 }
 
 func TestParseRuleRejects(t *testing.T) {
-	for _, text := range []string{"", "FREQ=HOURLY", "FREQ=DAILY;BYHOUR=3", "nonsense", "FREQ=MONTHLY;BYMONTHDAY=40"} {
+	for _, text := range []string{
+		"", "FREQ=HOURLY", "FREQ=DAILY;BYHOUR=3", "nonsense", "FREQ=MONTHLY;BYMONTHDAY=40",
+		"FREQ=MONTHLY;BYMONTHDAY=5;X-AFTER=0", "FREQ=MONTHLY;BYMONTHDAY=5;X-AFTER=61",
+		"FREQ=MONTHLY;BYMONTHDAY=5;X-AFTER=3;X-AFTER=4", "FREQ=MONTHLY;BYMONTHDAY=5;X-AFTER=x",
+	} {
 		if _, err := parseRule(text, d(2026, 11, 1)); err == nil {
 			t.Errorf("parseRule(%q) accepted", text)
 		}
