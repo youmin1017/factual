@@ -27,6 +27,11 @@ export interface AccountRef {
   name: string
   onBudget: boolean
   closed: boolean
+  /**
+   * Kept by splitting, not by hand (ADR-106, ADR-038): a friend or group
+   * account, or the suspense account of payments others recorded.
+   */
+  splitting?: 'friend' | 'suspense' | null
 }
 
 export interface CategoryRef {
@@ -735,6 +740,84 @@ export function validateRow(row: Row, ctx: Context): RowProblem | null {
   return null
 }
 
+/**
+ * Why a row cannot be saved as it is because splitting keeps it, or null.
+ * Friend, group and suspense accounts move only through shared expenses
+ * (ADR-106): a transaction generated from one may only keep its date and
+ * entries (account, whether categorized, amount), changing cleared states,
+ * categories, memos, the note or the payee, and a payment from the suspense
+ * account may name one of the budget's own on-budget accounts instead
+ * (ADR-038); it is deleted with its expense. Any other transaction on those
+ * accounts (what `syncOpenings` keeps in step) is not changed here at all.
+ * The server's `sameShape` (transactions.go) is the same rule.
+ */
+export function splittingProblem(row: Row, ctx: Context): string | null {
+  const base = row.base
+  if (base?.sharedExpenseId) {
+    if (row.deleted) return '分帳產生的交易要到分帳頁刪除'
+    return keepsShape(toInput(row, ctx), base, ctx)
+      ? null
+      : '分帳產生的交易只能核對、換類別、改備註和收付款對象；日期、金額和帳戶請到分帳頁修改'
+  }
+  const touched = [
+    ...(base?.entries ?? []),
+    ...(row.deleted ? [] : toInput(row, ctx).entries),
+  ]
+  return touched.some((e) => ctx.accounts.get(e.accountId)?.splitting)
+    ? '朋友、群組和待確認付款帳戶只隨分帳變動，請到分帳頁記'
+    : null
+}
+
+/** Whether an edit of a shared expense's transaction keeps its shape. */
+function keepsShape(
+  input: TransactionInput,
+  base: Transaction,
+  ctx: Context,
+): boolean {
+  if (
+    input.entries.length !== base.entries.length ||
+    input.date !== base.date
+  ) {
+    return false
+  }
+  const shapeKey = (accountId: string, categorized: boolean, amount: number) =>
+    `${accountId}|${categorized}|${amount}`
+  const isSuspense = (id: string) =>
+    ctx.accounts.get(id)?.splitting === 'suspense'
+  const left = new Map<string, number>()
+  // Uncategorized suspense entries, by amount.
+  const suspense = new Map<number, number>()
+  for (const e of base.entries) {
+    if (isSuspense(e.accountId) && e.categoryId === null) {
+      suspense.set(e.amount, (suspense.get(e.amount) ?? 0) + 1)
+      continue
+    }
+    const k = shapeKey(e.accountId, e.categoryId !== null, e.amount)
+    left.set(k, (left.get(k) ?? 0) + 1)
+  }
+  for (const e of input.entries) {
+    const k = shapeKey(e.accountId, e.categoryId != null, e.amount)
+    const n = left.get(k) ?? 0
+    if (n > 0) {
+      left.set(k, n - 1)
+      continue
+    }
+    const paid = suspense.get(e.amount) ?? 0
+    const account = ctx.accounts.get(e.accountId)
+    if (
+      e.categoryId == null &&
+      paid > 0 &&
+      account &&
+      ((account.onBudget && !account.splitting) || isSuspense(e.accountId))
+    ) {
+      suspense.set(e.amount, paid - 1)
+      continue
+    }
+    return false
+  }
+  return true
+}
+
 /** zh-TW messages for the batch endpoint's problem codes. */
 export const problemMessages: Record<string, string> = {
   category_required: '預算內帳戶的交易需要類別',
@@ -751,7 +834,7 @@ export const problemMessages: Record<string, string> = {
   not_an_occurrence: '這個排程沒有這一期',
   occurrence_skipped: '這一期已經略過了',
   shared_transaction:
-    '這筆是分帳產生的交易：只能核對或改類別，其他的請到分帳頁修改（:e! 還原）',
+    '這筆是分帳產生的交易：只能核對、換類別、改備註和收付款對象，其他的請到分帳頁修改（:e! 還原）',
 }
 
 export function problemColumn(field: string): Column | null {

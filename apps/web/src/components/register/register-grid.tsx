@@ -37,6 +37,7 @@ import {
   runningBalances,
   saveInput,
   columns as singleColumns,
+  splittingProblem,
   syncRows,
   validateRow,
   withSplits,
@@ -478,9 +479,17 @@ export function RegisterGrid({
 
   function openRow(at: number) {
     const near = rows.at(cursor.row)
+    // Friend, group and suspense accounts move only through shared
+    // expenses (ADR-106): a new row is on one of the user's own accounts.
+    const own = (id: string) => !ctx.accounts.get(id)?.splitting
     const accountId =
-      near?.accountId ?? view.accounts.find((a) => !ctx.accounts.get(a)?.closed)
-    if (!accountId) return say('還沒有帳戶：先到「帳戶」新增一個', 'error')
+      (near && own(near.accountId) ? near.accountId : undefined) ??
+      view.accounts.find((a) => own(a) && !ctx.accounts.get(a)?.closed)
+    if (!accountId) {
+      return view.accounts.some((a) => !own(a))
+        ? say('朋友、群組和待確認付款帳戶只隨分帳變動：到分帳頁新增', 'error')
+        : say('還沒有帳戶：先到「帳戶」新增一個', 'error')
+    }
     const row = newRow(
       crypto.randomUUID(),
       near?.date ?? isoDate(today),
@@ -561,6 +570,7 @@ export function RegisterGrid({
   ): number {
     let next = rows
     const changed = new Set<string>()
+    let refused: string | null = null
     for (const k of keys) {
       const i = next.findIndex((r) => r.key === k)
       if (i < 0) continue
@@ -568,10 +578,18 @@ export function RegisterGrid({
       if (!patch) continue
       const row = { ...next[i], ...patch }
       if (JSON.stringify(row) === JSON.stringify(next[i])) continue
+      const problem = splittingProblem(row, ctx)
+      if (problem) {
+        refused ??= problem
+        continue
+      }
       next = syncRows(next.with(i, row), i, ctx, shown)
       changed.add(row.id)
     }
-    if (changed.size === 0) return 0
+    if (changed.size === 0) {
+      if (refused) say(refused, 'error')
+      return 0
+    }
     change(next)
     if ([...changed].some((id) => problems.has(id))) {
       const rest = new Map(problems)
@@ -593,6 +611,10 @@ export function RegisterGrid({
     if (targets.some((t) => t.planned)) {
       return say('預定列不能刪除：用 :skip 略過這一期', 'error')
     }
+    const kept = targets
+      .map((t) => splittingProblem({ ...t, deleted: true }, ctx))
+      .find(Boolean)
+    if (kept) return say(kept, 'error')
     const restore = targets.every((t) => t.deleted)
     const ids = new Set(targets.map((t) => t.id))
     if (!restore) {
@@ -652,12 +674,18 @@ export function RegisterGrid({
     if (sources.length === 0) {
       return say('還沒有複製任何交易（yy，或 V 選取後按 y）')
     }
-    const usable = sources.filter((s) => !s.locked)
+    // A copy of a shared expense's transaction would be a new one on a
+    // friend's account, which only splitting writes (ADR-106).
+    const usable = sources.filter(
+      (s) => !s.locked && !splittingProblem(copyOf(s), ctx),
+    )
     if (usable.length === 0) {
       return say(
         sources[0].locked === 'opening'
           ? '期初餘額不能貼上'
-          : '這筆拆分交易要在另一個帳戶複製',
+          : sources[0].locked === 'foreign'
+            ? '這筆拆分交易要在另一個帳戶複製'
+            : '分帳的交易不能貼上：到分帳頁新增',
         'error',
       )
     }
@@ -674,7 +702,7 @@ export function RegisterGrid({
     const skipped = sources.length - usable.length
     if (skipped > 0) {
       say(
-        `已貼上 ${copies.length} 筆；略過 ${skipped} 筆期初餘額或在別的帳戶拆分的交易`,
+        `已貼上 ${copies.length} 筆；略過 ${skipped} 筆期初餘額、分帳或在別的帳戶拆分的交易`,
       )
     } else if (copies.length > 1) {
       say(`已貼上 ${copies.length} 筆交易`)
@@ -834,6 +862,11 @@ export function RegisterGrid({
 
   function closeSplit(lines: Array<SplitLine>, then: Array<Key>) {
     const index = rows.findIndex((r) => r.key === splitting)
+    // A shared expense's split keeps its amounts and accounts (ADR-106):
+    // the split stays open to put them back (or u).
+    const refused =
+      index >= 0 && splittingProblem(withSplits(rows[index], lines), ctx)
+    if (refused) return say(refused, 'error')
     setSplitting(null)
     if (index >= 0) {
       const before = rows[index]
@@ -859,6 +892,14 @@ export function RegisterGrid({
 
   function editable(row: Row, col: Column): string | null {
     if (row.deleted) return '這一列已標記刪除，按 u 復原或 dd 取消'
+    if (row.base?.sharedExpenseId) {
+      if (col === 'date' || col === 'outflow' || col === 'inflow') {
+        return '分帳產生的交易：日期和金額請到分帳頁修改'
+      }
+    } else if (row.base) {
+      const kept = splittingProblem(row, ctx)
+      if (kept) return kept
+    }
     if (
       row.locked === 'foreign' &&
       (splitColumns.has(col) || col === 'account')
@@ -1089,6 +1130,11 @@ export function RegisterGrid({
     const patch = patchFor(current, column, text)
     if (typeof patch === 'string') {
       say(patch, 'error')
+      return null
+    }
+    const refused = splittingProblem({ ...current, ...patch }, ctx)
+    if (refused) {
+      say(refused, 'error')
       return null
     }
     updateRow(cursor.row, patch)

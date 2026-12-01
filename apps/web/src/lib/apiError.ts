@@ -114,7 +114,7 @@ const messages: Record<string, string> = {
   friend_in_use: '還有和這位朋友的分帳，刪掉分帳後才能移除',
   friend_account: '這是和朋友的往來帳戶，請到分帳頁修改',
   shared_transaction:
-    '這筆是分帳產生的交易：只能核對或改類別，其他的請到分帳頁修改',
+    '這筆是分帳產生的交易：只能核對、換類別、改備註和收付款對象，其他的請到分帳頁修改',
   not_recorder: '只有記這筆分帳的人能修改',
   friend_in_group: '這位朋友還在群組裡',
   not_friend: '群組成員要是你的朋友',

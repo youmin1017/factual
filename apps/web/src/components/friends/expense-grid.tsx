@@ -5,7 +5,7 @@ import { api } from '#/lib/api'
 import { errorCodeMessage } from '#/lib/apiError'
 import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
-import { formatAmount } from '#/lib/money'
+import { amountInputValue, formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
 import {
   findCategory,
@@ -38,7 +38,9 @@ import {
   splitProblemColumn,
   splitProblemMessages,
   splitStatus,
+  sumPatch,
   toSplitInput,
+  totalOf,
   validateSplit,
 } from '#/lib/split'
 import {
@@ -47,6 +49,7 @@ import {
   choiceText,
   hasLines,
   needsLines,
+  splitFooter,
   splitLineLocked,
   splitLinePatch,
   splitLineText,
@@ -67,7 +70,12 @@ import type {
   SplitRow,
   SplitRowStatus,
 } from '#/lib/split'
-import type { SplitLineField, SplitLineView } from '#/lib/split-lines'
+import type {
+  SplitFooterView,
+  SplitLineField,
+  SplitLineView,
+  Tally,
+} from '#/lib/split-lines'
 import type { Suggestion } from '../register/cell-editor'
 
 // The shared expenses with a friend (M12, ADR-106) or in a group (M13,
@@ -332,17 +340,22 @@ export function ExpenseGrid({
   /** Whether an expense's member lines are shown: opened, and it has them. */
   const linesOpen = (row: SplitRow) =>
     expanded.has(row.id) && hasLines(row, people)
+  /** The lines under an open expense: its members, then 合計 where parts add up (ADR-147). */
+  const subCount = (row: SplitRow) =>
+    memberCount + (splitFooter(row, people, ctx.minorUnits) ? 1 : 0)
   /** The member line the cursor is on, while its expense is open. */
   const subLine =
-    sub !== null && current && linesOpen(current) && sub < memberCount
+    sub !== null && current && linesOpen(current) && sub < subCount(current)
       ? sub
       : null
+  /** The cursor is on the 合計 line. */
+  const onFooter = subLine === memberCount
   /** Where each line starts, the open ones' member lines below them. */
   const tops: Array<number> = []
   let bottom = 0
   for (const r of rows) {
     tops.push(bottom)
-    bottom += ROW_HEIGHT * (1 + (linesOpen(r) ? memberCount : 0))
+    bottom += ROW_HEIGHT * (1 + (linesOpen(r) ? subCount(r) : 0))
   }
   const topOf = (index: number) => tops[index] ?? index * ROW_HEIGHT
   const cursorTop =
@@ -500,6 +513,31 @@ export function ExpenseGrid({
    * `:settle`: settlements for what is owed now: with a friend one for the
    * balance, in a group the transfers settleUp suggests.
    */
+  /** i or Enter on the 合計 line: nothing to type; where to fix the total (ADR-147). */
+  function footerAction(index: number) {
+    const row = rows.at(index)
+    const footer = row && splitFooter(row, people, ctx.minorUnits)
+    say(
+      footer?.fix != null
+        ? `合計是算出來的；要把金額改成 ${formatAmount(footer.fix, ctx.minorUnits)}，在這一筆的金額按 i 從清單選（或 :sum）`
+        : '合計是算出來的',
+    )
+  }
+
+  /** :sum: the cursor's expense's total set to what its parts add up to (ADR-146). */
+  function sumTotal() {
+    if (locked() || !current) return
+    if (linesLocked([current])) return
+    const patch = sumPatch(current, people)
+    if (typeof patch === 'string') return say(patch, 'error')
+    if (patch.total === current.total) return say('金額已經是每個人填的總和')
+    change(rows.with(cursor.row, { ...current, ...patch }))
+    clearProblems([current.id])
+    say(
+      `金額改成 ${formatAmount(patch.total ?? 0, ctx.minorUnits)}（u 可以復原）`,
+    )
+  }
+
   function settle() {
     if (locked()) return
     const transfers = settleUp(memberBalances(rows, people), people)
@@ -713,6 +751,7 @@ export function ExpenseGrid({
     const row = rows.at(index)
     const col = columns[colIndex]
     if (!row) return say('還沒有分帳，按 o 新增一筆')
+    if (index === cursor.row && onFooter) return footerAction(index)
     if (index === cursor.row && subLine !== null)
       return startLineEdit(row, subLine, col, clear)
     const reason = editable(row, col)
@@ -751,10 +790,11 @@ export function ExpenseGrid({
       const row = rows.at(index)
       return row !== undefined && linesOpen(row)
     }
+    const last = (index: number) => subCount(rows[index]) - 1
     for (let i = 0; i < Math.abs(n); i++) {
       if (n > 0) {
         if (k === null && isOpen(r)) k = 0
-        else if (k !== null && k < memberCount - 1) k++
+        else if (k !== null && k < last(r)) k++
         else if (r < rows.length - 1) {
           r++
           k = null
@@ -763,14 +803,14 @@ export function ExpenseGrid({
       else if (k === 0) k = null
       else if (r > 0) {
         r--
-        k = isOpen(r) ? memberCount - 1 : null
+        k = isOpen(r) ? last(r) : null
       }
     }
     setCursor((c) => ({ ...c, row: r }))
     setSub(k)
   }
 
-  /** The member line's field under a column: 金額 is what they paid (several paid), 誰付・怎麼分 their part. */
+  /** The member line's field under a column: 金額 is what they paid (several paid, or a friend's parts), 誰付・怎麼分 their part. */
   function lineField(col: SplitColumn): SplitLineField | null {
     if (col === 'amount') return 'paid'
     if (col === 'split') return 'part'
@@ -788,7 +828,7 @@ export function ExpenseGrid({
     const id = people.members[member]?.id
     if (!field || !id)
       return say(
-        '成員列只能改「誰付・怎麼分」欄的分攤（多人付時還有「金額」欄的付了多少）',
+        '成員列只能改「誰付・怎麼分」欄的分攤，和「金額」欄的付了多少',
         'error',
       )
     const reason = splitLineLocked(row, people, id, field)
@@ -832,6 +872,21 @@ export function ExpenseGrid({
       rankCell(list, edit, own, (o) => o.value)
     if (subLine !== null) return []
     switch (column) {
+      case 'amount': {
+        // The total the parts say, when the typed one is not it (ADR-147).
+        const footer = splitFooter(current, people, ctx.minorUnits)
+        if (footer?.fix == null) return []
+        return pickFrom([
+          {
+            value: amountInputValue(footer.fix, ctx.minorUnits),
+            label: formatAmount(footer.fix, ctx.minorUnits),
+            hint:
+              footer.fixFrom === 'paid'
+                ? '每個人付的加起來'
+                : '每個人的份加起來',
+          },
+        ])
+      }
       case 'split':
         return pickFrom(
           choiceOptions(current, people).map((v) => ({ value: v, label: v })),
@@ -1052,6 +1107,8 @@ export function ExpenseGrid({
       discard()
     } else if (cmd === 'settle') {
       settle()
+    } else if (cmd === 'sum') {
+      sumTotal()
     } else if (/^winc(md)? [hjkl]$/.test(cmd)) {
       const dir = windowDirection(cmd.slice(-1))
       if (dir) movePane(dir, gridRef.current)
@@ -1464,6 +1521,28 @@ export function ExpenseGrid({
                   : null,
               )}
 
+              {rows.map((row, index) => {
+                const footer = linesOpen(row)
+                  ? splitFooter(row, people, ctx.minorUnits)
+                  : null
+                return footer ? (
+                  <FooterLine
+                    key={`${row.id}:footer`}
+                    view={footer}
+                    top={topOf(index) + (memberCount + 1) * ROW_HEIGHT}
+                    layout={layout}
+                    onPick={(col, press) => {
+                      if (mode === 'insert' && !commitCell(edit)) return
+                      if (mode === 'visual') endVisual()
+                      setMode('normal')
+                      setCursor({ row: index, col })
+                      setSub(memberCount)
+                      if (press) footerAction(index)
+                    }}
+                  />
+                ) : null
+              })}
+
               {rows.map((row, index) => (
                 <ExpenseLine
                   key={row.id}
@@ -1642,6 +1721,8 @@ function ExpenseLine({
   const money = (n: number | null) =>
     n === null ? '' : formatAmount(n, ctx.minorUnits)
   const mine = myShareOf(row, people)
+  /** The total the parts say, when the typed one is not it (ADR-147). */
+  const sumFix = splitFooter(row, people, ctx.minorUnits)?.fix ?? null
   const need = needs(row, people)
 
   function content(c: SplitColumn, col: number): React.ReactNode {
@@ -1706,7 +1787,23 @@ function ExpenseLine({
                 {row.foreign.currency}
               </span>
             )}
-            {money(row.total)}
+            {sumFix !== null && (
+              // The parts say another total: offered when 金額 is edited (ADR-147).
+              <span
+                className="text-xs text-destructive"
+                title={`每個人填的加起來是 ${formatAmount(sumFix, ctx.minorUnits)}，和金額不同：在金額按 i 從清單選，或 :sum`}
+              >
+                ≠
+              </span>
+            )}
+            {row.total === null ? (
+              // A group's 指定金額 with no total: its parts' sum (ADR-146).
+              <span className={muted} title="每個人的份加起來">
+                {money(totalOf(row, people))}
+              </span>
+            ) : (
+              money(row.total)
+            )}
           </span>
         )
       case 'split':
@@ -1887,7 +1984,8 @@ function GroupSummary({
 
 /**
  * A member's line under an open expense (ADR-142, ADR-144): their name,
- * their part (under 誰付・怎麼分), what they paid when several did (under
+ * their part (under 誰付・怎麼分), what they paid when several did or with
+ * a friend where the parts are typed (under
  * 金額) and what their share comes to when it is not the part itself
  * (under 我的份).
  */
@@ -1939,15 +2037,84 @@ function MemberLine({
               <span className="text-muted-foreground/50">{view.paidHint}</span>
             ))
           ) : c === 'split' ? (
-            view.part ? (
-              <span className={cn(view.partDerived && 'text-muted-foreground')}>
-                {view.part}
-              </span>
-            ) : (
+            view.part || (
               <span className="text-muted-foreground/50">{view.partHint}</span>
             )
           ) : c === 'mine' ? (
             view.showShare && view.share
+          ) : (
+            ''
+          )}
+        </span>
+      ))}
+    </div>
+  )
+}
+
+const tallyClass: Record<Exclude<Tally, null>, string> = {
+  short: 'text-destructive',
+  over: 'text-destructive',
+  even: 'text-positive',
+}
+
+/**
+ * The 合計 line under a group expense's member lines (ADR-147): what each
+ * paid under 金額 and the parts under 誰付・怎麼分, against the total or
+ * 100%. Shown only: a total the parts say is offered in the expense's own
+ * 金額 cell.
+ */
+function FooterLine({
+  view,
+  top,
+  layout,
+  onPick,
+}: {
+  view: SplitFooterView
+  top: number
+  layout: Layout
+  onPick: (col: number, press: boolean) => void
+}) {
+  const cell = 'flex items-center overflow-hidden px-2 whitespace-nowrap'
+  return (
+    <div
+      role="row"
+      className="absolute inset-x-0 grid border-b border-rule/40 bg-muted/20 text-sm text-muted-foreground"
+      style={{ top, height: ROW_HEIGHT, gridTemplateColumns: layout.template }}
+      onMouseDown={(e) => {
+        const target = (e.target as HTMLElement).closest<HTMLElement>(
+          '[data-col]',
+        )
+        if (!target) return
+        e.preventDefault()
+        onPick(Number(target.dataset.col), e.detail === 2)
+      }}
+    >
+      <span />
+      {splitColumns.map((c, col) => (
+        <span
+          key={c}
+          data-col={col}
+          title={
+            c === 'amount'
+              ? view.paidTitle || undefined
+              : c === 'split'
+                ? view.partTitle || undefined
+                : undefined
+          }
+          className={cn(
+            cell,
+            c === 'amount' && 'amount justify-end',
+            c === 'amount' && view.paidTally && tallyClass[view.paidTally],
+            c === 'split' && 'amount',
+            c === 'split' && view.partTally && tallyClass[view.partTally],
+          )}
+        >
+          {c === 'description' ? (
+            <span className="truncate pl-5">合計</span>
+          ) : c === 'amount' ? (
+            view.paid
+          ) : c === 'split' ? (
+            view.part
           ) : (
             ''
           )}

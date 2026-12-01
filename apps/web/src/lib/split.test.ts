@@ -151,7 +151,7 @@ assert.equal(
 )
 assert.equal(
   choiceText(row({ method: 'exact', amounts: { me: 300 } }), people),
-  '我付・指定金額',
+  '指定金額',
 )
 assert.equal(choiceText(back, people), '小明還我')
 assert.equal(splitCellText(row({}), 'amount', ctx), '2400')
@@ -339,7 +339,7 @@ const hotel = g({
   amounts: { me: 1000, ming: 1500, hua: 500 },
 })
 assert.equal(effectOf(hotel, trip), 1000)
-assert.equal(choiceText(hotel, trip), '多人付・指定金額')
+assert.equal(choiceText(hotel, trip), '指定金額')
 assert.equal(
   check(g({ ...hotel, paid: { me: 2000, hua: 500 } }), trip)?.field,
   'split',

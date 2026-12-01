@@ -19,6 +19,7 @@ import {
   runningBalances,
   saveInput,
   splitLinesOf,
+  splittingProblem,
   syncRows,
   toInput,
   validateRow,
@@ -531,6 +532,119 @@ assert.deepEqual(
   assert.deepEqual(rankCell(names, '交通', null, id), ['交通', '交通/加油'])
   assert.deepEqual(rankCell(names, '交', '交通', id), ['交通', '交通/加油'])
   assert.equal(rankCell(names, '交通', '交通', id, 2).length, 2)
+}
+
+// Splitting keeps friend, group and suspense accounts (ADR-106, ADR-038):
+// a shared expense's transaction keeps its date, accounts and amounts.
+{
+  const friend = 'friend'
+  const pending = 'pending'
+  const other = 'other'
+  const sctx: Context = {
+    ...ctx,
+    accounts: new Map([
+      ...ctx.accounts,
+      [
+        friend,
+        {
+          id: friend,
+          name: '小明',
+          onBudget: true,
+          closed: true,
+          splitting: 'friend',
+        },
+      ],
+      [
+        pending,
+        {
+          id: pending,
+          name: '待確認付款',
+          onBudget: true,
+          closed: true,
+          splitting: 'suspense',
+        },
+      ],
+      [other, { id: other, name: '其他', onBudget: true, closed: false }],
+    ]),
+  }
+  // I paid 1000 from the bank; my share is 400.
+  const paid = tx(
+    'paid',
+    [
+      entry(friend, food, -400),
+      entry(bank, null, -1000),
+      entry(friend, null, 1000),
+    ],
+    { sharedExpenseId: 'expense' },
+  )
+  const row = rowFromTransaction(paid, friend)
+  assert.ok(row.splits)
+  assert.equal(splittingProblem(row, sctx), null)
+  // Cleared, recategorized, a new note: kept.
+  const lunchCat = 'lunch-cat'
+  const edited = withSplits(
+    { ...row, cleared: 'cleared', note: '午餐' },
+    row.splits.map((l) => (l.categoryId ? { ...l, categoryId: lunchCat } : l)),
+  )
+  assert.equal(splittingProblem(edited, sctx), null)
+  // Another amount, another date, no category, deleting: refused.
+  const more = withSplits(
+    row,
+    row.splits.map((l) => (l.categoryId ? { ...l, amount: -500 } : l)),
+  )
+  assert.ok(splittingProblem(more, sctx))
+  assert.ok(splittingProblem({ ...row, date: '2026-11-04' }, sctx))
+  const uncategorized = withSplits(
+    row,
+    row.splits.map((l) => ({ ...l, categoryId: null })),
+  )
+  assert.ok(splittingProblem(uncategorized, sctx))
+  assert.ok(splittingProblem({ ...row, deleted: true }, sctx))
+  // The bank's side cannot move to another account.
+  const moved = withSplits(
+    row,
+    row.splits.map((l) => (l.transferTo ? { ...l, transferTo: other } : l)),
+  )
+  assert.ok(splittingProblem(moved, sctx))
+
+  // A payment from the suspense account may name the account it came from.
+  const owed = tx(
+    'owed',
+    [
+      entry(friend, food, -400),
+      entry(pending, null, -1000),
+      entry(friend, null, 1000),
+    ],
+    { sharedExpenseId: 'expense' },
+  )
+  const owedRow = rowFromTransaction(owed, friend)
+  assert.ok(owedRow.splits)
+  const named = withSplits(
+    owedRow,
+    owedRow.splits.map((l) => (l.transferTo ? { ...l, transferTo: bank } : l)),
+  )
+  assert.equal(splittingProblem(named, sctx), null)
+  // Only one of the budget's own on-budget accounts.
+  const offBudget = withSplits(
+    owedRow,
+    owedRow.splits.map((l) => (l.transferTo ? { ...l, transferTo: loan } : l)),
+  )
+  assert.ok(splittingProblem(offBudget, sctx))
+
+  // Anything else on those accounts is splitting's, as is a new row there.
+  const friendOpening = tx('opening', [entry(friend, food, 300)], {
+    isOpening: true,
+  })
+  assert.ok(splittingProblem(rowFromTransaction(friendOpening, friend), sctx))
+  assert.ok(splittingProblem(newRow('n', '2026-11-03', friend), sctx))
+  assert.ok(
+    splittingProblem(
+      { ...newRow('t', '2026-11-03', bank), transferTo: friend, amount: -5 },
+      sctx,
+    ),
+  )
+  assert.equal(splittingProblem(newRow('m', '2026-11-03', bank), sctx), null)
+  assert.equal(splittingProblem(lunchRow, sctx), null)
 }
 
 console.log('register: ok')

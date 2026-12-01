@@ -262,12 +262,56 @@ function amountsOf(
   ])
 }
 
+/**
+ * The expense's total: as typed, or in a group's 指定金額 with no total
+ * typed, what the members' parts add up to (ADR-146). A typed total is
+ * checked against the parts instead.
+ */
+export function totalOf(row: SplitRow, people: People): number | null {
+  if (row.total !== null) return row.total
+  if (row.settlement || friendOf(people) || row.method !== 'exact') return null
+  const parts = Object.values(row.amounts)
+  if (parts.length === 0) return null
+  return parts.reduce((a, n) => a + n, 0)
+}
+
+/** What the typed parts add up to (指定金額), else what each paid (多人付). */
+function partsSum(row: SplitRow, people: People): number | null {
+  if (row.settlement || friendOf(people)) return null
+  const sum = (r: Record<string, number>) => {
+    const ns = Object.values(r)
+    return ns.length === 0 ? null : ns.reduce((a, n) => a + n, 0)
+  }
+  const total = row.total
+  const amounts = row.method === 'exact' ? sum(row.amounts) : null
+  if (amounts !== null && amounts !== total) return amounts
+  const paid = row.payer === null ? sum(row.paid) : null
+  if (paid !== null && paid !== total) return paid
+  return amounts ?? paid
+}
+
+/**
+ * :sum: the expense's total set to what its parts add up to (a group's
+ * 指定金額, else what each paid), or why it cannot.
+ */
+export function sumPatch(
+  row: SplitRow,
+  people: People,
+): Pick<SplitRow, 'total'> | string {
+  if (friendOf(people)) return '和朋友分帳時，兩個人的份本來就加起來等於金額'
+  const sum = partsSum(row, people)
+  if (sum === null)
+    return ':sum 用在指定金額或多人付的分帳：把金額改成每個人填的總和'
+  if (sum <= 0) return '每個人填的加起來要大於 0'
+  return { total: sum }
+}
+
 /** Each participant's share, in member order, or null while it cannot be worked out. */
 export function sharesOf(
   row: SplitRow,
   people: People,
 ): Map<string, number> | null {
-  const total = row.total
+  const total = totalOf(row, people)
   if (!total || total <= 0) return null
   if (row.settlement) {
     const receiver = receiverOf(row, people)
@@ -314,7 +358,7 @@ export function paidBy(
   row: SplitRow,
   people: People,
 ): Map<string, number> | null {
-  const total = row.total
+  const total = totalOf(row, people)
   if (!total || total <= 0) return null
   if (row.payer) return new Map([[row.payer, total]])
   const friend = friendOf(people)
@@ -558,7 +602,7 @@ export function toSplitInput(
   row: SplitRow,
   people: People,
 ): SharedExpenseInput {
-  const total = row.total ?? 0
+  const total = totalOf(row, people) ?? 0
   const friend = friendOf(people)
   const paid = paidBy(row, people)
   const payers = paid
@@ -630,10 +674,24 @@ export function validateSplit(
   const friend = friendOf(people)
   if (!row.description.trim())
     return { field: 'description', message: '請輸入項目，例如：晚餐、計程車' }
-  if (!row.total || row.total <= 0)
-    return { field: 'amount', message: '請輸入金額' }
+  const total = totalOf(row, people)
+  if (!total || total <= 0)
+    return {
+      field: 'amount',
+      message:
+        !friend && !row.settlement && row.method === 'exact'
+          ? '請輸入金額，或在成員列填每個人的份（金額就是總和）'
+          : '請輸入金額',
+    }
   if (row.settlement && !row.payer)
     return { field: 'split', message: '還款只有一個人付' }
+  const money = (n: number) => formatAmount(n, ctx.minorUnits)
+  const sum = partsSum(row, people)
+  if (!friend && sum !== null && sum !== total)
+    return {
+      field: 'split',
+      message: `${row.method === 'exact' && Object.keys(row.amounts).length > 0 ? '每個人的份' : '每個人付的'}加起來 ${money(sum)}，金額是 ${money(total)}（:sum 把金額改成總和）`,
+    }
   if (!paidBy(row, people)) {
     return {
       field: 'split',
@@ -830,7 +888,8 @@ export function describeLine(
 ): string | null {
   const shares = sharesOf(row, people)
   const effects = effectsOf(row, people)
-  if (!shares || !effects || !row.total) return null
+  const total = totalOf(row, people)
+  if (!shares || !effects || !total) return null
   const money = (n: number) => formatAmount(n, minorUnits)
   const friend = friendOf(people)
   const parts: Array<string> = []
@@ -838,8 +897,8 @@ export function describeLine(
     const who = nameOf(people, friend)
     if (row.settlement) {
       return row.payer === people.me
-        ? `我還 ${who} ${money(row.total)}`
-        : `${who} 還我 ${money(row.total)}`
+        ? `我還 ${who} ${money(total)}`
+        : `${who} 還我 ${money(total)}`
     }
     const effect = effects.get(people.me) ?? 0
     parts.push(
@@ -850,7 +909,7 @@ export function describeLine(
     else parts.push('沒有誰欠誰')
   } else if (row.settlement && row.payer) {
     const to = receiverOf(row, people)
-    return `${nameOf(people, row.payer)} 還 ${to ? nameOf(people, to) : '?'} ${money(row.total)}`
+    return `${nameOf(people, row.payer)} 還 ${to ? nameOf(people, to) : '?'} ${money(total)}`
   } else {
     parts.push(
       [...shares]

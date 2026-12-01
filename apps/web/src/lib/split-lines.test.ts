@@ -6,12 +6,21 @@ import {
   choiceText,
   hasLines,
   needsLines,
+  splitFooter,
   splitLineLocked,
   splitLinePatch,
+  splitLineText,
   splitLineToggles,
   splitLines,
 } from './split-lines.ts'
-import { effectOf, sharesOf, toSplitInput, validateSplit } from './split.ts'
+import {
+  effectOf,
+  sharesOf,
+  sumPatch,
+  toSplitInput,
+  totalOf,
+  validateSplit,
+} from './split.ts'
 import type { People, SplitRow } from './split.ts'
 
 const group: People = {
@@ -69,7 +78,9 @@ assert.deepEqual(options.slice(0, 4), [
   '小明付・平分',
   '小明付・全算我',
 ])
-assert.ok(options.includes('小明付・指定金額'))
+// The parts' methods have no payer: who paid is typed in the lines.
+assert.deepEqual(options.slice(4, 7), ['指定金額', '比例', '份數'])
+assert.ok(!options.some((o) => o.endsWith('付・指定金額')))
 assert.ok(options.includes('我還小明') && options.includes('小明還我'))
 assert.ok(
   !options.some((o) => o.startsWith('多人付')),
@@ -105,11 +116,32 @@ assert.deepEqual(exact.amounts, { me: 500 })
 assert.equal(needsLines(exact, pair), true)
 const [meLine, mingLine] = splitLines(exact, pair, 0)
 assert.equal(mingLine.part, '500')
-assert.equal(mingLine.partDerived, true)
-assert.equal(meLine.showPaid, false, 'only when several paid')
 assert.equal(meLine.showShare, false, 'the part is the share')
-assert.match(splitLineLocked(exact, pair, 'ming', 'part') ?? '', /總額減掉/)
-assert.match(splitLineLocked(exact, pair, 'me', 'paid') ?? '', /誰付・怎麼分/)
+assert.equal(splitLineLocked(exact, pair, 'ming', 'part'), null)
+assert.equal(choiceText(exact, pair), '指定金額')
+assert.equal(exact.payer, 'me', 'the payer is kept')
+// Both lines show what each paid, and either may be typed.
+assert.equal(meLine.showPaid, true)
+assert.deepEqual(
+  splitLines(exact, pair, 0).map((l) => l.paid),
+  ['1,000', '0'],
+)
+assert.equal(splitLineLocked(exact, pair, 'ming', 'paid'), null)
+const hePaidAll = apply(
+  exact,
+  splitLinePatch(exact, pair, 'ming', 'paid', '1000', 0),
+)
+assert.equal(hePaidAll.payer, 'ming')
+assert.deepEqual(hePaidAll.amounts, exact.amounts, 'the parts stay')
+const shared = apply(
+  exact,
+  splitLinePatch(exact, pair, 'ming', 'paid', '400', 0),
+)
+assert.equal(shared.payer, null)
+assert.deepEqual(shared.paid, { me: 600 })
+assert.equal(choiceText(shared, pair), '指定金額')
+// An equal split's payer is the choice's.
+assert.match(splitLineLocked(p, pair, 'me', 'paid') ?? '', /誰付・怎麼分/)
 const seven = apply(exact, splitLinePatch(exact, pair, 'me', 'part', '700', 0))
 assert.deepEqual(Object.fromEntries(sharesOf(seven, pair) ?? []), {
   me: 700,
@@ -128,12 +160,67 @@ assert.equal(splitLines(thirty, pair, 0)[1].part, '70%')
 assert.equal(splitLines(thirty, pair, 0)[0].partHint, '%')
 assert.equal(splitLines(thirty, pair, 0)[0].showShare, true)
 
+// Either line may be typed: the friend's sets the caller's to the rest.
+const hisThree = apply(
+  exact,
+  splitLinePatch(exact, pair, 'ming', 'part', '300', 0),
+)
+assert.deepEqual(hisThree.amounts, { me: 700 })
+assert.equal(splitLines(hisThree, pair, 0)[1].part, '300')
+assert.match(
+  String(splitLinePatch(exact, pair, 'ming', 'part', '1200', 0)),
+  /超過/,
+)
+assert.match(
+  String(
+    splitLinePatch({ ...exact, total: null }, pair, 'ming', 'part', '300', 0),
+  ),
+  /先填/,
+)
+const hisTwenty = apply(pct, splitLinePatch(pct, pair, 'ming', 'part', '20', 0))
+assert.deepEqual(hisTwenty.weights, { me: 80 })
+assert.equal(splitLines(hisTwenty, pair, 0)[1].part, '20%')
+assert.match(
+  String(splitLinePatch(pct, pair, 'ming', 'part', '120', 0)),
+  /0 到 100/,
+)
+// Shares are each one's own.
+const shares = apply(p, choicePatch(p, pair, '我付・份數'))
+const twoShares = apply(
+  shares,
+  splitLinePatch(shares, pair, 'ming', 'part', '2', 0),
+)
+assert.deepEqual(twoShares.weights, { me: 1, ming: 2 })
+// What each paid, when both did: the friend's sets the caller's too.
+const both = line({
+  among: ['me', 'ming'],
+  total: 1000,
+  payer: null,
+  paid: { me: 600 },
+})
+assert.equal(splitLineLocked(both, pair, 'ming', 'paid'), null)
+assert.deepEqual(
+  apply(both, splitLinePatch(both, pair, 'ming', 'paid', '300', 0)).paid,
+  { me: 700 },
+)
+assert.equal(
+  apply(both, splitLinePatch(both, pair, 'ming', 'paid', '1000', 0)).payer,
+  'ming',
+  'one who paid it all is the payer',
+)
+
 // ---------- in a group
 
 let row = line()
 assert.equal(choiceText(row, group), '我付・平分')
 const gOptions = choiceOptions(row, group)
-assert.ok(gOptions.includes('多人付・份數'))
+assert.ok(gOptions.includes('多人付・平分'))
+// The parts' methods name no payer in a group either.
+assert.deepEqual(
+  gOptions.filter((o) => !o.includes('・') && !o.includes('還')),
+  ['指定金額', '比例', '份數'],
+)
+assert.ok(!gOptions.some((o) => o.endsWith('付・份數')))
 assert.ok(gOptions.includes('小明還小華'))
 assert.ok(!gOptions.some((o) => o.includes('全算')), '全算 is for a friend')
 assert.equal(hasLines(row, group), true, 'members in or out of 平分')
@@ -202,5 +289,122 @@ assert.equal(row.payer, 'ming')
 assert.equal(row.receiver, 'hua')
 assert.equal(effectOf(row, group), 0)
 assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
+
+// ---------- a group's 指定金額: no total typed is the parts' sum (ADR-146)
+{
+  let r = line({ total: null })
+  r = apply(r, choicePatch(r, group, '指定金額'))
+  assert.equal(r.payer, 'me', 'who paid is kept')
+  assert.equal(choiceText(r, group), '指定金額')
+  r = apply(r, splitLinePatch(r, group, 'me', 'part', '400', 0))
+  r = apply(r, splitLinePatch(r, group, 'ming', 'part', '300', 0))
+  r = apply(r, splitLinePatch(r, group, 'hua', 'part', '200', 0))
+  assert.equal(r.total, null)
+  assert.equal(totalOf(r, group), 900)
+  assert.equal(effectOf(r, group), 500)
+  // Only the account and category are left to say.
+  assert.equal(validateSplit(r, ctx, group)?.field, 'account')
+  assert.equal(toSplitInput(r, group).total, 900)
+  // A typed total is checked; :sum sets it to the parts' sum.
+  const typed = { ...r, total: 1000 }
+  assert.match(validateSplit(typed, ctx, group)?.message ?? '', /:sum/)
+  assert.deepEqual(sumPatch(typed, group), { total: 900 })
+  assert.equal(typeof sumPatch(line(), group), 'string', 'nothing to add up')
+  assert.equal(typeof sumPatch(line(), pair), 'string', 'not with a friend')
+  // Who paid is typed in the lines: another's payment comes off the payer's.
+  assert.equal(splitLineLocked(r, group, 'ming', 'paid'), null)
+  const twoPaid = apply(r, splitLinePatch(r, group, 'ming', 'paid', '300', 0))
+  assert.equal(twoPaid.payer, null)
+  assert.deepEqual(twoPaid.paid, { me: 600, ming: 300 })
+  assert.equal(effectOf(twoPaid, group), 200)
+  const his = apply(
+    twoPaid,
+    splitLinePatch(twoPaid, group, 'me', 'paid', '', 0),
+  )
+  // The total is the parts'; what each paid must come to it.
+  assert.match(validateSplit(his, ctx, group)?.message ?? '', /每個人付的/)
+  const all = apply(
+    twoPaid,
+    splitLinePatch(twoPaid, group, 'ming', 'paid', '900', 0),
+  )
+  assert.equal(all.payer, null, 'me still said 600')
+  // An equal split's payer is still the choice's.
+  assert.match(
+    splitLineLocked(line(), group, 'ming', 'paid') ?? '',
+    /誰付・怎麼分/,
+  )
+}
+
+// What each paid shows as typed while it does not add up yet.
+{
+  let r = line({ total: 500 })
+  r = apply(r, choicePatch(r, group, '多人付・平分'))
+  r = apply(r, splitLinePatch(r, group, 'me', 'paid', '200', 0))
+  assert.deepEqual(
+    splitLines(r, group, 0).map((l) => l.paid),
+    ['200', '', ''],
+  )
+  assert.equal(splitLineText(r, group, 'me', 'paid', 0), '200')
+  r = apply(r, splitLinePatch(r, group, 'ming', 'paid', '100', 0))
+  assert.deepEqual(
+    splitLines(r, group, 0).map((l) => l.paid),
+    ['200', '100', ''],
+  )
+  // 指定金額 with no total yet: the payer is shown once the parts say it.
+  let x = line({ total: null })
+  x = apply(x, choicePatch(x, group, '指定金額'))
+  x = apply(x, splitLinePatch(x, group, 'ming', 'paid', '300', 0))
+  assert.deepEqual(
+    splitLines(x, group, 0).map((l) => l.paid),
+    ['', '300', ''],
+  )
+}
+
+// The 合計 line: what is left to fill in, and the total the parts say.
+{
+  const foot = (r: SplitRow) => {
+    const v = splitFooter(r, group, 0)
+    assert.ok(v)
+    return v
+  }
+  let r = line({ total: 500 })
+  r = apply(r, choicePatch(r, group, '多人付・平分'))
+  r = apply(r, splitLinePatch(r, group, 'me', 'paid', '200', 0))
+  let f = foot(r)
+  assert.equal(f.paid, '還差 300')
+  assert.equal(f.paidTitle, '每個人付的加起來 200，要 500')
+  assert.equal(f.paidTally, 'short')
+  assert.equal(f.fix, 200)
+  assert.equal(f.fixFrom, 'paid')
+  r = apply(r, splitLinePatch(r, group, 'ming', 'paid', '300', 0))
+  f = foot(r)
+  assert.equal(f.paidTally, 'even')
+  assert.equal(f.fix, null)
+
+  let x = line({ total: 1000 })
+  x = apply(x, choicePatch(x, group, '指定金額'))
+  x = apply(x, splitLinePatch(x, group, 'me', 'part', '400', 0))
+  x = apply(x, splitLinePatch(x, group, 'ming', 'part', '700', 0))
+  f = foot(x)
+  assert.equal(f.part, '多了 100')
+  assert.equal(f.partTitle, '每個人的份加起來 1,100，要 1,000')
+  assert.equal(f.partTally, 'over')
+  assert.equal(f.fix, 1100)
+  assert.equal(f.fixFrom, 'parts')
+  assert.equal(f.paid, '', 'one paid it all')
+  // No total typed: the parts are the total, nothing to fix.
+  f = foot({ ...x, total: null })
+  assert.equal(f.part, '1,100')
+  assert.equal(f.fix, null)
+
+  let pc = line({ total: 900 })
+  pc = apply(pc, choicePatch(pc, group, '比例'))
+  pc = apply(pc, splitLinePatch(pc, group, 'me', 'part', '60', 0))
+  assert.equal(foot(pc).part, '還差 40%')
+
+  // Nothing adds up per member: no 合計; with a friend never.
+  assert.equal(splitFooter(line(), group, 0), null)
+  assert.equal(splitFooter(exact, pair, 0), null)
+}
 
 console.log('split-lines: ok')

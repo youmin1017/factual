@@ -1,6 +1,6 @@
 import { formatAmount } from './money.ts'
 import { evalAmount } from './register.ts'
-import { nameOf, paidBy, receiverOf, sharesOf } from './split.ts'
+import { nameOf, paidBy, receiverOf, sharesOf, totalOf } from './split.ts'
 import type { People, SplitMethod, SplitRow } from './split.ts'
 
 // How a shared expense is split (ADR-142, ADR-144). One cell says who paid
@@ -11,7 +11,14 @@ import type { People, SplitMethod, SplitRow } from './split.ts'
 // typed (指定金額, 比例, 份數, a group's members in or out of 平分, what
 // each paid when several did), they are lines under the expense's line
 // (ADR-110), one per member, each with one cell to type in: the part under
-// 誰付・怎麼分, and what they paid under 金額 only when several paid.
+// 誰付・怎麼分, and what they paid under 金額 when several paid or the parts
+// are typed. 指定金額, 比例 and 份數 are choices without a payer (ADR-145,
+// ADR-146): who paid is typed in the lines' 金額 cells, and picking one
+// keeps who paid. A group's 指定金額 with no total typed totals its parts.
+// With a friend only the caller's amount,
+// percentage and payment are kept (the friend's are the rest), but either
+// line may be typed: the friend's sets the caller's to the rest of the
+// total, or of 100%.
 // Whether the parts add up is checked at :w (validateSplit), as any other
 // problem. Pure, tested with node.
 
@@ -32,8 +39,6 @@ export interface SplitLineView {
   /** What an empty cell says, muted: what to type there. */
   paidHint: string
   partHint: string
-  /** The part is worked out (a friend's: the rest), not typed. */
-  partDerived: boolean
 }
 
 const methodLabels: Record<SplitMethod, string> = {
@@ -96,6 +101,9 @@ export function choiceText(row: SplitRow, people: People): string {
       : `${nameOf(people, row.payer)}還款`
   }
   const who = payerWord(people, row.payer)
+  // Where the parts are typed, who paid is in the lines (ADR-145, ADR-146).
+  if (row.method !== 'equal' && !bearsAll(row, people))
+    return methodLabels[row.method]
   if (bearsAll(row, people))
     return `${who}${DOT}${wayText(people, row.payer, 'all')}`
   if (row.method === 'equal' && !friendOf(people)) {
@@ -113,14 +121,11 @@ function choices(
   const friend = friendOf(people)
   const everyone = lineMembers(people)
   const out: Array<[string, () => Partial<SplitRow>]> = []
-  const ways: Array<Way> = friend
-    ? ['equal', 'all', 'exact', 'percent', 'shares']
-    : ['equal', 'exact', 'percent', 'shares']
   // With a friend: 我付・平分, 我付・全算小明, then the friend's, then the rest.
   const payers: Array<string | null> = [...everyone]
   // 多人付 only in a group, or on a line that already has it.
   if (!friend || (row.payer === null && !row.settlement)) payers.push(null)
-  const first: Array<Way> = friend ? ['equal', 'all'] : ways
+  const first: Array<Way> = friend ? ['equal', 'all'] : ['equal']
   for (const payer of payers)
     for (const way of first)
       if (!(way === 'all' && payer === null))
@@ -128,13 +133,10 @@ function choices(
           `${payerWord(people, payer)}${DOT}${wayText(people, payer, way)}`,
           () => expensePatch(row, people, payer, way),
         ])
-  if (friend)
-    for (const payer of payers)
-      for (const way of ['exact', 'percent', 'shares'] as const)
-        out.push([
-          `${payerWord(people, payer)}${DOT}${methodLabels[way]}`,
-          () => expensePatch(row, people, payer, way),
-        ])
+  // The parts' methods keep who paid; it is typed in the lines' 金額 cells.
+  const keep = row.settlement ? people.me : row.payer
+  for (const way of ['exact', 'percent', 'shares'] as const)
+    out.push([methodLabels[way], () => expensePatch(row, people, keep, way)])
   for (const from of everyone)
     for (const to of everyone)
       if (from !== to)
@@ -154,6 +156,26 @@ function choices(
   return out
 }
 
+/**
+ * 小明付・指定金額 and the like still read as typed, though not listed: the
+ * method with that payer.
+ */
+function aliases(
+  row: SplitRow,
+  people: People,
+): Array<[string, () => Partial<SplitRow>]> {
+  const payers: Array<string | null> = lineMembers(people)
+  if (!friendOf(people)) payers.push(null)
+  return payers.flatMap((payer) =>
+    (['exact', 'percent', 'shares'] as const).map(
+      (way): [string, () => Partial<SplitRow>] => [
+        `${payerWord(people, payer)}${DOT}${methodLabels[way]}`,
+        () => expensePatch(row, people, payer, way),
+      ],
+    ),
+  )
+}
+
 /** The 誰付・怎麼分 cell's choices. */
 export function choiceOptions(row: SplitRow, people: People): Array<string> {
   return choices(row, people).map(([text]) => text)
@@ -168,7 +190,9 @@ export function choicePatch(
   const key = (t: string) => t.replace(/[\s・·.]/g, '')
   const value = key(text)
   if (value === key(choiceText(row, people))) return {}
-  const found = choices(row, people).find(([t]) => key(t) === value)
+  const found =
+    choices(row, people).find(([t]) => key(t) === value) ??
+    aliases(row, people).find(([t]) => key(t) === value)
   if (!found) return '請從清單選，例如：我付・平分、小明付・全算我、我還小明'
   return found[1]()
 }
@@ -258,22 +282,53 @@ function partOf(
   }
 }
 
+/**
+ * Whether what each paid is typed in the lines: when several paid, and with
+ * a friend wherever the parts are typed (the choice says no payer).
+ */
+function paidInLines(row: SplitRow, people: People): boolean {
+  if (row.settlement) return false
+  if (row.payer === null) return true
+  return row.method !== 'equal' && !bearsAll(row, people)
+}
+
+/**
+ * What a member is said to have paid: as typed, also while the payments do
+ * not add up yet (members are filled one by one, checked at :w); null where
+ * nothing says.
+ */
+function paidAmount(row: SplitRow, people: People, id: string): number | null {
+  const friend = friendOf(people)
+  const valid = paidBy(row, people)
+  if (valid) return valid.get(id) ?? (friend ? 0 : null)
+  const total = totalOf(row, people)
+  if (row.payer !== null) return row.payer === id ? total : null
+  if (friend) {
+    const mine = row.paid[people.me] as number | undefined
+    if (mine === undefined) return null
+    if (id === people.me) return mine
+    return total === null ? null : total - mine
+  }
+  return id in row.paid ? row.paid[id] : null
+}
+
+function amountText(n: number | null, minorUnits: number): string {
+  return n === null ? '' : formatAmount(n, minorUnits)
+}
+
 /** The member lines of an expense line. */
 export function splitLines(
   row: SplitRow,
   people: People,
   minorUnits: number,
 ): Array<SplitLineView> {
-  const paid = paidBy(row, people)
   const shares = sharesOf(row, people)
   const friend = friendOf(people)
-  const several = row.payer === null
+  const several = paidInLines(row, people)
   return lineMembers(people).map((id) => {
     let part = partOf(row, people, id, minorUnits)
     // A friend's part is the rest of the caller's.
-    const derived =
-      friend === id && (row.method === 'exact' || row.method === 'percent')
-    if (derived) {
+    if (friend === id && (row.method === 'exact' || row.method === 'percent')) {
       // The caller may not have typed theirs yet.
       const mine = (
         row.method === 'exact' ? row.amounts[people.me] : row.weights[people.me]
@@ -286,10 +341,7 @@ export function splitLines(
     return {
       member: id,
       name: nameOf(people, id),
-      paid:
-        several && paid?.get(id)
-          ? formatAmount(paid.get(id) ?? 0, minorUnits)
-          : '',
+      paid: several ? amountText(paidAmount(row, people, id), minorUnits) : '',
       showPaid: several,
       part,
       share: shares?.has(id)
@@ -300,7 +352,6 @@ export function splitLines(
       partHint: { equal: '', exact: '金額', percent: '%', shares: '份數' }[
         row.method
       ],
-      partDerived: derived,
     }
   })
 }
@@ -309,22 +360,14 @@ export function splitLines(
 export function splitLineLocked(
   row: SplitRow,
   people: People,
-  member: string,
+  _member: string,
   field: SplitLineField,
 ): string | null {
   const friend = friendOf(people)
   if (field === 'paid') {
-    if (row.payer !== null)
+    if (!paidInLines(row, people))
       return `${payerWord(people, row.payer)}全部：要改在這一筆的「誰付・怎麼分」選`
-    if (friend && member === friend)
-      return `${nameOf(people, friend)}付的是總額減掉我付的`
     return null
-  }
-  if (friend && member === friend) {
-    if (row.method === 'exact')
-      return `${nameOf(people, friend)}的份是總額減掉我的份`
-    if (row.method === 'percent')
-      return `${nameOf(people, friend)}的比例是 100% 減掉我的`
   }
   if (friend && row.method === 'equal') return '兩個人平分'
   return null
@@ -366,19 +409,41 @@ export function splitLinePatch(
   const locked = splitLineLocked(row, people, member, field)
   if (locked) return locked
   const value = text.trim()
+  if (friendOf(people)) {
+    const rest = friendPatch(row, people, member, field, value, minorUnits)
+    if (rest) return rest
+  }
   if (field === 'paid') {
-    const paid = { ...row.paid }
+    const total = totalOf(row, people)
+    const payer = row.payer
+    // One who paid it all paid the total; what another is said to have
+    // paid comes off theirs.
+    const paid =
+      payer === null
+        ? { ...row.paid }
+        : total !== null
+          ? { [payer]: total }
+          : {}
     if (value === '') delete paid[member]
     else {
       const n = evalAmount(value, minorUnits)
       if (n === null || n < 0) return '付了多少？例如 300 或 120+80'
       paid[member] = n
     }
+    if (payer !== null && member !== payer && total !== null) {
+      const others = Object.entries(paid)
+        .filter(([id]) => id !== payer)
+        .reduce((a, [, n]) => a + n, 0)
+      paid[payer] = Math.max(0, total - others)
+    }
     // One who paid it all is the payer.
     const ids = Object.keys(paid).filter((id) => paid[id] > 0)
-    if (ids.length === 1 && row.total !== null && paid[ids[0]] === row.total)
+    if (ids.length === 1 && total !== null && paid[ids[0]] === total)
       return { payer: ids[0], paid: {} }
-    return { payer: null, paid }
+    return {
+      payer: null,
+      paid: Object.fromEntries(Object.entries(paid).filter(([, n]) => n > 0)),
+    }
   }
   switch (row.method) {
     case 'equal': {
@@ -412,5 +477,141 @@ export function splitLinePatch(
       }
       return { weights }
     }
+  }
+}
+
+/**
+ * With a friend, the caller's amount, percentage or payment from what is
+ * typed on either line (the other one's is the rest); null where the cell
+ * is not one of those.
+ */
+function friendPatch(
+  row: SplitRow,
+  people: People,
+  member: string,
+  field: SplitLineField,
+  value: string,
+  minorUnits: number,
+): Partial<SplitRow> | string | null {
+  const mine = member === people.me
+  if (field === 'part' && row.method === 'percent') {
+    if (value === '') return { weights: {} }
+    const n = Number(value.replace(/%$/, ''))
+    if (!Number.isFinite(n) || n < 0 || n > 100) return '比例是 0 到 100'
+    return {
+      weights: { [people.me]: mine ? n : Math.round((100 - n) * 100) / 100 },
+    }
+  }
+  if (field === 'part' && row.method !== 'exact') return null
+  if (value === '')
+    return field === 'part' ? { amounts: {} } : { payer: null, paid: {} }
+  const n = evalAmount(value, minorUnits)
+  if (n === null || n < 0)
+    return field === 'part'
+      ? '份是多少？例如 300'
+      : '付了多少？例如 300 或 120+80'
+  if (!mine && row.total === null) return '先填這一筆的金額，才算得出我的'
+  if (row.total !== null && n > row.total) return '超過這一筆的金額了'
+  const own = mine ? n : (row.total ?? 0) - n
+  if (field === 'part') return { amounts: { [people.me]: own } }
+  // One who paid it all is the payer.
+  if (row.total !== null && own === row.total)
+    return { payer: people.me, paid: {} }
+  if (row.total !== null && own === 0) return { payer: people.friend, paid: {} }
+  return { payer: null, paid: { [people.me]: own } }
+}
+
+/** How a typed amount stands against what it should come to. */
+export type Tally = 'short' | 'over' | 'even' | null
+
+/**
+ * The 合計 line under a group expense's member lines (ADR-147): shown
+ * only; a total the parts say is offered in the expense's 金額 cell.
+ */
+export interface SplitFooterView {
+  /** What each paid, against the total (還差 300); empty when one paid it all. */
+  paid: string
+  paidTally: Tally
+  /** The sums behind `paid`, for its tooltip. */
+  paidTitle: string
+  /** The parts (指定金額, 比例), against the total or 100%. */
+  part: string
+  partTally: Tally
+  partTitle: string
+  /** The total the parts say (:sum), when the typed one is not it. */
+  fix: number | null
+  /** What `fix` adds up: the members' parts, or what each paid. */
+  fixFrom: 'parts' | 'paid' | null
+}
+
+/**
+ * A group expense's 合計 line: what is left to fill in as members are
+ * typed, and the total to set when the parts say another one. Null where
+ * nothing per member adds up (with a friend the two sides always do).
+ */
+export function splitFooter(
+  row: SplitRow,
+  people: People,
+  minorUnits: number,
+): SplitFooterView | null {
+  if (friendOf(people) || row.settlement) return null
+  const several = row.payer === null
+  const exact = row.method === 'exact'
+  const percent = row.method === 'percent'
+  if (!several && !exact && !percent) return null
+  const sum = (r: Record<string, number>) =>
+    Object.values(r).reduce((a, n) => a + n, 0)
+  const money = (n: number) => formatAmount(n, minorUnits)
+  // Short enough for its column (還差 1,850); the sums in the tooltip.
+  type Shown = [string, Tally, string]
+  const tally = (
+    have: number,
+    want: number | null,
+    show: (n: number) => string,
+    of: string,
+  ): Shown => {
+    const title = `${of}加起來 ${show(have)}`
+    if (want === null) return [show(have), null, title]
+    const against = `${title}，要 ${show(want)}`
+    if (have === want) return ['剛好', 'even', against]
+    return have < want
+      ? [`還差 ${show(want - have)}`, 'short', against]
+      : [`多了 ${show(have - want)}`, 'over', against]
+  }
+  const none: Shown = ['', null, '']
+  const total = totalOf(row, people)
+  const [paid, paidTally, paidTitle] = several
+    ? tally(sum(row.paid), total, money, '每個人付的')
+    : none
+  const amounts = sum(row.amounts)
+  const hasAmounts = Object.keys(row.amounts).length > 0
+  const pct = (n: number) => `${Math.round(n * 100) / 100}%`
+  const [part, partTally, partTitle] = exact
+    ? !hasAmounts
+      ? none
+      : tally(amounts, row.total, money, '每個人的份')
+    : percent
+      ? tally(sum(row.weights), 100, pct, '比例')
+      : none
+  let fix: number | null = null
+  let fixFrom: SplitFooterView['fixFrom'] = null
+  if (row.total !== null) {
+    if (exact && hasAmounts) {
+      if (amounts > 0 && amounts !== row.total)
+        [fix, fixFrom] = [amounts, 'parts']
+    } else if (several) {
+      const p = sum(row.paid)
+      if (p > 0 && p !== row.total) [fix, fixFrom] = [p, 'paid']
+    }
+  }
+  return {
+    paid,
+    paidTally,
+    paidTitle,
+    part,
+    partTally,
+    partTitle,
+    fix,
+    fixFrom,
   }
 }

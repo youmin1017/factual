@@ -142,6 +142,7 @@ function RegisterPage() {
         // Friend accounts move only through shared expenses (ADR-106):
         // shown by name, never offered for an entry.
         closed: a.closed || splittingKind(a.kind),
+        splitting: a.kind === 'friend' || a.kind === 'suspense' ? a.kind : null,
       },
     ]),
   )
