@@ -1,6 +1,7 @@
 -- name: ListRegisterTransactions :many
 -- Transactions with an entry on the account, oldest first.
-select t.id, t.date, t.payee_id, p.name as payee_name, t.note, t.needs_review, t.is_opening, t.shared_expense_id
+select t.id, t.date, t.payee_id, p.name as payee_name, t.note, t.needs_review, t.is_opening, t.shared_expense_id,
+       t.anchor_balance
   from transactions t
   left join payees p on p.id = t.payee_id
  where t.budget_id = $1
@@ -19,7 +20,9 @@ select e.id, e.transaction_id, e.account_id, e.category_id, e.amount, e.memo, e.
 -- Every account of the budget, for validating entries. Friend and suspense
 -- accounts (byHand false) change only through splitting (ADR-106).
 select id, on_budget, (closed_at is not null)::boolean as closed,
-       (kind not in ('friend', 'suspense'))::boolean as by_hand
+       (kind not in ('friend', 'suspense'))::boolean as by_hand,
+       -- A balance is kept by hand (ADR-150) on these; loans align (ADR-098).
+       (kind in ('cash', 'bank', 'credit_card', 'investment'))::boolean as anchorable
   from accounts
  where budget_id = $1;
 
@@ -38,7 +41,12 @@ select id, is_system from categories where budget_id = $1;
 
 -- name: GetTransactionOwners :many
 -- The budget of each existing transaction among the ids.
-select id, budget_id, is_opening, shared_expense_id from transactions where id = any(sqlc.arg(ids)::uuid[]);
+select id, budget_id, is_opening, shared_expense_id, anchor_balance from transactions where id = any(sqlc.arg(ids)::uuid[]);
+
+-- name: SetTransactionAnchor :exec
+-- The balance the transaction keeps (ADR-150); its amount follows on commit.
+update transactions set anchor_balance = sqlc.narg(anchor_balance)
+ where budget_id = sqlc.arg(budget_id) and id = sqlc.arg(id);
 
 -- name: UpsertPayee :one
 insert into payees (budget_id, name) values ($1, $2)
@@ -64,7 +72,8 @@ delete from transactions where budget_id = $1 and id = $2;
 -- name: ListScopeTransactions :many
 -- Transactions with an entry on an account in the scope (on_budget null:
 -- every account), oldest first.
-select t.id, t.date, t.payee_id, p.name as payee_name, t.note, t.needs_review, t.is_opening, t.shared_expense_id
+select t.id, t.date, t.payee_id, p.name as payee_name, t.note, t.needs_review, t.is_opening, t.shared_expense_id,
+       t.anchor_balance
   from transactions t
   left join payees p on p.id = t.payee_id
  where t.budget_id = sqlc.arg(budget_id)

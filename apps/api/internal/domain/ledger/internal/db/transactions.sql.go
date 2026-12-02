@@ -45,7 +45,7 @@ func (q *Queries) DeleteTransaction(ctx context.Context, arg DeleteTransactionPa
 }
 
 const getTransactionOwners = `-- name: GetTransactionOwners :many
-select id, budget_id, is_opening, shared_expense_id from transactions where id = any($1::uuid[])
+select id, budget_id, is_opening, shared_expense_id, anchor_balance from transactions where id = any($1::uuid[])
 `
 
 type GetTransactionOwnersRow struct {
@@ -53,6 +53,7 @@ type GetTransactionOwnersRow struct {
 	BudgetID        uuid.UUID
 	IsOpening       bool
 	SharedExpenseID uuid.NullUUID
+	AnchorBalance   pgtype.Int8
 }
 
 // The budget of each existing transaction among the ids.
@@ -70,6 +71,7 @@ func (q *Queries) GetTransactionOwners(ctx context.Context, ids []uuid.UUID) ([]
 			&i.BudgetID,
 			&i.IsOpening,
 			&i.SharedExpenseID,
+			&i.AnchorBalance,
 		); err != nil {
 			return nil, err
 		}
@@ -83,16 +85,19 @@ func (q *Queries) GetTransactionOwners(ctx context.Context, ids []uuid.UUID) ([]
 
 const listAccountRefs = `-- name: ListAccountRefs :many
 select id, on_budget, (closed_at is not null)::boolean as closed,
-       (kind not in ('friend', 'suspense'))::boolean as by_hand
+       (kind not in ('friend', 'suspense'))::boolean as by_hand,
+       -- A balance is kept by hand (ADR-150) on these; loans align (ADR-098).
+       (kind in ('cash', 'bank', 'credit_card', 'investment'))::boolean as anchorable
   from accounts
  where budget_id = $1
 `
 
 type ListAccountRefsRow struct {
-	ID       uuid.UUID
-	OnBudget bool
-	Closed   bool
-	ByHand   bool
+	ID         uuid.UUID
+	OnBudget   bool
+	Closed     bool
+	ByHand     bool
+	Anchorable bool
 }
 
 // Every account of the budget, for validating entries. Friend and suspense
@@ -111,6 +116,7 @@ func (q *Queries) ListAccountRefs(ctx context.Context, budgetID uuid.UUID) ([]Li
 			&i.OnBudget,
 			&i.Closed,
 			&i.ByHand,
+			&i.Anchorable,
 		); err != nil {
 			return nil, err
 		}
@@ -206,7 +212,8 @@ func (q *Queries) ListRegisterEntries(ctx context.Context, arg ListRegisterEntri
 }
 
 const listRegisterTransactions = `-- name: ListRegisterTransactions :many
-select t.id, t.date, t.payee_id, p.name as payee_name, t.note, t.needs_review, t.is_opening, t.shared_expense_id
+select t.id, t.date, t.payee_id, p.name as payee_name, t.note, t.needs_review, t.is_opening, t.shared_expense_id,
+       t.anchor_balance
   from transactions t
   left join payees p on p.id = t.payee_id
  where t.budget_id = $1
@@ -228,6 +235,7 @@ type ListRegisterTransactionsRow struct {
 	NeedsReview     bool
 	IsOpening       bool
 	SharedExpenseID uuid.NullUUID
+	AnchorBalance   pgtype.Int8
 }
 
 // Transactions with an entry on the account, oldest first.
@@ -249,6 +257,7 @@ func (q *Queries) ListRegisterTransactions(ctx context.Context, arg ListRegister
 			&i.NeedsReview,
 			&i.IsOpening,
 			&i.SharedExpenseID,
+			&i.AnchorBalance,
 		); err != nil {
 			return nil, err
 		}
@@ -319,7 +328,8 @@ func (q *Queries) ListScopeEntries(ctx context.Context, arg ListScopeEntriesPara
 }
 
 const listScopeTransactions = `-- name: ListScopeTransactions :many
-select t.id, t.date, t.payee_id, p.name as payee_name, t.note, t.needs_review, t.is_opening, t.shared_expense_id
+select t.id, t.date, t.payee_id, p.name as payee_name, t.note, t.needs_review, t.is_opening, t.shared_expense_id,
+       t.anchor_balance
   from transactions t
   left join payees p on p.id = t.payee_id
  where t.budget_id = $1
@@ -345,6 +355,7 @@ type ListScopeTransactionsRow struct {
 	NeedsReview     bool
 	IsOpening       bool
 	SharedExpenseID uuid.NullUUID
+	AnchorBalance   pgtype.Int8
 }
 
 // Transactions with an entry on an account in the scope (on_budget null:
@@ -367,6 +378,7 @@ func (q *Queries) ListScopeTransactions(ctx context.Context, arg ListScopeTransa
 			&i.NeedsReview,
 			&i.IsOpening,
 			&i.SharedExpenseID,
+			&i.AnchorBalance,
 		); err != nil {
 			return nil, err
 		}
@@ -444,6 +456,23 @@ func (q *Queries) MarkReviewed(ctx context.Context, arg MarkReviewedParams) (int
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const setTransactionAnchor = `-- name: SetTransactionAnchor :exec
+update transactions set anchor_balance = $1
+ where budget_id = $2 and id = $3
+`
+
+type SetTransactionAnchorParams struct {
+	AnchorBalance pgtype.Int8
+	BudgetID      uuid.UUID
+	ID            uuid.UUID
+}
+
+// The balance the transaction keeps (ADR-150); its amount follows on commit.
+func (q *Queries) SetTransactionAnchor(ctx context.Context, arg SetTransactionAnchorParams) error {
+	_, err := q.db.Exec(ctx, setTransactionAnchor, arg.AnchorBalance, arg.BudgetID, arg.ID)
+	return err
 }
 
 const setTransactionOccurrence = `-- name: SetTransactionOccurrence :execrows

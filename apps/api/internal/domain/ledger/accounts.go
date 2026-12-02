@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"factual/apps/api/internal/api"
 	"factual/apps/api/internal/domain/ledger/internal/db"
@@ -98,7 +99,7 @@ func (h *Handlers) CreateAccount(ctx context.Context, req api.CreateAccountReque
 			return err
 		}
 		return createOpening(ctx, q, req.BudgetId, id, onBudget, b.OpeningBalance, b.OpeningDate.Time,
-			uuid.NullUUID{UUID: caller, Valid: true})
+			uuid.NullUUID{UUID: caller, Valid: true}, pgtype.Int8{Int64: b.OpeningBalance, Valid: anchorableKind(b.Kind)})
 	})
 	if err != nil {
 		return nil, apperr.FromDB(err)

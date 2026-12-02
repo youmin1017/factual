@@ -2568,6 +2568,11 @@ export interface components {
       /** @description The opening balance of an account. */
       isOpening: boolean
       /**
+       * Format: int64
+       * @description The account's balance this transaction keeps (ADR-150): at the start of its day for an opening balance, at the end of it for a balance adjustment (餘額調整). Its one entry's amount is derived from it, so transactions dated before it do not change that balance.
+       */
+      anchorBalance?: number | null
+      /**
        * Format: uuid
        * @description The shared expense this transaction was generated from (ADR-035); it is changed on the friend's page, not in the register.
        */
@@ -2818,6 +2823,11 @@ export interface components {
       note: string
       entries: components['schemas']['EntryInput'][]
       occurrence?: components['schemas']['ScheduledOccurrence']
+      /**
+       * Format: int64
+       * @description The balance the transaction keeps (ADR-150): makes it an opening balance's or a balance adjustment's, with one entry on a cash, bank, credit card or investment account (on a budget account in the opening-balance category, set by the server). Left out, a transaction that keeps a balance keeps the one it has. The entry's amount is computed when saved.
+       */
+      anchorBalance?: number | null
     }
     TransactionBatch: {
       upserts: components['schemas']['TransactionInput'][]

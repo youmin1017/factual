@@ -436,7 +436,7 @@ export function scheduleFromRow(
   id: string,
   today: string,
 ): { input: ScheduleInput; first: string } | string {
-  if (row.locked === 'opening') return '期初餘額不能變成排程'
+  if (row.locked === 'opening') return '期初餘額和餘額調整不能變成排程'
   if (row.splits || row.locked === 'foreign') {
     return '拆分的交易還不能變成排程'
   }
@@ -497,7 +497,7 @@ export function installmentPlan(
   today: string,
 ): InstallmentPlan | string {
   if (!Number.isInteger(n) || n < 2 || n > 120) return '期數是 2 到 120'
-  if (row.locked === 'opening') return '期初餘額不能分期'
+  if (row.locked === 'opening') return '期初餘額和餘額調整不能分期'
   if (row.splits || row.locked === 'foreign') return '拆分的交易不能分期'
   if (row.transferTo) return '轉帳不能分期'
   if (row.amount >= 0) return '只有支出可以分期'

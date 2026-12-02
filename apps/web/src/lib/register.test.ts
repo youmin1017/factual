@@ -1,12 +1,16 @@
 // Run with `pnpm test`; dependency-free like money.test.ts.
 import assert from 'node:assert/strict'
 import {
+  adjustmentRow,
+  anchorOf,
   bufferRows,
   categoryMode,
   evalAmount,
   findCategory,
   foreignAccount,
   formatDate,
+  isAdjustment,
+  isBlankNew,
   matchScore,
   newRow,
   parseDate,
@@ -170,6 +174,16 @@ assert.equal(
   validateRow({ ...newRow('x', '2026-11-01', bank), amount: 0 }, ctx),
   null,
 )
+
+// A new row with only its date (and account) set is not saved (ADR-149).
+const blank = newRow('b', '2026-11-01', bank)
+assert.equal(isBlankNew(blank), true)
+assert.equal(isBlankNew({ ...blank, date: '2026-10-05' }), true)
+assert.equal(isBlankNew({ ...blank, payee: '全聯' }), false)
+assert.equal(isBlankNew({ ...blank, amount: -1 }), false)
+assert.equal(isBlankNew({ ...blank, note: '備註' }), false)
+assert.equal(isBlankNew({ ...blank, categoryId: food }), false)
+assert.equal(isBlankNew({ ...blank, transferTo: loan }), false)
 assert.equal(
   toInput(
     { ...newRow('x', '2026-11-01', loan), categoryId: food, amount: 5 },
@@ -291,6 +305,78 @@ assert.deepEqual(
   ]),
   [-8640, -15370, -13640],
 )
+
+// ---------- kept balances (ADR-150)
+{
+  const withPool: Context = {
+    ...ctx,
+    categories: new Map([
+      [
+        'pool',
+        {
+          id: 'pool',
+          path: '期初餘額',
+          name: '期初餘額',
+          kind: 'income',
+          archived: false,
+          isSystem: true,
+        },
+      ],
+    ]),
+  }
+  // An opening balance keeps a balance; typing another amount moves it.
+  const kept = rowFromTransaction(
+    tx('k', [entry(bank, 'pool', 54000)], {
+      date: '2026-11-01',
+      isOpening: true,
+      anchorBalance: 50000,
+    }),
+    bank,
+  )
+  assert.equal(kept.locked, 'opening')
+  assert.equal(anchorOf(kept), 50000)
+  assert.equal(isAdjustment(kept), false)
+  assert.equal(toInput(kept, withPool).anchorBalance, 50000)
+  assert.equal(rowStatus(kept, withPool), 'clean')
+  assert.equal(
+    toInput({ ...kept, amount: 55000 }, withPool).anchorBalance,
+    51000,
+  )
+  // A transaction keeping nothing sends no balance.
+  assert.equal(toInput(lunchRow, ctx).anchorBalance, undefined)
+
+  // :balance makes the balance at the day's end what it says, in the pool's
+  // category on a budget account, from the rows of that account up to then.
+  const account = [
+    { ...newRow('c', '2026-11-12', bank), amount: -100 },
+    { ...newRow('l', '2026-11-10', bank), amount: -300 },
+    { ...newRow('x', '2026-11-10', card), amount: -999 },
+    kept,
+  ]
+  const adjust = adjustmentRow(
+    'a',
+    '2026-11-10',
+    bank,
+    45000,
+    account,
+    withPool,
+  )
+  assert.equal(adjust.amount, 45000 - 54000 + 300)
+  assert.equal(adjust.categoryId, 'pool')
+  assert.equal(adjust.payee, '餘額調整')
+  assert.equal(isAdjustment(adjust), true)
+  assert.equal(isBlankNew(adjust), false)
+  assert.equal(toInput(adjust, withPool).anchorBalance, 45000)
+  assert.equal(
+    adjustmentRow('t', '2026-11-10', loan, -9, [], withPool).categoryId,
+    null,
+  )
+  // It counts last on its day, after rows unsaved or saved.
+  assert.deepEqual(
+    runningBalances([account[0], adjust, account[1], kept]),
+    [44900, 45000, 53700, 54000],
+  )
+}
 
 // Categories by path, or by a name that is unique.
 const cats: Array<CategoryRef> = [

@@ -92,6 +92,9 @@ func transactionsOut(txs []db.ListRegisterTransactionsRow, entries []db.ListRegi
 		if t.PayeeName.Valid {
 			tx.PayeeName = &t.PayeeName.String
 		}
+		if t.AnchorBalance.Valid {
+			tx.AnchorBalance = &t.AnchorBalance.Int64
+		}
 		out = append(out, tx)
 	}
 	return out
@@ -126,11 +129,13 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 	// generate (ADR-106).
 	onBudget := make(map[uuid.UUID]bool, len(accounts))
 	withFriends := make(map[uuid.UUID]bool, len(accounts))
+	anchorable := make(map[uuid.UUID]bool, len(accounts))
 	for _, a := range accounts {
 		if a.ByHand {
 			onBudget[a.ID] = a.OnBudget
 		}
 		withFriends[a.ID] = a.OnBudget
+		anchorable[a.ID] = a.Anchorable
 	}
 	cats, err := h.s.q.ListCategoryRefs(ctx, budgetID)
 	if err != nil {
@@ -155,11 +160,16 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 	// (ADR-106), never in the register.
 	shared := map[uuid.UUID]bool{}
 	var sharedIDs []uuid.UUID
+	// Opening balances and adjustments that keep a balance (ADR-150).
+	anchored := map[uuid.UUID]bool{}
 	for _, o := range owners {
 		owner[o.ID] = o.BudgetID
 		if o.SharedExpenseID.Valid && o.BudgetID == budgetID {
 			shared[o.ID] = true
 			sharedIDs = append(sharedIDs, o.ID)
+		}
+		if o.AnchorBalance.Valid && o.BudgetID == budgetID {
+			anchored[o.ID] = true
 		}
 	}
 	shapes, err := h.s.q.ListTransactionShapes(ctx, sharedIDs)
@@ -176,6 +186,8 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 		return nil, err
 	}
 	seen := make(map[uuid.UUID]bool, len(ids))
+	var openingCategory uuid.UUID
+	// u shares its entries with b.Upserts, so a category set here is saved.
 	for _, u := range b.Upserts {
 		if seen[u.Id] {
 			probs.add(u.Id, "", "duplicate_id", "the transaction appears twice in the batch")
@@ -190,12 +202,28 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 			// It may be cleared, recategorized, given a note or its payment's
 			// account (instead of the suspense account) here; anything else is
 			// changed through its shared expense.
-			if !sameShape(u, shapeOf[u.Id], onBudget) {
+			if !sameShape(u, shapeOf[u.Id], onBudget) || u.AnchorBalance != nil {
 				probs.add(u.Id, "", "shared_transaction", "a shared expense's transaction is changed on the friend's page")
 				continue
 			}
 			validateTransaction(&probs, u, withFriends, isCategory)
 			continue
+		}
+		if u.AnchorBalance != nil || anchored[u.Id] {
+			if !checkAnchor(&probs, u, onBudget, anchorable) {
+				continue
+			}
+			if onBudget[u.Entries[0].AccountId] {
+				if openingCategory == uuid.Nil {
+					if openingCategory, err = h.s.q.GetSystemCategory(ctx, db.GetSystemCategoryParams{
+						BudgetID: budgetID, SystemKey: pgtype.Text{String: openingBalanceKey, Valid: true},
+					}); err != nil {
+						return nil, err
+					}
+				}
+				// What it adds goes to the pool, as an opening balance does.
+				u.Entries[0].CategoryId = &openingCategory
+			}
 		}
 		validateTransaction(&probs, u, onBudget, isCategory)
 	}
@@ -266,6 +294,16 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 				err := q.CreateEntry(ctx, db.CreateEntryParams{
 					BudgetID: budgetID, TransactionID: u.Id, AccountID: e.AccountId, CategoryID: nullID(e.CategoryId),
 					Amount: e.Amount, Memo: strings.TrimSpace(e.Memo), Cleared: db.ClearedState(e.Cleared),
+				})
+				if err != nil {
+					return err
+				}
+			}
+			// The amount just written follows the balance when committed
+			// (the transactions_anchors and entries_anchors triggers).
+			if u.AnchorBalance != nil {
+				err := q.SetTransactionAnchor(ctx, db.SetTransactionAnchorParams{
+					BudgetID: budgetID, ID: u.Id, AnchorBalance: pgtype.Int8{Int64: *u.AnchorBalance, Valid: true},
 				})
 				if err != nil {
 					return err
@@ -372,6 +410,21 @@ func isSuspense(stored []db.ListTransactionShapesRow, account uuid.UUID) bool {
 		}
 	}
 	return false
+}
+
+// checkAnchor checks a transaction that keeps a balance (ADR-150): one entry,
+// on a cash, bank, credit card or investment account kept by hand.
+func checkAnchor(p *problems, u api.TransactionInput, byHand, anchorable map[uuid.UUID]bool) bool {
+	if len(u.Entries) != 1 {
+		p.add(u.Id, "amount", "anchor_shape", "an opening balance or a balance adjustment is one entry on one account")
+		return false
+	}
+	account := u.Entries[0].AccountId
+	if _, ok := byHand[account]; !ok || !anchorable[account] {
+		p.add(u.Id, "account", "anchor_account", "a balance is kept only on cash, bank, credit card and investment accounts")
+		return false
+	}
+	return true
 }
 
 // rememberCategory keeps the participant's category of a shared expense's

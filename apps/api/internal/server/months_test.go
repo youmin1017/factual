@@ -80,8 +80,10 @@ func TestEnvelopesPerMonth(t *testing.T) {
 	}), http.StatusOK)
 
 	nov, env := budgetMonth(t, admin, f.budget, "2026-11")
-	// The pool is not per month: December's allocation has left it too.
-	if nov.Month != "2026-11" || nov.Pool != 50000+40000-3000-2000-10000-1000 || nov.Income != 90000 {
+	// The pool is not per month: December's allocation has left it too. The
+	// October fuel was before the bank's opening balance, which keeps its
+	// 50,000 and so brings 500 more into the pool (ADR-150).
+	if nov.Month != "2026-11" || nov.Pool != 50500+40000-3000-2000-10000-1000 || nov.Income != 90500 {
 		t.Fatalf("november = %+v", nov)
 	}
 	if e := env[f.food.Id]; e.Allocated != 3000 || e.Activity != -1200 || e.Carried != 0 {

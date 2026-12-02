@@ -69,6 +69,8 @@ export function DatePicker({
         <Calendar
           mode="single"
           locale={zhTW}
+          // Weeks start on Sunday, as Taiwanese calendars print them.
+          weekStartsOn={0}
           captionLayout="dropdown"
           startMonth={new Date(thisYear - 50, 0)}
           endMonth={new Date(thisYear + 50, 11)}

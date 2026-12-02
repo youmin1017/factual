@@ -17,13 +17,17 @@ import { setEditorStatus } from '#/lib/editorStatus'
 import { formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
 import {
+  adjustmentRow,
   amountCellText,
+  anchorOf,
   bufferRows,
   categoryMode,
   evalAmount,
   findCategory,
   foreignAccount,
   formatDate,
+  isAdjustment,
+  isBlankNew,
   isoDate,
   multiColumns,
   newRow,
@@ -521,8 +525,9 @@ export function RegisterGrid({
   }
 
   /**
-   * Esc right after `o`, with nothing typed or picked and the row still
+   * Ctrl-c right after `o`, with nothing typed or picked and the row still
    * blank: the row goes, as if `o` had not been pressed (no undo step left).
+   * Esc keeps it (ADR-149).
    */
   function dropOpened(): boolean {
     const o = opened.current
@@ -682,7 +687,7 @@ export function RegisterGrid({
     if (usable.length === 0) {
       return say(
         sources[0].locked === 'opening'
-          ? '期初餘額不能貼上'
+          ? '期初餘額和餘額調整不能貼上'
           : sources[0].locked === 'foreign'
             ? '這筆拆分交易要在另一個帳戶複製'
             : '分帳的交易不能貼上：到分帳頁新增',
@@ -852,7 +857,8 @@ export function RegisterGrid({
     if (!row) return say('沒有交易，按 o 新增一筆')
     if (row.deleted)
       return say('這一列已標記刪除，按 u 復原或 dd 取消', 'error')
-    if (row.locked === 'opening') return say('期初餘額不能拆分', 'error')
+    if (row.locked === 'opening')
+      return say('期初餘額和餘額調整不能拆分', 'error')
     if (row.locked === 'foreign') return say(foreignMessage(row), 'error')
     setMode('normal')
     setMessage(null)
@@ -907,11 +913,11 @@ export function RegisterGrid({
       return foreignMessage(row)
     }
     if (col === 'account' && row.locked === 'opening') {
-      return '期初餘額不能換帳戶'
+      return '期初餘額和餘額調整不能換帳戶'
     }
     if (col === 'category') {
       const m = categoryMode(row, ctx)
-      if (m === 'locked') return '期初餘額的類別不能修改'
+      if (m === 'locked') return '期初餘額和餘額調整的類別不能修改'
       if (m === 'none') return '這筆交易不需要類別'
     }
     return null
@@ -1217,8 +1223,10 @@ export function RegisterGrid({
   // ---------- saving (:w)
 
   async function save(): Promise<boolean> {
+    // New rows left blank are not saved (ADR-149).
+    const kept = rows.filter((r) => !isBlankNew(r))
     const found = new Map<string, RowProblem>()
-    rows.forEach((row) => {
+    kept.forEach((row) => {
       if (rowStatus(row, ctx) === 'clean') return
       const p = validateRow(row, ctx)
       if (p && !found.has(row.id)) found.set(row.id, p)
@@ -1227,18 +1235,28 @@ export function RegisterGrid({
 
     // One upsert per transaction, though it may be on several rows.
     const sent = new Set<string>()
-    const upserts = rows
+    const upserts = kept
       .filter((r) => !r.deleted && rowStatus(r, ctx) !== 'clean')
       .filter((r) => !sent.has(r.id) && Boolean(sent.add(r.id)))
       .map((r) => saveInput(r, ctx))
     const deletes = [
-      ...new Set(rows.filter((r) => r.deleted && r.base).map((r) => r.id)),
+      ...new Set(kept.filter((r) => r.deleted && r.base).map((r) => r.id)),
     ]
     if (upserts.length === 0 && deletes.length === 0) {
-      say('沒有需要儲存的變更')
+      if (kept.length < rows.length) {
+        setRows(kept)
+        setCursor((c) => ({ ...c, row: clamp(c.row, kept.length) }))
+        say('空白的新交易沒有儲存')
+      } else say('沒有需要儲存的變更')
       return true
     }
 
+    // Kept balances the user did not touch: their amounts may move (ADR-150).
+    const keptBefore = new Map(
+      kept
+        .filter((r) => r.anchor && rowStatus(r, ctx) === 'clean')
+        .map((r) => [r.key, r.amount]),
+    )
     setSaving(true)
     try {
       const { data, error, response } = await api.POST(
@@ -1266,7 +1284,19 @@ export function RegisterGrid({
       setRows(next)
       setProblems(new Map())
       setCursor((c) => ({ ...c, row: clamp(c.row, next.length) }))
-      say(`已儲存：${data.upserted} 筆新增或修改，${data.deleted} 筆刪除`)
+      const money = (v: number) => formatAmount(v, ctx.minorUnits)
+      const moved = next
+        .filter((r) => {
+          const was = keptBefore.get(r.key)
+          return was !== undefined && was !== r.amount
+        })
+        .map(
+          (r) =>
+            `${formatDate(r.date, today)} 的${isAdjustment(r) ? '餘額調整' : '期初餘額'}自動由 ${money(keptBefore.get(r.key) ?? 0)} 改為 ${money(r.amount)}`,
+        )
+      say(
+        `已儲存：${data.upserted} 筆新增或修改，${data.deleted} 筆刪除${moved.length > 0 ? `；${moved.join('，')}` : ''}`,
+      )
       return true
     } catch {
       say('無法連線至伺服器；變更仍保留在草稿裡', 'error')
@@ -1508,11 +1538,51 @@ export function RegisterGrid({
     }
   }
 
+  /**
+   * :balance [日期] 金額: a 餘額調整 row that keeps the account's balance at
+   * the end of that day (today without a date), saved with :w (ADR-150).
+   */
+  function addAdjustment(args: Array<string>) {
+    commandRange.current = null
+    const usage =
+      '例如 :balance 12500，或 :balance 12/15 12500（那天結束時的餘額）'
+    if (args.length === 0 || args.length > 2) return say(usage, 'error')
+    const date = args.length === 2 ? parseDate(args[0], today) : isoDate(today)
+    if (!date) return say(`看不懂的日期：${args[0]}`, 'error')
+    const balance = evalAmount(args.at(-1) ?? '', ctx.minorUnits)
+    if (balance === null) return say(`看不懂的金額：${args.at(-1)}`, 'error')
+    const near = rows.at(cursor.row)
+    const accountId = view.multi ? near?.accountId : view.accounts[0]
+    if (!accountId) return say('先把游標移到要調整的帳戶的交易上', 'error')
+    if (ctx.accounts.get(accountId)?.splitting) {
+      return say('朋友、群組和待確認付款帳戶的餘額由分帳決定', 'error')
+    }
+    const row = adjustmentRow(
+      crypto.randomUUID(),
+      date,
+      accountId,
+      balance,
+      rows,
+      ctx,
+    )
+    // Newest first: above the first row of its day or earlier.
+    const first = rows.findIndex((r) => r.date <= date)
+    const index = first < 0 ? rows.length : first
+    change(rows.toSpliced(index, 0, row))
+    setCursor((c) => ({ ...c, row: index }))
+    const money = (v: number) => formatAmount(v, ctx.minorUnits)
+    say(
+      `${formatDate(date, today)} 結束時的餘額設為 ${money(balance)}，調整 ${money(row.amount)}；之前補記的交易不會改變這個餘額（:w 儲存）`,
+    )
+  }
+
   async function runCommand(raw: string) {
     const cmd = raw.trim()
     setMode('normal')
     setCommand('')
-    if (cmd === 'post') {
+    if (/^bal(ance)?(\s|$)/.test(cmd)) {
+      addAdjustment(cmd.split(/\s+/).slice(1))
+    } else if (cmd === 'post') {
       await onOccurrences(commandRows(), 'post')
     } else if (cmd === 'skip') {
       await onOccurrences(commandRows(), 'skip')
@@ -1781,8 +1851,9 @@ export function RegisterGrid({
         finishCell('stay')
         return true
       case '<Esc>': {
-        if (dropOpened()) return true
-        // Esc keeps what was typed, or the suggestion picked with the keys.
+        // Esc keeps what was typed, or the suggestion picked with the keys;
+        // a new row stays even when blank, so its date can be changed first
+        // (ADR-149). Ctrl-c or `u` takes it away.
         const text = navigated ? chosenText() : edit
         if (text === SPLIT) openSplit(cursor.row)
         else if (commitCell(text, true)) setMode('normal')
@@ -1851,12 +1922,19 @@ export function RegisterGrid({
     card && current && mode === 'normal'
       ? billingText(current, card.statements, today)
       : null
+  /** On an opening balance or adjustment: the balance it keeps (ADR-150). */
+  const keptBalance = current && mode === 'normal' ? anchorOf(current) : null
+  const keeping =
+    current && keptBalance !== null
+      ? `${formatDate(current.date, today)}${isAdjustment(current) ? '結束時' : '開始時'}的餘額固定是 ${formatAmount(keptBalance, ctx.minorUnits)}：補記更早的交易不會改變它，金額由系統計算`
+      : null
   const line =
     mode === 'command'
       ? null
       : (message ??
         (problem ? { text: problem.message, tone: 'error' as const } : null) ??
-        (billing ? { text: billing, tone: 'info' as const } : null))
+        (billing ? { text: billing, tone: 'info' as const } : null) ??
+        (keeping ? { text: keeping, tone: 'info' as const } : null))
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -2163,9 +2241,11 @@ function RowView({
         .join('、')
     : row.locked === 'foreign'
       ? `在「${ctx.accounts.get(foreignAccount(row) ?? '')?.name ?? ''}」拆分`
-      : row.categoryId
-        ? ctx.categories.get(row.categoryId)?.path
-        : undefined
+      : isAdjustment(row)
+        ? '餘額調整'
+        : row.categoryId
+          ? ctx.categories.get(row.categoryId)?.path
+          : undefined
   const cell = 'flex items-center overflow-hidden px-2 whitespace-nowrap'
 
   function content(c: Column, col: number): React.ReactNode {

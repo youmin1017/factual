@@ -234,7 +234,10 @@ func (h *Handlers) SaveAccounts(ctx context.Context, req api.SaveAccountsRequest
 							return err
 						}
 					}
-					if err := createOpening(ctx, q, budgetID, u.Id, onBudget, u.OpeningBalance-billed, u.OpeningDate.Time, caller); err != nil {
+					// The opening balance keeps the whole balance typed, the
+					// latest bill's part included (ADR-150).
+					anchor := pgtype.Int8{Int64: u.OpeningBalance, Valid: anchorableKind(u.Kind)}
+					if err := createOpening(ctx, q, budgetID, u.Id, onBudget, u.OpeningBalance-billed, u.OpeningDate.Time, caller, anchor); err != nil {
 						return err
 					}
 				}
@@ -273,11 +276,25 @@ func (h *Handlers) SaveAccounts(ctx context.Context, req api.SaveAccountsRequest
 	return api.SaveAccounts200JSONResponse{Upserted: int32(len(b.Upserts)), Deleted: removed}, nil
 }
 
+// anchorableKind is whether an account of the kind keeps its balance from
+// its opening balance and adjustments (ADR-150); a loan aligns with its
+// terms instead (ADR-098).
+func anchorableKind(k api.NewAccountKind) bool {
+	switch k {
+	case api.NewAccountKindCash, api.NewAccountKindBank, api.NewAccountKindCreditCard, api.NewAccountKindInvestment:
+		return true
+	}
+	return false
+}
+
 // createOpening records an account's opening balance as a transaction like
 // any other (ADR-059): income to the pool on a budget account, an entry
-// without a category on a tracking account (ADR-023).
-func createOpening(ctx context.Context, q *db.Queries, budgetID, accountID uuid.UUID, onBudget bool, amount int64, date time.Time, caller uuid.NullUUID) error {
-	if amount == 0 {
+// without a category on a tracking account (ADR-023). With anchor it keeps
+// that balance at the start of its day (ADR-150): its amount is then what
+// transactions dated before it leave to make it up. An account opened at
+// zero has none (a balance adjustment keeps one when needed).
+func createOpening(ctx context.Context, q *db.Queries, budgetID, accountID uuid.UUID, onBudget bool, amount int64, date time.Time, caller uuid.NullUUID, anchor pgtype.Int8) error {
+	if amount == 0 && anchor.Int64 == 0 {
 		return nil
 	}
 	var category uuid.NullUUID
@@ -293,6 +310,12 @@ func createOpening(ctx context.Context, q *db.Queries, budgetID, accountID uuid.
 	txID, err := q.CreateOpeningTransaction(ctx, db.CreateOpeningTransactionParams{BudgetID: budgetID, Date: date, CreatedBy: caller})
 	if err != nil {
 		return err
+	}
+	if anchor.Valid {
+		err := q.SetTransactionAnchor(ctx, db.SetTransactionAnchorParams{BudgetID: budgetID, ID: txID, AnchorBalance: anchor})
+		if err != nil {
+			return err
+		}
 	}
 	return q.CreateEntry(ctx, db.CreateEntryParams{
 		BudgetID: budgetID, TransactionID: txID, AccountID: accountID, CategoryID: category,

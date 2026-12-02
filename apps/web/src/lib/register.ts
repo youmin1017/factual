@@ -130,6 +130,13 @@ export interface Row {
    */
   locked: 'opening' | 'foreign' | null
   /**
+   * An opening balance or a balance adjustment keeps the account's balance
+   * (ADR-150): `balance` is what it keeps while the row's amount is
+   * `amount`. The server derives the amount; a typed amount moves the
+   * balance by the difference. Absent on rows from older drafts.
+   */
+  anchor?: { balance: number; amount: number } | null
+  /**
    * A 預定 row: not saved yet; `base` is the transaction the occurrence
    * would post, so an untouched one is clean and an edited one posts with
    * the change on :w. Absent on rows from drafts older than schedules.
@@ -208,11 +215,61 @@ export function rowFromTransaction(tx: Transaction, accountId: string): Row {
     // side is on budget.
     row.transferTo = lines[0].transferTo
     row.categoryId = lines[0].categoryId
-    if (tx.isOpening) row.locked = 'opening'
+    if (tx.isOpening || tx.anchorBalance != null) row.locked = 'opening'
   } else {
     row.splits = lines
   }
+  if (tx.anchorBalance != null) {
+    row.anchor = { balance: tx.anchorBalance, amount: row.amount }
+  }
   return row
+}
+
+/** The balance an opening balance or adjustment row keeps (ADR-150). */
+export function anchorOf(row: Row): number | null {
+  if (!row.anchor) return null
+  return row.anchor.balance + (row.amount - row.anchor.amount)
+}
+
+/**
+ * A balance adjustment (`:balance`, ADR-150): a row that makes the account's
+ * balance `balance` at the end of `date`. Its amount is what the account's
+ * rows up to then leave; the server works it out again when saved and keeps
+ * it in step afterwards. On a budget account it goes to the pool, in the
+ * opening-balance category.
+ */
+export function adjustmentRow(
+  id: string,
+  date: string,
+  accountId: string,
+  balance: number,
+  rows: Array<Row>,
+  ctx: Context,
+): Row {
+  const through = rows
+    .filter(
+      (r) =>
+        r.accountId === accountId && !r.deleted && !r.planned && r.date <= date,
+    )
+    .reduce((sum, r) => sum + r.amount, 0)
+  const amount = balance - through
+  const pool = [...ctx.categories.values()].find((c) => c.isSystem)
+  return {
+    ...newRow(id, date, accountId),
+    payee: '餘額調整',
+    categoryId: ctx.accounts.get(accountId)?.onBudget
+      ? (pool?.id ?? null)
+      : null,
+    amount,
+    cleared: 'cleared',
+    locked: 'opening',
+    anchor: { balance, amount },
+  }
+}
+
+/** A balance adjustment (餘額調整): a kept balance that is not the opening. */
+export function isAdjustment(row: Row): boolean {
+  return Boolean(row.anchor) && !row.base?.isOpening
 }
 
 export function rowKey(id: string, accountId: string): string {
@@ -366,6 +423,7 @@ function asTransaction(row: Row, ctx: Context): Transaction {
     note: input.note,
     needsReview: row.base?.needsReview ?? false,
     isOpening: row.base?.isOpening ?? false,
+    anchorBalance: input.anchorBalance ?? null,
     entries: input.entries.map((e, i) => ({ ...e, id: `${row.id}-${i}` })),
   }
 }
@@ -500,6 +558,22 @@ export function newRow(id: string, date: string, accountId: string): Row {
 }
 
 /**
+ * A new row with nothing in it but its date and account (ADR-149): `:w`
+ * leaves it out rather than saving an empty transaction.
+ */
+export function isBlankNew(row: Row): boolean {
+  return (
+    !row.base &&
+    !row.payee.trim() &&
+    !row.transferTo &&
+    !row.note.trim() &&
+    !row.categoryId &&
+    row.amount === 0 &&
+    !row.splits
+  )
+}
+
+/**
  * What the category cell means for a row (ADR-023): a budget account needs a
  * category for money coming in or going out; a transfer needs one only when
  * it crosses between a budget and a tracking account; tracking accounts never
@@ -620,13 +694,16 @@ export function toInput(row: Row, ctx: Context): TransactionInput {
       },
     ]
   }
-  return {
+  const input: TransactionInput = {
     id: row.id,
     date: row.date,
     payee: row.transferTo ? '' : row.payee.trim(),
     note: row.note.trim(),
     entries,
   }
+  const anchor = anchorOf(row)
+  if (anchor !== null) input.anchorBalance = anchor
+  return input
 }
 
 function canonical(input: TransactionInput): string {
@@ -835,6 +912,8 @@ export const problemMessages: Record<string, string> = {
   occurrence_skipped: '這一期已經略過了',
   shared_transaction:
     '這筆是分帳產生的交易：只能核對、換類別、改備註和收付款對象，其他的請到分帳頁修改（:e! 還原）',
+  anchor_shape: '期初餘額和餘額調整只能是一個帳戶的一筆，不能拆分或轉帳',
+  anchor_account: '只有現金、銀行、信用卡和投資帳戶能設定餘額',
 }
 
 export function problemColumn(field: string): Column | null {
@@ -845,17 +924,23 @@ export function problemColumn(field: string): Column | null {
     : null
 }
 
-/** Within a day: the opening balance, then saved rows, then unsaved ones. */
+/**
+ * Within a day: the opening balance, then saved rows, then unsaved ones,
+ * then a balance adjustment, which keeps the balance at the day's end
+ * (ADR-150).
+ */
 function sameDayRank(row: Row): number {
   if (row.base?.isOpening) return 0
+  if (isAdjustment(row)) return 3
   return row.base ? 1 : 2
 }
 
 /**
  * Balance after each row, for rows in display order (newest first). Rows
  * count by date; within a day the opening balance comes first, then saved
- * rows, then unsaved ones, each group bottom of the screen first. Where a row
- * sits on screen does not move it in time. Deleted and 預定 rows count as 0.
+ * rows, then unsaved ones, each group bottom of the screen first, and a
+ * balance adjustment last. Where a row sits on screen does not move it in
+ * time. Deleted and 預定 rows count as 0.
  */
 export function runningBalances(rows: Array<Row>): Array<number> {
   const order = rows

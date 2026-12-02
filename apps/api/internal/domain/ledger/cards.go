@@ -133,7 +133,8 @@ func openingBill(ctx context.Context, q *db.Queries, budgetID, card uuid.UUID, c
 	sd := int(c.StatementDay)
 	end := closingBefore(opening, sd)
 	start := closingDay(end.Year(), end.Month()-1, sd).AddDate(0, 0, 1)
-	if err := createOpening(ctx, q, budgetID, card, true, amount, end, caller); err != nil {
+	// Not a kept balance: the card's opening balance keeps it, this included.
+	if err := createOpening(ctx, q, budgetID, card, true, amount, end, caller, pgtype.Int8{}); err != nil {
 		return err
 	}
 	id, err := q.CreateClosedStatement(ctx, db.CreateClosedStatementParams{
