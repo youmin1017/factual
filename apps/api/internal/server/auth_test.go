@@ -44,10 +44,11 @@ const (
 var testToday = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 
 type harness struct {
-	t      *testing.T
-	h      http.Handler
-	pool   *pgxpool.Pool
-	ledger *ledger.Service
+	t        *testing.T
+	h        http.Handler
+	pool     *pgxpool.Pool
+	ledger   *ledger.Service
+	calendar *calendar.Service
 }
 
 func newHarness(t *testing.T) *harness {
@@ -79,7 +80,7 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &harness{t: t, h: e, pool: pool, ledger: led}
+	return &harness{t: t, h: e, pool: pool, ledger: led, calendar: cal}
 }
 
 // addUser inserts a user who can log in with password.

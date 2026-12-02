@@ -248,8 +248,17 @@ schemas:
     allOf:
       - $ref: '#/schemas/ScheduleInput'
       - type: object
-        required: [nextOccurrence, nextDate, skips]
+        required: [nextOccurrence, nextDate, skips, managed]
         properties:
+          managed:
+            allOf:
+              - $ref: '#/schemas/ScheduleManaged'
+            nullable: true
+            description: |
+              Set for a schedule kept by an account's settings (ADR-152): a
+              card's autopay (ADR-090) or a loan's payments (ADR-097). Shown
+              on the schedules page as a read-only line; its amount is
+              computed when it posts (sent as 0) and its batch refuses it.
           nextOccurrence:
             type: string
             format: date
@@ -265,6 +274,18 @@ schemas:
             items:
               type: string
               format: date
+
+  ScheduleManaged:
+    type: object
+    required: [kind, accountId]
+    properties:
+      kind:
+        type: string
+        enum: [autopay, loan]
+      accountId:
+        type: string
+        format: uuid
+        description: The card or the loan account whose settings keep the schedule.
 
   ScheduleBatch:
     type: object

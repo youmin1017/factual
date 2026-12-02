@@ -1,6 +1,8 @@
 // Run with: node --experimental-strip-types src/lib/schedules.test.ts
 import assert from 'node:assert/strict'
 import {
+  lineAccount,
+  managedOf,
   newScheduleRow,
   nextOf,
   parseMode,
@@ -159,6 +161,7 @@ const saved: Schedule = {
   nextOccurrence: '2027-01-05',
   nextDate: '2027-01-05',
   skips: ['2026-12-05'],
+  managed: null,
 }
 let s = rowFromSchedule(saved)
 assert.equal(scheduleStatus(s), 'clean')
@@ -312,5 +315,30 @@ assert.equal(
   )
   assert.equal(installmentPlan(laptop, 1, 's', '2026-11-23'), '期數是 2 到 120')
 }
+
+// A card's autopay is listed read-only (ADR-152): nothing typed changes it,
+// and gx opens the card.
+const autopay = rowFromSchedule({
+  ...saved,
+  id: 's3',
+  payee: '',
+  note: '自動扣繳',
+  accountId: 'bank',
+  transferAccountId: 'card',
+  categoryId: null,
+  amount: 0,
+  budgetMode: 'notBudgeted',
+  skips: [],
+  managed: { kind: 'autopay', accountId: 'card' },
+})
+assert.equal(managedOf(autopay)?.kind, 'autopay')
+assert.equal(scheduleStatus(autopay), 'clean')
+assert.match(
+  schedulePatch(autopay, 'note', '改', ctx, today) as string,
+  /卡片的設定/,
+)
+assert.equal(lineAccount(autopay), 'card')
+assert.equal(managedOf(s), null)
+assert.equal(lineAccount(s), 'bank')
 
 console.log('schedules: ok')

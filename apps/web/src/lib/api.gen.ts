@@ -1720,6 +1720,30 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/holidays/sources': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * The calendar's files on data.gov.tw, one per year (ADR-151)
+     * @description Read by the server from data.gov.tw's API for the dataset
+     *     中華民國政府行政機關辦公日曆表 (14718): for each year the newest file of
+     *     the office calendar (not the Google Calendar ones). Import one with
+     *     `POST /holidays/import` and its url; a year whose imported sourceUrl is
+     *     not the listed url has a newer file.
+     */
+    get: operations['listHolidaySources']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/holidays/years/{year}': {
     parameters: {
       query?: never
@@ -2890,7 +2914,23 @@ export interface components {
       budgetMode: components['schemas']['BudgetMode']
       paused: boolean
     }
+    ScheduleManaged: {
+      /** @enum {string} */
+      kind: 'autopay' | 'loan'
+      /**
+       * Format: uuid
+       * @description The card or the loan account whose settings keep the schedule.
+       */
+      accountId: string
+    }
     Schedule: components['schemas']['ScheduleInput'] & {
+      /**
+       * @description Set for a schedule kept by an account's settings (ADR-152): a
+       *     card's autopay (ADR-090) or a loan's payments (ADR-097). Shown
+       *     on the schedules page as a read-only line; its amount is
+       *     computed when it posts (sent as 0) and its batch refuses it.
+       */
+      managed: components['schemas']['ScheduleManaged'] | null
       /**
        * Format: date
        * @description The next occurrence not yet posted, as the rule gives it; null once the rule has ended.
@@ -3629,6 +3669,22 @@ export interface components {
     HolidayImport: {
       url?: string
       csv?: string
+    }
+    HolidaySource: {
+      /**
+       * Format: int32
+       * @description The year (西元).
+       */
+      year: number
+      /** @description As the dataset names it, e.g. 115年中華民國政府行政機關辦公日曆表. */
+      title: string
+      /** @description Where the file is downloaded from. */
+      url: string
+    }
+    HolidaySources: {
+      /** @description The dataset's page on data.gov.tw. */
+      datasetUrl: string
+      files: components['schemas']['HolidaySource'][]
     }
   }
   responses: {
@@ -6036,6 +6092,29 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['HolidayYear'][]
+        }
+      }
+      400: components['responses']['BadRequest']
+      401: components['responses']['Unauthorized']
+      403: components['responses']['Forbidden']
+    }
+  }
+  listHolidaySources: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The files */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HolidaySources']
         }
       }
       400: components['responses']['BadRequest']

@@ -194,5 +194,7 @@ paths:
     $ref: './calendar.yaml#/paths/years'
   /holidays/import:
     $ref: './calendar.yaml#/paths/import'
+  /holidays/sources:
+    $ref: './calendar.yaml#/paths/sources'
   /holidays/years/{year}:
     $ref: './calendar.yaml#/paths/year'

@@ -256,11 +256,18 @@ func TestCardAutopay(t *testing.T) {
 	if got := autopays(); len(got) != 0 {
 		t.Fatalf("autopay before any statement closed: %+v", got)
 	}
-	// It is not on the schedules page and the page cannot change it.
-	if n := len(listSchedules(t, admin, f.budget)); n != 0 {
-		t.Fatalf("schedules page lists %d", n)
-	}
+	// The schedules page lists it read-only (ADR-152), as the transfer it
+	// posts, and cannot change it.
 	var autopayID uuid.UUID
+	if err := hs.pool.QueryRow(ctx, `select id from schedules where card_id = $1`, f.card.Id).Scan(&autopayID); err != nil {
+		t.Fatal(err)
+	}
+	listed := listSchedules(t, admin, f.budget)
+	if s, ok := listed[autopayID]; len(listed) != 1 || !ok || s.Managed == nil || s.Managed.Kind != api.ScheduleManagedKindAutopay ||
+		s.Managed.AccountId != f.card.Id || s.AccountId != f.bank.Id || s.TransferAccountId == nil || *s.TransferAccountId != f.card.Id ||
+		s.Amount != 0 || s.NextDate == nil || s.NextDate.String() != "2026-11-25" {
+		t.Fatalf("schedules page lists %+v", listed)
+	}
 	if err := hs.pool.QueryRow(ctx, `select id from schedules where card_id = $1`, f.card.Id).Scan(&autopayID); err != nil {
 		t.Fatal(err)
 	}

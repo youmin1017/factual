@@ -117,10 +117,12 @@ func TestLoans(t *testing.T) {
 		t.Fatalf("off-budget balance = %d, want the car loan and %d", s.OffBudgetBalance, owed)
 	}
 
-	// Its schedule is the loan's: not on the schedules page, not changed
-	// there. The next two payments show as 預定, split in two.
-	if n := len(listSchedules(t, admin, f.budget)); n != 0 {
-		t.Fatalf("schedules page lists %d", n)
+	// Its schedule is the loan's: read-only on the schedules page (ADR-152),
+	// not changed there. The next two payments show as 預定, split in two.
+	if s, ok := listSchedules(t, admin, f.budget)[*l.ScheduleId]; !ok || s.Managed == nil || s.Managed.Kind != api.ScheduleManagedKindLoan ||
+		s.Managed.AccountId != house.Id || s.TransferAccountId == nil || *s.TransferAccountId != house.Id || s.Amount != 0 ||
+		s.NextOccurrence == nil || s.NextOccurrence.String() != "2026-12-10" {
+		t.Fatalf("schedules page lists %+v", s)
 	}
 	probs := wantProblems(t, saveSchedules(admin, f.budget, nil, *l.ScheduleId))
 	if probs[*l.ScheduleId].Code != "loan_schedule" {

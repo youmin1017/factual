@@ -103,6 +103,40 @@ export interface ScheduleProblem {
   message: string
 }
 
+export type ScheduleManaged = Schemas['ScheduleManaged']
+
+/**
+ * The account settings keeping a line, for a card's autopay or a loan's
+ * payments (ADR-152): such a line is read-only, its amount computed when it
+ * posts.
+ */
+export function managedOf(row: ScheduleRow): ScheduleManaged | null {
+  return row.base?.managed ?? null
+}
+
+export const managedLabels: Record<ScheduleManaged['kind'], string> = {
+  autopay: '信用卡自動扣款',
+  loan: '貸款還款',
+}
+
+/** What a read-only line shows for its amount. */
+export const managedAmountText: Record<ScheduleManaged['kind'], string> = {
+  autopay: '依帳單',
+  loan: '依還款表',
+}
+
+/** Why a read-only line cannot be changed here, and where it is. */
+export function managedReason(m: ScheduleManaged): string {
+  return m.kind === 'autopay'
+    ? '信用卡自動扣款在卡片的設定裡改：gx 打開那張卡'
+    : '貸款還款在貸款設定裡改：gx 打開那筆貸款'
+}
+
+/** The account `gx` opens: the card or loan of a read-only line, else the line's account. */
+export function lineAccount(row: ScheduleRow): string {
+  return managedOf(row)?.accountId ?? row.accountId
+}
+
 export function rowFromSchedule(s: Schedule): ScheduleRow {
   return {
     id: s.id,
@@ -269,6 +303,8 @@ export function schedulePatch(
   ctx: Context,
   today: string,
 ): Partial<ScheduleRow> | string {
+  const managed = managedOf(row)
+  if (managed) return managedReason(managed)
   const value = text.trim()
   switch (column) {
     case 'rule': {

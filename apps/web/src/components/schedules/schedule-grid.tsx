@@ -1,6 +1,8 @@
+import { Link, useNavigate } from '@tanstack/react-router'
 import {
   ArrowRightLeftIcon,
   CheckIcon,
+  LockIcon,
   PauseIcon,
   RedoIcon,
 } from 'lucide-react'
@@ -30,6 +32,11 @@ import {
 } from '#/lib/rule-form'
 import { nextOccurrences, writeRRule } from '#/lib/schedule-rule'
 import {
+  lineAccount,
+  managedAmountText,
+  managedLabels,
+  managedOf,
+  managedReason,
   modeLabels,
   newScheduleRow,
   nextOf,
@@ -222,6 +229,7 @@ export function ScheduleGrid({
   reload,
   onQuit,
 }: Props) {
+  const navigate = useNavigate()
   const key = draftKey(budgetId)
   const [room, setRoom] = useState(0)
   const layout = layoutOf(room)
@@ -270,6 +278,7 @@ export function ScheduleGrid({
   const statuses: Array<ScheduleStatus> = rows.map(scheduleStatus)
   const dirty = statuses.filter((s) => s !== 'clean').length
   const current = rows.at(cursor.row)
+  const currentManaged = current ? managedOf(current) : null
   const column = columns[cursor.col]
   const form = mode === 'insert' ? ruleForm : null
   const selection: Range | null =
@@ -335,7 +344,8 @@ export function ScheduleGrid({
     const changed: Array<string> = []
     for (const id of ids) {
       const i = next.findIndex((r) => r.id === id)
-      if (i < 0) continue
+      // A card's autopay and a loan's payments are read-only (ADR-152).
+      if (i < 0 || managedOf(next[i])) continue
       const patch = patchOf(next[i])
       if (!patch) continue
       const row = { ...next[i], ...patch }
@@ -386,6 +396,17 @@ export function ScheduleGrid({
 
   // ---------- line commands
 
+  /** `gx`: the line's account, the card or loan of a read-only line (ADR-152). */
+  function openAccount() {
+    if (!current) return say('沒有排程', 'error')
+    const accountId = lineAccount(current)
+    if (!ctx.accounts.has(accountId)) return say('先選擇帳戶', 'error')
+    void navigate({
+      to: '/b/$budgetId/accounts/$accountId',
+      params: { budgetId, accountId },
+    })
+  }
+
   function openRow(at: number) {
     const near = rows.at(cursor.row)
     const accountId =
@@ -427,6 +448,13 @@ export function ScheduleGrid({
   function deleteRange({ from, to }: Range) {
     const targets = rows.slice(from, to + 1)
     if (targets.length === 0) return
+    const kept = targets.map(managedOf).find((m) => m)
+    if (kept) {
+      return say(
+        `不能在這裡刪除${managedLabels[kept.kind]}：${managedReason(kept)}`,
+        'error',
+      )
+    }
     const restore = targets.every((t) => t.deleted)
     const ids = new Set(targets.map((t) => t.id))
     if (!restore)
@@ -448,8 +476,12 @@ export function ScheduleGrid({
   }
 
   function yank(range: Range) {
-    const picked = rows.slice(range.from, range.to + 1)
-    if (picked.length === 0) return
+    const picked = rows
+      .slice(range.from, range.to + 1)
+      .filter((r) => !managedOf(r))
+    if (picked.length === 0) {
+      return say('信用卡自動扣款和貸款還款不能複製', 'error')
+    }
     yanked.current = picked
     setCursor((c) => ({ ...c, row: range.from }))
     say(`已複製 ${picked.length} 個排程（p 貼上）`)
@@ -482,6 +514,9 @@ export function ScheduleGrid({
   }
 
   function setPaused(range: Range, paused: boolean) {
+    const lines = rows.slice(range.from, range.to + 1)
+    const kept = lines.map(managedOf).find((m) => m)
+    if (kept && lines.every(managedOf)) return say(managedReason(kept), 'error')
     const n = patchRows(idsIn(range), (r) => (r.deleted ? null : { paused }))
     say(
       n === 0
@@ -533,8 +568,10 @@ export function ScheduleGrid({
     }
     const usable = rows
       .slice(range.from, range.to + 1)
-      .filter((r) => !r.deleted)
-    if (usable.length === 0) return say('選取的排程都已標記刪除', 'error')
+      .filter((r) => !r.deleted && !managedOf(r))
+    if (usable.length === 0) {
+      return say('選取的排程都已標記刪除，或是唯讀的', 'error')
+    }
     setEdit('')
     setPick(0)
     setNavigated(false)
@@ -587,6 +624,8 @@ export function ScheduleGrid({
   // ---------- cells
 
   function editable(row: ScheduleRow, col: ScheduleColumn): string | null {
+    const managed = managedOf(row)
+    if (managed) return managedReason(managed)
     if (row.deleted) return '這個排程已標記刪除，按 u 復原或 dd 取消'
     if (
       col === 'category' &&
@@ -1035,6 +1074,7 @@ export function ScheduleGrid({
       const op = p.op + k
       if (op === 'dd') return done(() => deleteRange(counted))
       if (op === 'yy') return done(() => yank(counted))
+      if (op === 'gx') return done(openAccount)
       if (op === 'gg')
         return done(() => moveTo(p.count ? count - 1 : 0, cursor.col))
       if (op === 'gv') {
@@ -1382,6 +1422,7 @@ export function ScheduleGrid({
               {rows.map((row, index) => (
                 <ScheduleLine
                   key={row.id}
+                  budgetId={budgetId}
                   row={row}
                   index={index}
                   layout={layout}
@@ -1531,7 +1572,9 @@ export function ScheduleGrid({
           <span className="truncate text-muted-foreground">
             {selection
               ? `已選 ${selection.to - selection.from + 1} 個 · d 刪除 · y 複製 · c 修改 · :pause 暫停 · ? 快捷鍵`
-              : 'hjkl 移動 · i 編輯 · o 新增 · :skip 略過下一期 · :w 儲存 · ? 快捷鍵'}
+              : currentManaged
+                ? `${managedLabels[currentManaged.kind]}（唯讀）· gx 打開${currentManaged.kind === 'loan' ? '那筆貸款' : '那張卡'}去改設定 · :skip 略過下一期`
+                : 'hjkl 移動 · i 編輯 · o 新增 · gx 打開帳戶 · :skip 略過下一期 · :w 儲存 · ? 快捷鍵'}
           </span>
         )}
       </div>
@@ -1540,6 +1583,7 @@ export function ScheduleGrid({
 }
 
 function ScheduleLine({
+  budgetId,
   row,
   index,
   layout,
@@ -1550,6 +1594,7 @@ function ScheduleLine({
   now,
   onPick,
 }: {
+  budgetId: string
   row: ScheduleRow
   index: number
   layout: Layout
@@ -1567,6 +1612,7 @@ function ScheduleLine({
   const needsCategory =
     lineCategoryMode(row.accountId, row.transferTo, ctx) === 'required'
   const cell = 'flex items-center overflow-hidden px-2 whitespace-nowrap'
+  const managed = managedOf(row)
 
   function content(c: ScheduleColumn, col: number): React.ReactNode {
     const bad = problem?.field === c && 'text-destructive'
@@ -1609,7 +1655,19 @@ function ScheduleLine({
       case 'payee':
         return (
           <span key={c} data-col={col} className={cn(cell, bad)}>
-            {transfer ? (
+            {transfer && managed ? (
+              <span className="flex min-w-0 items-center gap-1.5">
+                <ArrowRightLeftIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                <Link
+                  to="/b/$budgetId/accounts/$accountId"
+                  params={{ budgetId, accountId: managed.accountId }}
+                  className="truncate underline-offset-4 hover:underline"
+                  title={managedReason(managed)}
+                >
+                  {transfer.name}
+                </Link>
+              </span>
+            ) : transfer ? (
               <span className="flex min-w-0 items-center gap-1.5">
                 <ArrowRightLeftIcon className="size-3.5 shrink-0 text-muted-foreground" />
                 <span className="truncate">{transfer.name}</span>
@@ -1634,14 +1692,22 @@ function ScheduleLine({
           <span
             key={c}
             data-col={col}
-            className={cn(cell, !needsCategory && 'text-muted-foreground', bad)}
+            className={cn(
+              cell,
+              (!needsCategory || managed) && 'text-muted-foreground',
+              bad,
+            )}
           >
             <span className="truncate">
-              {row.categoryId
-                ? ctx.categories.get(row.categoryId)?.path
-                : needsCategory
-                  ? ''
-                  : '—'}
+              {managed
+                ? managed.kind === 'loan'
+                  ? '本金、利息'
+                  : '—'
+                : row.categoryId
+                  ? ctx.categories.get(row.categoryId)?.path
+                  : needsCategory
+                    ? ''
+                    : '—'}
             </span>
           </span>
         )
@@ -1666,7 +1732,13 @@ function ScheduleLine({
             className={cn(cell, 'amount justify-end', bad)}
             title={row.estimate ? '預估金額：入帳後要確認' : undefined}
           >
-            {scheduleAmountText(row, c, ctx.minorUnits)}
+            {managed
+              ? c === 'outflow' && (
+                  <span className="font-sans text-xs text-muted-foreground">
+                    {managedAmountText[managed.kind]}
+                  </span>
+                )
+              : scheduleAmountText(row, c, ctx.minorUnits)}
           </span>
         )
       case 'estimate':
@@ -1729,9 +1801,21 @@ function ScheduleLine({
           'flex items-center justify-center font-mono text-xs',
           problem || status === 'deleted' ? 'text-destructive' : 'text-kraft',
         )}
-        title={problem?.message}
+        title={
+          problem?.message ??
+          (managed
+            ? `${managedLabels[managed.kind]}：${managedReason(managed)}`
+            : undefined)
+        }
       >
-        {marker}
+        {managed && !marker ? (
+          <LockIcon
+            className="size-3 text-muted-foreground"
+            aria-label={managedLabels[managed.kind]}
+          />
+        ) : (
+          marker
+        )}
       </span>
       {scheduleColumns.map((c, col) => content(c, col))}
     </div>

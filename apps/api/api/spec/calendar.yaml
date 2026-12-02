@@ -91,6 +91,32 @@ paths:
         '403':
           $ref: './common.yaml#/responses/Forbidden'
 
+  sources:
+    get:
+      operationId: listHolidaySources
+      tags: [calendar]
+      summary: The calendar's files on data.gov.tw, one per year (ADR-151)
+      description: |
+        Read by the server from data.gov.tw's API for the dataset
+        中華民國政府行政機關辦公日曆表 (14718): for each year the newest file of
+        the office calendar (not the Google Calendar ones). Import one with
+        `POST /holidays/import` and its url; a year whose imported sourceUrl is
+        not the listed url has a newer file.
+      x-auth: permission:manage_holidays
+      responses:
+        '200':
+          description: The files
+          content:
+            application/json:
+              schema:
+                $ref: '#/schemas/HolidaySources'
+        '400':
+          $ref: './common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './common.yaml#/responses/Unauthorized'
+        '403':
+          $ref: './common.yaml#/responses/Forbidden'
+
   year:
     parameters:
       - name: year
@@ -163,6 +189,33 @@ schemas:
       importedBy:
         type: string
         nullable: true
+
+  HolidaySources:
+    type: object
+    required: [datasetUrl, files]
+    properties:
+      datasetUrl:
+        type: string
+        description: The dataset's page on data.gov.tw.
+      files:
+        type: array
+        items:
+          $ref: '#/schemas/HolidaySource'
+
+  HolidaySource:
+    type: object
+    required: [year, title, url]
+    properties:
+      year:
+        type: integer
+        format: int32
+        description: The year (西元).
+      title:
+        type: string
+        description: As the dataset names it, e.g. 115年中華民國政府行政機關辦公日曆表.
+      url:
+        type: string
+        description: Where the file is downloaded from.
 
   HolidayImport:
     type: object

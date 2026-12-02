@@ -2384,6 +2384,32 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+  /holidays/sources:
+    get:
+      operationId: listHolidaySources
+      tags:
+        - calendar
+      summary: The calendar's files on data.gov.tw, one per year (ADR-151)
+      description: |
+        Read by the server from data.gov.tw's API for the dataset
+        中華民國政府行政機關辦公日曆表 (14718): for each year the newest file of
+        the office calendar (not the Google Calendar ones). Import one with
+        `POST /holidays/import` and its url; a year whose imported sourceUrl is
+        not the listed url has a newer file.
+      x-auth: permission:manage_holidays
+      responses:
+        '200':
+          description: The files
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HolidaySources'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /holidays/years/{year}:
     parameters:
       - name: year
@@ -4621,6 +4647,21 @@ components:
           $ref: '#/components/schemas/BudgetMode'
         paused:
           type: boolean
+    ScheduleManaged:
+      type: object
+      required:
+        - kind
+        - accountId
+      properties:
+        kind:
+          type: string
+          enum:
+            - autopay
+            - loan
+        accountId:
+          type: string
+          format: uuid
+          description: The card or the loan account whose settings keep the schedule.
     Schedule:
       allOf:
         - $ref: '#/components/schemas/ScheduleInput'
@@ -4629,7 +4670,17 @@ components:
             - nextOccurrence
             - nextDate
             - skips
+            - managed
           properties:
+            managed:
+              allOf:
+                - $ref: '#/components/schemas/ScheduleManaged'
+              nullable: true
+              description: |
+                Set for a schedule kept by an account's settings (ADR-152): a
+                card's autopay (ADR-090) or a loan's payments (ADR-097). Shown
+                on the schedules page as a read-only line; its amount is
+                computed when it posts (sent as 0) and its batch refuses it.
             nextOccurrence:
               type: string
               format: date
@@ -6017,6 +6068,36 @@ components:
         csv:
           type: string
           maxLength: 1000000
+    HolidaySource:
+      type: object
+      required:
+        - year
+        - title
+        - url
+      properties:
+        year:
+          type: integer
+          format: int32
+          description: The year (西元).
+        title:
+          type: string
+          description: As the dataset names it, e.g. 115年中華民國政府行政機關辦公日曆表.
+        url:
+          type: string
+          description: Where the file is downloaded from.
+    HolidaySources:
+      type: object
+      required:
+        - datasetUrl
+        - files
+      properties:
+        datasetUrl:
+          type: string
+          description: The dataset's page on data.gov.tw.
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/HolidaySource'
   responses:
     BadRequest:
       description: Invalid request

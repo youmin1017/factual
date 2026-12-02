@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	openapi_types "github.com/oapi-codegen/runtime/types"
+	"golang.org/x/text/encoding/traditionalchinese"
 
 	"factual/apps/api/internal/api"
 	"factual/apps/api/internal/domain/calendar/internal/db"
@@ -34,15 +35,22 @@ const (
 
 // Service reads and imports the calendar.
 type Service struct {
-	pool   *pgxpool.Pool
-	q      *db.Queries
-	client *http.Client
+	pool    *pgxpool.Pool
+	q       *db.Queries
+	client  *http.Client
+	dataset string // data.gov.tw's API for the dataset (ADR-151)
 }
 
 // New builds the service on the app database.
 func New(pool *pgxpool.Pool) *Service {
-	return &Service{pool: pool, q: db.New(pool), client: &http.Client{Timeout: fetchTimeout}}
+	return &Service{
+		pool: pool, q: db.New(pool), client: &http.Client{Timeout: fetchTimeout},
+		dataset: datasetAPI,
+	}
 }
+
+// SetDataset points the service at another copy of the dataset's API (tests).
+func (s *Service) SetDataset(url string) { s.dataset = url }
 
 // Handlers are the domain's API operations.
 type Handlers struct{ s *Service }
@@ -156,17 +164,30 @@ func (h *Handlers) ImportHolidays(ctx context.Context, req api.ImportHolidaysReq
 	default:
 		return nil, apperr.BadRequest("invalid_import", "give either a url or the csv text")
 	}
+	imported, err := h.s.importText(ctx, src, text, pgtype.UUID{Bytes: reqctx.Caller(ctx).UserID, Valid: true})
+	if err != nil {
+		return nil, err
+	}
+	out, err := h.s.listYears(ctx, imported)
+	if err != nil {
+		return nil, err
+	}
+	return api.ImportHolidays200JSONResponse(out), nil
+}
+
+// importText replaces every year in the CSV text with its days; src is the
+// URL it came from (empty for a file), by who imported it.
+func (s *Service) importText(ctx context.Context, src, text string, by pgtype.UUID) (map[int32]bool, error) {
 	years, err := Parse(text)
 	if err != nil {
 		return nil, apperr.BadRequest("invalid_calendar", err.Error())
 	}
-	by := pgtype.UUID{Bytes: reqctx.Caller(ctx).UserID, Valid: true}
-	tx, err := h.s.pool.Begin(ctx)
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	q := h.s.q.WithTx(tx)
+	q := s.q.WithTx(tx)
 	imported := map[int32]bool{}
 	for _, y := range years {
 		if err := q.DeleteYearDays(ctx, y.Year); err != nil {
@@ -196,11 +217,7 @@ func (h *Handlers) ImportHolidays(ctx context.Context, req api.ImportHolidaysReq
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	out, err := h.s.listYears(ctx, imported)
-	if err != nil {
-		return nil, err
-	}
-	return api.ImportHolidays200JSONResponse(out), nil
+	return imported, nil
 }
 
 func (h *Handlers) DeleteHolidayYear(ctx context.Context, req api.DeleteHolidayYearRequestObject) (api.DeleteHolidayYearResponseObject, error) {
@@ -268,11 +285,16 @@ type Year struct {
 }
 
 // Parse reads the official CSV (西元日期,星期,是否放假,備註): one line per
-// day, 2 = off and 0 = working, UTF-8 with or without BOM. Every year in it
-// must be complete.
+// day, 2 = off and 0 = working, UTF-8 with or without BOM, or Big5 as some
+// of the government's corrected files are (ADR-151). Every year in it must
+// be complete.
 func Parse(text string) ([]Year, error) {
 	if !utf8.ValidString(text) {
-		return nil, errors.New("the file is not UTF-8; use the official file whose name ends in utf8bom.csv")
+		decoded, err := traditionalchinese.Big5.NewDecoder().String(text)
+		if err != nil {
+			return nil, errors.New("the file is neither UTF-8 nor Big5")
+		}
+		text = decoded
 	}
 	text = strings.TrimPrefix(text, "\ufeff")
 	r := csv.NewReader(bytes.NewBufferString(text))

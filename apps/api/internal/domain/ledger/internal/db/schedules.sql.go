@@ -307,9 +307,11 @@ func (q *Queries) ListScheduleSkips(ctx context.Context, budgetID uuid.UUID) ([]
 const listSchedules = `-- name: ListSchedules :many
 select s.id, s.source, s.rrule, s.start_date, s.holiday_shift, s.payee_id, p.name as payee_name,
        s.note, s.amount_is_estimate, s.next_occurrence, (s.paused_at is not null)::boolean as paused,
-       s.budget_mode, s.created_by, s.created_at, s.card_id, s.loan_account_id
+       s.budget_mode, s.created_by, s.created_at, s.card_id, s.loan_account_id,
+       l.pay_from_account_id as loan_pay_from
   from schedules s
   left join payees p on p.id = s.payee_id
+  left join loans l on l.account_id = s.loan_account_id
  where s.budget_id = $1
  order by s.created_at, s.id
 `
@@ -331,6 +333,7 @@ type ListSchedulesRow struct {
 	CreatedAt        time.Time
 	CardID           uuid.NullUUID
 	LoanAccountID    uuid.NullUUID
+	LoanPayFrom      uuid.NullUUID
 }
 
 func (q *Queries) ListSchedules(ctx context.Context, budgetID uuid.UUID) ([]ListSchedulesRow, error) {
@@ -359,6 +362,7 @@ func (q *Queries) ListSchedules(ctx context.Context, budgetID uuid.UUID) ([]List
 			&i.CreatedAt,
 			&i.CardID,
 			&i.LoanAccountID,
+			&i.LoanPayFrom,
 		); err != nil {
 			return nil, err
 		}

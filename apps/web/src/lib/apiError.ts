@@ -105,7 +105,7 @@ const messages: Record<string, string> = {
   invalid_url: '網址要以 http:// 或 https:// 開頭',
   fetch_failed: '無法下載這個網址的檔案',
   invalid_calendar:
-    '不是行政機關辦公日曆表的 CSV（西元日期,星期,是否放假,備註），或年份不完整；請用檔名結尾是 utf8bom.csv 的版本',
+    '不是行政機關辦公日曆表的 CSV（西元日期,星期,是否放假,備註），或年份不完整',
   no_default_budget: '分帳要記到帳本裡，請先建立帳本',
   splitting_currency:
     '你之前的分帳是用另一種幣別記的；第一個帳本要用那個幣別，分帳才記得進去',

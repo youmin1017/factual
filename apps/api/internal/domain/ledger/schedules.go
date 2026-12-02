@@ -183,16 +183,37 @@ func (h *Handlers) ListSchedules(ctx context.Context, req api.ListSchedulesReque
 	if err != nil {
 		return nil, err
 	}
+	cards, err := h.s.cardSettings(ctx, req.BudgetId)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]api.Schedule, 0, len(d.rows))
 	for _, r := range d.rows {
-		// A card's autopay is set with the card (ADR-090), a loan's payments
-		// with the loan (ADR-097).
-		if r.CardID.Valid || r.LoanAccountID.Valid {
-			continue
-		}
 		account, transfer, category, amount := lines(d.entries[r.ID])
+		// A card's autopay is set with the card (ADR-090), a loan's payments
+		// with the loan (ADR-097): listed read-only, as the transfer they
+		// post, their amount computed when they do (ADR-152).
+		var managed *api.ScheduleManaged
+		switch {
+		case r.CardID.Valid:
+			c := cards[r.CardID.UUID]
+			if c == nil || c.AutopayAccountId == nil {
+				continue
+			}
+			card := r.CardID.UUID
+			account, transfer, category, amount = *c.AutopayAccountId, &card, nil, 0
+			managed = &api.ScheduleManaged{Kind: api.ScheduleManagedKindAutopay, AccountId: card}
+		case r.LoanAccountID.Valid:
+			if !r.LoanPayFrom.Valid {
+				continue
+			}
+			loan := r.LoanAccountID.UUID
+			account, transfer, category, amount = r.LoanPayFrom.UUID, &loan, nil, 0
+			managed = &api.ScheduleManaged{Kind: api.ScheduleManagedKindLoan, AccountId: loan}
+		}
 		sc := api.Schedule{
-			Id: r.ID, Source: r.Source, Rule: r.Rrule, Start: apiDate(r.StartDate),
+			Managed: managed,
+			Id:      r.ID, Source: r.Source, Rule: r.Rrule, Start: apiDate(r.StartDate),
 			HolidayShift: shiftFromDB(r.HolidayShift), Note: r.Note, AccountId: account,
 			TransferAccountId: transfer, CategoryId: category, Amount: amount, Estimate: r.AmountIsEstimate,
 			BudgetMode: modeFromDB(r.BudgetMode), Paused: r.Paused, Skips: []openapi_types.Date{},
