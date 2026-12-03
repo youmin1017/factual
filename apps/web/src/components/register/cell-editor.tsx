@@ -35,6 +35,7 @@ export function CellEditor({
   chips,
   enterHint,
   secret,
+  caretPoint,
 }: {
   inputRef: React.RefObject<HTMLElement | null>
   value: string
@@ -63,6 +64,8 @@ export function CellEditor({
   enterHint?: string
   /** A password: shown as dots and kept from spell checkers. */
   secret?: boolean
+  /** Where the cell was clicked: the caret goes there (standard mode). */
+  caretPoint?: { x: number; y: number } | null
 }) {
   const day = calendar ? fromIso(calendar.value) : undefined
   const thisYear = new Date().getFullYear()
@@ -76,6 +79,7 @@ export function CellEditor({
         listed={options.length > 0}
         chips={chips}
         secret={secret}
+        caretPoint={caretPoint}
         onChange={onChange}
         onKeyDown={onKeyDown}
       />
@@ -201,6 +205,26 @@ function caretAt(el: HTMLElement, at: number) {
   sel.addRange(range)
 }
 
+/** The offset in `el`'s text under the point (x, y), or null when it is not over it. */
+function offsetAt(el: HTMLElement, x: number, y: number): number | null {
+  let node: Node | null = null
+  let offset = 0
+  // Safari before 26 has only the older caretRangeFromPoint.
+  if ('caretPositionFromPoint' in document) {
+    const pos = document.caretPositionFromPoint(x, y)
+    node = pos?.offsetNode ?? null
+    offset = pos?.offset ?? 0
+  } else {
+    const range = (document as Document).caretRangeFromPoint(x, y)
+    node = range?.startContainer ?? null
+    offset = range?.startOffset ?? 0
+  }
+  if (!node || !el.contains(node)) return null
+  // The field holds one text node; an offset into the field itself counts children.
+  if (node === el) return offset === 0 ? 0 : el.textContent.length
+  return offset
+}
+
 /** Puts the caret after the text of an editable element. */
 function caretToEnd(el: HTMLElement) {
   const sel = window.getSelection()
@@ -228,6 +252,7 @@ function TextField({
   listed,
   chips,
   secret,
+  caretPoint,
   onChange,
   onKeyDown,
 }: {
@@ -238,6 +263,8 @@ function TextField({
   listed: boolean
   chips?: React.ReactNode
   secret?: boolean
+  /** Where the cell was clicked: the caret goes there (standard mode). */
+  caretPoint?: { x: number; y: number } | null
   onChange: (value: string) => void
   onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => void
 }) {
@@ -257,7 +284,11 @@ function TextField({
     const el = fieldRef.current
     if (!el) return
     el.focus({ preventScroll: true })
-    caretToEnd(el)
+    const at = caretPoint ? offsetAt(el, caretPoint.x, caretPoint.y) : null
+    if (at === null) caretToEnd(el)
+    else caretAt(el, at)
+    // Only where editing started; later clicks are the field's own.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fieldRef])
   // The native beforeinput (React's onBeforeInput only sees typed text, not
   // deletions): Enter never makes a line break, and Backspace or Delete on

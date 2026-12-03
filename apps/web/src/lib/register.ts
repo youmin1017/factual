@@ -1196,3 +1196,84 @@ export function findCategory(
   const byName = usable.filter((c) => c.name === s)
   return byName.length === 1 ? byName[0] : null
 }
+
+/**
+ * An undo step (a snapshot of the buffer) laid over the buffer as it is
+ * saved now, for standard mode, which saves as it goes (ADR-155): each row
+ * keeps the snapshot's content and takes what is saved now as its base, so
+ * saving the result makes the saved state the snapshot's. A transaction
+ * saved since the snapshot is marked deleted again; one deleted and saved
+ * since comes back as new (with its id, which the batch inserts again);
+ * a row the snapshot had marked deleted and that is gone now stays gone.
+ */
+export function rebase(target: Array<Row>, now: Array<Row>): Array<Row> {
+  const nowByKey = new Map(now.map((r) => [r.key, r]))
+  const kept = new Set(target.map((r) => r.key))
+  const out: Array<Row> = []
+  for (const r of target) {
+    const n = nowByKey.get(r.key)
+    if (n) out.push({ ...r, base: n.base, anchor: n.anchor ?? r.anchor })
+    else if (r.planned) out.push(r)
+    else if (!r.deleted) out.push({ ...r, base: null })
+  }
+  for (const n of now) {
+    if (!kept.has(n.key) && n.base && !n.planned) {
+      out.push({ ...n, deleted: true })
+    }
+  }
+  return out
+}
+
+/**
+ * Lines as tab-separated text, as spreadsheets copy and paste them; tabs
+ * and line breaks inside a value become spaces.
+ */
+export function toTsv(lines: Array<Array<string>>): string {
+  return lines
+    .map((cells) => cells.map((c) => c.replace(/[\t\r\n]+/g, ' ')).join('\t'))
+    .join('\n')
+}
+
+/**
+ * Tab-separated text as lines of cells, as Excel and Google Sheets copy
+ * them: a value with a tab, a line break or a quote is quoted, its quotes
+ * doubled. Empty lines are dropped.
+ */
+export function parseTsv(text: string): Array<Array<string>> {
+  const lines: Array<Array<string>> = []
+  let cells: Array<string> = []
+  let cell = ''
+  let quoted = false
+  let i = 0
+  const endLine = () => {
+    cells.push(cell)
+    if (cells.some((c) => c.trim() !== '')) lines.push(cells)
+    cells = []
+    cell = ''
+  }
+  while (i < text.length) {
+    const ch = text[i]
+    if (quoted) {
+      if (ch === '"' && text[i + 1] === '"') {
+        cell += '"'
+        i += 2
+        continue
+      }
+      if (ch === '"') quoted = false
+      else cell += ch
+      i++
+      continue
+    }
+    if (ch === '"' && cell === '') quoted = true
+    else if (ch === '\t') {
+      cells.push(cell)
+      cell = ''
+    } else if (ch === '\r') {
+      // \r\n ends a line once.
+    } else if (ch === '\n') endLine()
+    else cell += ch
+    i++
+  }
+  endLine()
+  return lines
+}

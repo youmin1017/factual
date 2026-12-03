@@ -44,10 +44,11 @@ update users set last_login_at = sqlc.arg(last_login_at)::timestamptz where id =
 update users set password_hash = sqlc.arg(password_hash)::text where id = sqlc.arg(id);
 
 -- name: GetPreferences :one
-select editor_keymap, amount_grouping from users where id = $1;
+select editor_keymap, amount_grouping, editor_mode from users where id = $1;
 
 -- name: UpdatePreferences :exec
-update users set editor_keymap = sqlc.arg(editor_keymap), amount_grouping = sqlc.arg(amount_grouping)
+update users set editor_keymap = sqlc.arg(editor_keymap), amount_grouping = sqlc.arg(amount_grouping),
+       editor_mode = sqlc.arg(editor_mode)
  where id = sqlc.arg(id);
 
 -- name: UpdateUserProfile :exec

@@ -68,18 +68,19 @@ func (q *Queries) GetInstanceSettings(ctx context.Context) (bool, error) {
 }
 
 const getPreferences = `-- name: GetPreferences :one
-select editor_keymap, amount_grouping from users where id = $1
+select editor_keymap, amount_grouping, editor_mode from users where id = $1
 `
 
 type GetPreferencesRow struct {
 	EditorKeymap   string
 	AmountGrouping int16
+	EditorMode     string
 }
 
 func (q *Queries) GetPreferences(ctx context.Context, id uuid.UUID) (GetPreferencesRow, error) {
 	row := q.db.QueryRow(ctx, getPreferences, id)
 	var i GetPreferencesRow
-	err := row.Scan(&i.EditorKeymap, &i.AmountGrouping)
+	err := row.Scan(&i.EditorKeymap, &i.AmountGrouping, &i.EditorMode)
 	return i, err
 }
 
@@ -187,18 +188,25 @@ func (q *Queries) SetUserLastLogin(ctx context.Context, arg SetUserLastLoginPara
 }
 
 const updatePreferences = `-- name: UpdatePreferences :exec
-update users set editor_keymap = $1, amount_grouping = $2
- where id = $3
+update users set editor_keymap = $1, amount_grouping = $2,
+       editor_mode = $3
+ where id = $4
 `
 
 type UpdatePreferencesParams struct {
 	EditorKeymap   string
 	AmountGrouping int16
+	EditorMode     string
 	ID             uuid.UUID
 }
 
 func (q *Queries) UpdatePreferences(ctx context.Context, arg UpdatePreferencesParams) error {
-	_, err := q.db.Exec(ctx, updatePreferences, arg.EditorKeymap, arg.AmountGrouping, arg.ID)
+	_, err := q.db.Exec(ctx, updatePreferences,
+		arg.EditorKeymap,
+		arg.AmountGrouping,
+		arg.EditorMode,
+		arg.ID,
+	)
 	return err
 }
 

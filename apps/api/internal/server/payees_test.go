@@ -109,19 +109,22 @@ func TestPreferences(t *testing.T) {
 	wantStatus(t, rec, http.StatusOK)
 	var p api.Preferences
 	decode(t, rec, &p)
-	if p.EditorKeymap != "" || p.AmountGrouping != api.N3 {
+	if p.EditorKeymap != "" || p.AmountGrouping != api.N3 || p.EditorMode != api.Auto {
 		t.Fatalf("default preferences = %+v", p)
 	}
 
-	rec = admin.do(http.MethodPut, "/api/me/preferences", api.Preferences{AmountGrouping: api.N4, EditorKeymap: "inoremap jk <Esc>\r\nnnoremap H 0\n"})
+	rec = admin.do(http.MethodPut, "/api/me/preferences", api.Preferences{AmountGrouping: api.N4, EditorKeymap: "inoremap jk <Esc>\r\nnnoremap H 0\n", EditorMode: api.Standard})
 	wantStatus(t, rec, http.StatusOK)
 	rec = admin.do(http.MethodGet, "/api/me/preferences", nil)
 	decode(t, rec, &p)
-	if p.EditorKeymap != "inoremap jk <Esc>\nnnoremap H 0\n" || p.AmountGrouping != api.N4 {
+	if p.EditorKeymap != "inoremap jk <Esc>\nnnoremap H 0\n" || p.AmountGrouping != api.N4 || p.EditorMode != api.Standard {
 		t.Fatalf("preferences = %+v", p)
 	}
 	// Digits group by 3 or by 4 only.
-	wantStatus(t, admin.do(http.MethodPut, "/api/me/preferences", map[string]any{"editorKeymap": "", "amountGrouping": 5}),
+	wantStatus(t, admin.do(http.MethodPut, "/api/me/preferences", map[string]any{"editorKeymap": "", "amountGrouping": 5, "editorMode": "vim"}),
+		http.StatusBadRequest)
+	// The mode is one of the three.
+	wantStatus(t, admin.do(http.MethodPut, "/api/me/preferences", map[string]any{"editorKeymap": "", "amountGrouping": 3, "editorMode": "emacs"}),
 		http.StatusBadRequest)
 
 	// Each user has their own.

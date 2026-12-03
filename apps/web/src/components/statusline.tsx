@@ -34,7 +34,7 @@ export function Statusline({ username }: { username: string }) {
 
   return (
     <footer className="flex h-7 shrink-0 items-stretch border-t bg-sidebar font-mono text-xs text-muted-foreground">
-      {editor && (
+      {editor && !editor.standard && (
         <span
           data-testid="editor-mode"
           className={cn(

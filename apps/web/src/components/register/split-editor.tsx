@@ -1,4 +1,4 @@
-import { ArrowRightLeftIcon } from 'lucide-react'
+import { ArrowRightLeftIcon, PlusIcon, XIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
@@ -71,6 +71,7 @@ export function SplitEditor({
   row,
   ctx,
   keymap,
+  standard = false,
   onClose,
   onMode,
   onHelp,
@@ -78,6 +79,8 @@ export function SplitEditor({
   row: Row
   ctx: Context
   keymap: Keymap
+  /** Standard mode (ADR-155): clicks, buttons and ordinary keys. */
+  standard?: boolean
   /** Closes the window with its lines; `then` are keys for the register (`<C-s>` saves). */
   onClose: (lines: Array<SplitLine>, then: Array<Key>) => void
   onMode: (mode: Mode) => void
@@ -102,7 +105,9 @@ export function SplitEditor({
   const [message, setMessage] = useState<Message | null>(
     converting
       ? {
-          text: '先改這一行的金額，再按 o 新增一行（會帶入剩下的金額）',
+          text: standard
+            ? '先改這一行的金額，再按「新增一行」（會帶入剩下的金額）'
+            : '先改這一行的金額，再按 o 新增一行（會帶入剩下的金額）',
           tone: 'info',
         }
       : null,
@@ -112,6 +117,11 @@ export function SplitEditor({
     redo: Array<Array<SplitLine>>
   }>({ undo: [], redo: [] })
   const pending = useRef('')
+  /** Where a click opened the cell editor, for its caret (standard mode). */
+  const [caretPoint, setCaretPoint] = useState<{
+    x: number
+    y: number
+  } | null>(null)
   const boxRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLElement>(null)
 
@@ -176,7 +186,11 @@ export function SplitEditor({
 
   function startInsert(clear = false, at = cursor) {
     const line = lines.at(at.line)
-    if (!line) return say('沒有拆分行，按 o 新增一行')
+    if (!line) {
+      return say(
+        standard ? '沒有拆分行，按「新增一行」' : '沒有拆分行，按 o 新增一行',
+      )
+    }
     const col = splitColumns[at.col]
     const reason = editable(line, col)
     if (reason) return say(reason, 'error')
@@ -200,6 +214,7 @@ export function SplitEditor({
     const index = Math.max(0, Math.min(at, lines.length))
     change(lines.toSpliced(index, 0, line))
     setCursor({ line: index, col: splitColumns.indexOf('category') })
+    setCaretPoint(null)
     setEdit('')
     setPick(0)
     setNavigated(false)
@@ -389,9 +404,102 @@ export function SplitEditor({
       if (!editable(line, splitColumns[col])) break
     }
     setCursor((c) => ({ ...c, col }))
+    setCaretPoint(null)
     setEdit(cellText(line, splitColumns[col]))
     setPick(0)
     setNavigated(false)
+  }
+
+  // ---------- standard mode (ADR-155)
+
+  /** Keys on the lines in standard mode; false leaves them to the browser. */
+  function standardKey(e: React.KeyboardEvent): boolean {
+    const ctrl = e.ctrlKey || e.metaKey
+    if (ctrl) {
+      switch (e.key.toLowerCase()) {
+        case 'z':
+          if (e.shiftKey) redo()
+          else undo()
+          return true
+        case 'y':
+          redo()
+          return true
+        case 's':
+          close(['<C-s>'])
+          return true
+        default:
+          return false
+      }
+    }
+    if (e.altKey) return false
+    switch (e.key) {
+      case 'ArrowDown':
+        moveTo(cursor.line + 1, cursor.col)
+        return true
+      case 'ArrowUp':
+        moveTo(cursor.line - 1, cursor.col)
+        return true
+      case 'ArrowRight':
+        moveTo(cursor.line, cursor.col + 1)
+        return true
+      case 'ArrowLeft':
+        moveTo(cursor.line, cursor.col - 1)
+        return true
+      case 'Tab':
+        moveTo(cursor.line, cursor.col + (e.shiftKey ? -1 : 1))
+        return true
+      case 'Enter':
+      case 'F2':
+        setCaretPoint(null)
+        startInsert()
+        return true
+      case 'Delete':
+        deleteLine(cursor.line)
+        return true
+      case 'Escape':
+        close()
+        return true
+    }
+    if ([...e.key].length === 1) {
+      setCaretPoint(null)
+      startInsert(true)
+      setEdit(e.key)
+      return true
+    }
+    return false
+  }
+
+  /** Keys in the cell editor in standard mode. */
+  function standardEditKey(e: React.KeyboardEvent): boolean {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      return runInsert('<C-s>')
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return false
+    const options = suggestions()
+    switch (e.key) {
+      case 'ArrowDown':
+      case 'ArrowUp': {
+        const down = e.key === 'ArrowDown'
+        if (options.length > 0) return runInsert(down ? '<Down>' : '<Up>')
+        if (commitCell(chosenText())) {
+          setMode('normal')
+          moveTo(cursor.line + (down ? 1 : -1), cursor.col)
+        }
+        return true
+      }
+      case 'Tab':
+        finishCell(e.shiftKey ? 'prev' : 'next')
+        return true
+      case 'Enter':
+        if (commitCell(chosenText())) {
+          setMode('normal')
+          moveTo(cursor.line + 1, cursor.col)
+        }
+        return true
+      case 'Escape':
+        return runInsert('<C-c>')
+    }
+    return false
   }
 
   function close(then: Array<Key> = []) {
@@ -556,9 +664,41 @@ export function SplitEditor({
           </span>
           <span className="ml-2">{heading}</span>
         </span>
-        <span className="shrink-0 font-mono text-xs text-muted-foreground">
-          o 新增一行 · dd 刪除 · q 完成 · ? 快捷鍵
-        </span>
+        {standard ? (
+          <span className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              className="inline-flex h-7 items-center gap-1 rounded-md px-2 hover:bg-accent"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                if (inserting && !commitCell(chosenText())) return
+                addLine(lines.length)
+              }}
+            >
+              <PlusIcon className="size-4" />
+              新增一行
+            </button>
+            <button
+              type="button"
+              className="inline-flex h-7 items-center rounded-md bg-primary px-3 text-primary-foreground hover:bg-primary/90"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                if (inserting) {
+                  const line = commitCell(chosenText())
+                  if (!line) return
+                  return onClose(lines.with(cursor.line, line), [])
+                }
+                close()
+              }}
+            >
+              完成
+            </button>
+          </span>
+        ) : (
+          <span className="shrink-0 font-mono text-xs text-muted-foreground">
+            o 新增一行 · dd 刪除 · q 完成 · ? 快捷鍵
+          </span>
+        )}
       </header>
       <div
         ref={boxRef}
@@ -567,7 +707,17 @@ export function SplitEditor({
         tabIndex={0}
         role="grid"
         aria-label="拆分行"
-        onKeyDown={mode === 'normal' ? feed.onNormalKeyDown : undefined}
+        onKeyDown={
+          standard
+            ? (e) => {
+                if (e.target !== e.currentTarget || e.nativeEvent.isComposing)
+                  return
+                if (mode === 'normal' && standardKey(e)) e.preventDefault()
+              }
+            : mode === 'normal'
+              ? feed.onNormalKeyDown
+              : undefined
+        }
         className="max-h-56 overflow-auto outline-none"
       >
         <div style={{ minWidth: TOTAL_WIDTH }}>
@@ -590,12 +740,17 @@ export function SplitEditor({
               </span>
             ))}
           </div>
-          {lines.length === 0 && (
-            <p className="px-4 py-2 text-sm text-muted-foreground">
-              沒有拆分行。按 <kbd className="font-mono text-foreground">o</kbd>{' '}
-              新增一行。
-            </p>
-          )}
+          {lines.length === 0 &&
+            (standard ? (
+              <p className="px-4 py-2 text-sm text-muted-foreground">
+                沒有拆分行。按「新增一行」。
+              </p>
+            ) : (
+              <p className="px-4 py-2 text-sm text-muted-foreground">
+                沒有拆分行。按{' '}
+                <kbd className="font-mono text-foreground">o</kbd> 新增一行。
+              </p>
+            ))}
           {lines.map((line, i) => {
             const categoryMode = lineCategoryMode(
               row.accountId,
@@ -612,9 +767,26 @@ export function SplitEditor({
                 )}
                 style={{ gridTemplateColumns: template, height: LINE_HEIGHT }}
               >
-                <span className="flex items-center justify-center font-mono text-xs text-muted-foreground">
-                  {i + 1}
-                </span>
+                {standard ? (
+                  <button
+                    type="button"
+                    aria-label={`刪除第 ${i + 1} 行`}
+                    title="刪除這一行"
+                    className="group/del flex items-center justify-center font-mono text-xs text-muted-foreground hover:text-destructive"
+                    onMouseDown={(e) => {
+                      e.preventDefault()
+                      if (inserting) setMode('normal')
+                      deleteLine(i)
+                    }}
+                  >
+                    <span className="group-hover/del:hidden">{i + 1}</span>
+                    <XIcon className="hidden size-3.5 group-hover/del:block" />
+                  </button>
+                ) : (
+                  <span className="flex items-center justify-center font-mono text-xs text-muted-foreground">
+                    {i + 1}
+                  </span>
+                )}
                 {splitColumns.map((c, col) => {
                   const here = i === cursor.line && col === cursor.col
                   const text =
@@ -641,10 +813,17 @@ export function SplitEditor({
                         if (inserting && !commitCell(edit)) return
                         setMode('normal')
                         setCursor({ line: i, col })
-                        if (e.detail === 2) startInsert(false, { line: i, col })
+                        // Standard mode edits on one click, the caret where it was.
+                        if (standard) {
+                          setCaretPoint({ x: e.clientX, y: e.clientY })
+                          startInsert(false, { line: i, col })
+                        } else if (e.detail === 2) {
+                          startInsert(false, { line: i, col })
+                        }
                       }}
                       className={cn(
                         'relative flex items-center overflow-hidden px-2 whitespace-nowrap',
+                        standard && 'cursor-text',
                         (c === 'outflow' || c === 'inflow') &&
                           'amount justify-end',
                         c === 'category' &&
@@ -671,6 +850,7 @@ export function SplitEditor({
                                 : undefined
                             }
                             width={widths[c]}
+                            caretPoint={standard ? caretPoint : null}
                             options={feed.waiting ? [] : options}
                             pick={takenIndex(options)}
                             onChange={(v) => {
@@ -678,17 +858,22 @@ export function SplitEditor({
                               setPick(0)
                               setNavigated(false)
                             }}
-                            onKeyDown={(e) =>
+                            onKeyDown={(e) => {
+                              if (standard) {
+                                if (e.nativeEvent.isComposing) return
+                                if (standardEditKey(e)) e.preventDefault()
+                                return
+                              }
                               feed.onInsertKeyDown(e, (n) =>
                                 setEdit(
                                   eraseBeforeCaret(inputRef.current, edit, n),
                                 ),
                               )
-                            }
+                            }}
                             onChoose={(index) => {
-                              setEdit(options[index].value)
-                              setPick(index)
-                              setNavigated(true)
+                              // A clicked suggestion is taken, as Enter takes it.
+                              if (commitCell(options[index].value))
+                                setMode('normal')
                             }}
                           />
                         </span>
@@ -724,8 +909,8 @@ export function SplitEditor({
             <span className="text-kraft">
               {original - total < 0 ? '還有支出' : '還有收入'}{' '}
               {formatAmount(Math.abs(original - total), ctx.minorUnits)}{' '}
-              沒分（開啟時 {formatAmount(original, ctx.minorUnits)}；o
-              新增一行會帶入）
+              沒分（開啟時 {formatAmount(original, ctx.minorUnits)}；
+              {standard ? '「新增一行」' : 'o 新增一行'}會帶入）
             </span>
           )}
         </span>

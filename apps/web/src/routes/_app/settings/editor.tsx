@@ -11,6 +11,7 @@ import { parseKeymap } from '#/lib/keymap'
 import { formatAmount } from '#/lib/money'
 import { preferencesQuery } from '#/lib/preferences'
 import { cn } from '#/lib/utils'
+import type { EditorMode } from '#/lib/preferences'
 
 export const Route = createFileRoute('/_app/settings/editor')({
   staticData: { crumb: '編輯器', section: '設定' },
@@ -24,6 +25,7 @@ function EditorSettingsPage() {
   return (
     <div>
       <PageHeader title="編輯器" />
+      <EditingMode />
       <AmountFormat />
       <KeymapForm />
       <Section
@@ -92,6 +94,66 @@ nnoremap <C-l> <C-w>l
 autocmd FileType sidebar nnoremap l <CR>`
 
 /**
+ * How the grids are edited (ADR-154): Vim keys, standard (an action bar,
+ * taps and ordinary keys), or by device.
+ */
+function EditingMode() {
+  const queryClient = useQueryClient()
+  const prefs = useQuery(preferencesQuery())
+  const chosen = prefs.data?.editorMode ?? 'auto'
+  const save = $api.useMutation('put', '/me/preferences', {
+    onSuccess: (data) => {
+      queryClient.setQueryData(preferencesQuery().queryKey, data)
+      toast.success('編輯方式已儲存')
+    },
+    onError: (e) => toast.error(apiErrorMessage(e)),
+  })
+  const options: Array<{ value: EditorMode; label: string }> = [
+    { value: 'auto', label: '依裝置' },
+    { value: 'vim', label: 'Vim' },
+    { value: 'standard', label: '一般' },
+  ]
+  return (
+    <Section
+      title="編輯方式"
+      beside
+      description="電腦上的表格怎麼編輯。Vim：用 Vim 的按鍵。一般：點格子就能打字，勾選多列、按右鍵複製或刪除，改完一格就自動儲存。依裝置：有滑鼠用 Vim，觸控螢幕用一般。手機另有自己的畫面。"
+    >
+      <div
+        role="group"
+        aria-label="編輯方式"
+        className="flex w-fit items-center rounded-md border border-rule text-sm"
+      >
+        {options.map((o) => (
+          <button
+            key={o.value}
+            type="button"
+            aria-pressed={chosen === o.value}
+            disabled={prefs.isPending || save.isPending}
+            onClick={() =>
+              chosen !== o.value &&
+              save.mutate({
+                body: {
+                  editorKeymap: prefs.data?.editorKeymap ?? '',
+                  amountGrouping: prefs.data?.amountGrouping ?? 3,
+                  editorMode: o.value,
+                },
+              })
+            }
+            className={cn(
+              'flex h-9 items-center px-3 text-muted-foreground first:rounded-l-md last:rounded-r-md hover:text-foreground disabled:opacity-60',
+              chosen === o.value && 'bg-accent text-foreground',
+            )}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
+    </Section>
+  )
+}
+
+/**
  * How amounts group their digits (ADR-122): by three (1,000,000) or by four
  * (100,0000, as 萬 counts them), shown everywhere and put in while typing.
  */
@@ -113,6 +175,7 @@ function AmountFormat() {
   return (
     <Section
       title="金額格式"
+      beside
       description="金額的逗號怎麼分：顯示時，以及在格子裡輸入金額時自動加上。"
     >
       <div
@@ -132,6 +195,7 @@ function AmountFormat() {
                 body: {
                   editorKeymap: prefs.data?.editorKeymap ?? '',
                   amountGrouping: o.value,
+                  editorMode: prefs.data?.editorMode ?? 'auto',
                 },
               })
             }
@@ -178,6 +242,7 @@ function KeymapForm() {
       body: {
         editorKeymap: text,
         amountGrouping: prefs.data?.amountGrouping ?? 3,
+        editorMode: prefs.data?.editorMode ?? 'auto',
       },
     })
   }
@@ -185,6 +250,7 @@ function KeymapForm() {
   return (
     <Section
       title="自訂快捷鍵"
+      beside
       description={
         <>
           用 vimrc 的寫法設定快捷鍵：
@@ -195,7 +261,7 @@ function KeymapForm() {
         </>
       }
     >
-      <form className="space-y-3" onSubmit={onSubmit}>
+      <form className="space-y-3 md:w-[32rem]" onSubmit={onSubmit}>
         <Textarea
           aria-label="自訂快捷鍵"
           value={text}

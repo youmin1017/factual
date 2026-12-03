@@ -5,10 +5,25 @@ import {
   CircleCheckIcon,
   CircleIcon,
   LockIcon,
+  PlusIcon,
+  Redo2Icon,
   SplitIcon,
+  Undo2Icon,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
+import { Checkbox } from '#/components/ui/checkbox'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuShortcut,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
+  ContextMenuTrigger,
+} from '#/components/ui/context-menu'
 import { api } from '#/lib/api'
 import { errorCodeMessage } from '#/lib/apiError'
 import { billingText, deferPlan } from '#/lib/card'
@@ -16,6 +31,7 @@ import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
 import { formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
+import { useStandardMode } from '#/lib/preferences'
 import {
   adjustmentRow,
   amountCellText,
@@ -32,10 +48,12 @@ import {
   multiColumns,
   newRow,
   parseDate,
+  parseTsv,
   problemColumn,
   problemMessages,
   rank,
   rankCell,
+  rebase,
   rowKey,
   rowStatus,
   runningBalances,
@@ -43,6 +61,7 @@ import {
   columns as singleColumns,
   splittingProblem,
   syncRows,
+  toTsv,
   validateRow,
   withSplits,
 } from '#/lib/register'
@@ -71,6 +90,8 @@ import type { Suggestion } from './cell-editor'
 
 const ROW_HEIGHT = 32
 const GUTTER = 28
+/** Standard mode's gutter also holds the line's tick box. */
+const STANDARD_GUTTER = 52
 const widths: Record<Column, number> = {
   date: 84,
   account: 132,
@@ -109,12 +130,16 @@ interface Layout {
 }
 
 /** Column positions for a register `room` pixels wide (at least its minimum). */
-function layoutOf(columns: Array<Column>, room: number): Layout {
-  const least = columns.reduce((sum, c) => sum + widths[c], GUTTER + BALANCE)
+function layoutOf(
+  columns: Array<Column>,
+  room: number,
+  gutter = GUTTER,
+): Layout {
+  const least = columns.reduce((sum, c) => sum + widths[c], gutter + BALANCE)
   const extra = Math.max(0, room - least)
   const lefts = {} as Record<Column, number>
   const sized = {} as Record<Column, number>
-  let x = GUTTER
+  let x = gutter
   for (const c of columns) {
     sized[c] = widths[c] + Math.floor(extra * (stretch[c] ?? 0))
     lefts[c] = x
@@ -124,7 +149,7 @@ function layoutOf(columns: Array<Column>, room: number): Layout {
     columns,
     lefts,
     widths: sized,
-    template: `${GUTTER}px ${columns.map((c) => `${sized[c]}px`).join(' ')} ${BALANCE}px`,
+    template: `${gutter}px ${columns.map((c) => `${sized[c]}px`).join(' ')} ${BALANCE}px`,
     width: x + BALANCE,
   }
 }
@@ -271,15 +296,21 @@ function initialRows(
   const fresh: Array<Row> = []
   let conflicts = 0
   for (const draft of drafts) {
-    if (!draft.base) {
+    const at = byKey.get(draft.key)
+    // A new row is laid over its saved self once it has one (standard mode
+    // saves as it goes, ADR-155, and the row may have changed meanwhile).
+    if (!draft.base && at === undefined) {
       fresh.push(draft)
       continue
     }
-    const at = byKey.get(draft.key)
     // Saved rows deleted elsewhere since the draft are dropped.
     if (at === undefined) continue
     const server = saved[at]
-    if (JSON.stringify(server.base) !== JSON.stringify(draft.base)) conflicts++
+    if (
+      draft.base &&
+      JSON.stringify(server.base) !== JSON.stringify(draft.base)
+    )
+      conflicts++
     saved[at] = { ...draft, base: server.base }
   }
   return { rows: [...fresh, ...saved], conflicts }
@@ -304,7 +335,16 @@ export function RegisterGrid({
   const key = draftKey(budgetId, view.key)
   /** The register's inner width: the text columns grow to fill it. */
   const [room, setRoom] = useState(0)
-  const layout = layoutOf(view.multi ? multiColumns : singleColumns, room)
+  /**
+   * Standard mode (ADR-155): a click edits a cell, lines are ticked, a
+   * context menu acts on them, and each change is saved once its cell closes.
+   */
+  const standard = useStandardMode()
+  const layout = layoutOf(
+    view.multi ? multiColumns : singleColumns,
+    room,
+    standard ? STANDARD_GUTTER : GUTTER,
+  )
   const { columns } = layout
   const shown = new Set(view.accounts)
   const [init] = useState(() =>
@@ -344,6 +384,15 @@ export function RegisterGrid({
   const [bulk, setBulk] = useState(false)
   /** The key reference (`?`). */
   const [help, setHelp] = useState(false)
+  /** The ticked transactions, by id (standard mode). */
+  const [ticked, setTicked] = useState<Set<string>>(new Set())
+  /** Where a click opened the cell editor, for its caret. */
+  const [caretPoint, setCaretPoint] = useState<{
+    x: number
+    y: number
+  } | null>(null)
+  /** Standard mode: the time of the last automatic save. */
+  const [savedAt, setSavedAt] = useState<number | null>(null)
 
   const gridRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -363,8 +412,18 @@ export function RegisterGrid({
    * typed, picked or committed in it: Esc then takes the row back out.
    */
   const opened = useRef<{ key: string; from: typeof cursor } | null>(null)
-  /** The selection a command typed from visual mode acts on. */
-  const commandRange = useRef<Range | null>(null)
+  /** The transactions a command acts on: a selection's, or the ticked ones. */
+  const commandKeys = useRef<Array<string> | null>(null)
+  /** The transactions a bulk change (visual `c`, 修改欄位) goes into. */
+  const bulkKeys = useRef<Array<string>>([])
+  /** The row a Shift-click ticks from (standard mode). */
+  const tickFrom = useRef(0)
+  /** The changes the last automatic save tried, not tried again unchanged. */
+  const tried = useRef('')
+  /** The text the last copy put on the clipboard, to paste the rows themselves. */
+  const copiedText = useRef('')
+  /** The rows as last rendered, for a save that finishes later. */
+  const latest = useRef<Array<Row>>([])
 
   const today = new Date()
   const statuses: Array<RowStatus> = rows.map((r) => rowStatus(r, ctx))
@@ -387,8 +446,8 @@ export function RegisterGrid({
   // Status line and drafts follow the buffer.
   const shownMode = splitRow ? splitMode : mode
   useEffect(() => {
-    setEditorStatus({ mode: shownMode, dirty })
-  }, [shownMode, dirty])
+    setEditorStatus({ mode: shownMode, dirty, standard })
+  }, [shownMode, dirty, standard])
   useEffect(() => () => setEditorStatus(null), [])
   useEffect(() => {
     writeDraft(
@@ -396,6 +455,25 @@ export function RegisterGrid({
       rows.filter((_, i) => statuses[i] !== 'clean'),
     )
   }, [key, rows, statuses])
+
+  latest.current = rows
+
+  // Standard mode saves as it goes (ADR-155): a change is saved as soon as
+  // no cell is being typed in (the transaction being typed in waits), and a
+  // change made by a button, a key or the menu at once. The same changes
+  // are not tried twice.
+  useEffect(() => {
+    if (!standard || saving || splitting || mode === 'command') return
+    const except = mode === 'insert' ? (current?.id ?? null) : null
+    const waiting = rows.filter(
+      (r, i) => statuses[i] !== 'clean' && r.id !== except,
+    )
+    if (waiting.length === 0) return
+    const signature = JSON.stringify(waiting)
+    if (signature === tried.current) return
+    tried.current = signature
+    void save(except)
+  })
 
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -448,16 +526,26 @@ export function RegisterGrid({
     const prev = history.current.undo.pop()
     if (!prev) return say('已經是最早的狀態')
     history.current.redo.push(rows)
-    setRows(prev)
-    setCursor((c) => ({ ...c, row: clamp(c.row, prev.length) }))
+    // Standard mode saved as it went: the step is laid over what is saved.
+    const back = standard ? rebase(prev, rows) : prev
+    if (standard) say('已復原')
+    setRows(back)
+    setCursor((c) => ({ ...c, row: clamp(c.row, back.length) }))
   }
 
   function redo() {
     const next = history.current.redo.pop()
     if (!next) return say('已經是最新的狀態')
     history.current.undo.push(rows)
-    setRows(next)
-    setCursor((c) => ({ ...c, row: clamp(c.row, next.length) }))
+    const forth = standard ? rebase(next, rows) : next
+    if (standard) say('已重做')
+    setRows(forth)
+    setCursor((c) => ({ ...c, row: clamp(c.row, forth.length) }))
+  }
+
+  /** The Vim wording of a message, or the standard mode's (ADR-155). */
+  function tell(vim: string, plain: string, tone: Message['tone'] = 'info') {
+    say(standard ? plain : vim, tone)
   }
 
   function say(text: string, tone: Message['tone'] = 'info') {
@@ -565,6 +653,34 @@ export function RegisterGrid({
       .map((r) => r.key)
   }
 
+  /** The keys of the transactions with these ids: the first row of each. */
+  function keysOfIds(ids: Set<string>): Array<string> {
+    const seen = new Set<string>()
+    return rows
+      .filter(
+        (r) => ids.has(r.id) && !seen.has(r.id) && Boolean(seen.add(r.id)),
+      )
+      .map((r) => r.key)
+  }
+
+  /**
+   * What an action acts on in standard mode: the ticked transactions, or
+   * the cursor's when none is ticked.
+   */
+  function targetKeys(): Array<string> {
+    if (standard && ticked.size > 0) return keysOfIds(ticked)
+    // Vim mode: the visual selection's transactions.
+    if (!standard && selection) return transactionKeys(selection)
+    return current ? [current.key] : []
+  }
+
+  /** The first row of these keys, or the cursor's. */
+  function firstIndex(keys: Array<string>): number {
+    const chosen = new Set(keys)
+    const i = rows.findIndex((r) => chosen.has(r.key))
+    return i < 0 ? cursor.row : i
+  }
+
   /**
    * Changes rows by key as one undo step, each through `syncRows`, and
    * returns how many changed; `patchOf` returns null to leave a row alone.
@@ -610,9 +726,18 @@ export function RegisterGrid({
    * is deleted is also yanked, so p puts it back elsewhere. When all of them
    * are marked already, the marks come off instead (and nothing is yanked).
    */
-  function deleteRange({ from, to }: Range) {
-    const targets = rows.slice(from, to + 1)
+  function deleteRange(range: Range) {
+    deleteRows(transactionKeys(range))
+    lastChange.current = { op: 'd', lines: range.to - range.from + 1 }
+  }
+
+  /** Deletes the transactions of these rows, every row of each (dd, Delete). */
+  function deleteRows(keys: Array<string>) {
+    const chosen = new Set(keys)
+    const ids = new Set(rows.filter((r) => chosen.has(r.key)).map((r) => r.id))
+    const targets = rows.filter((r) => ids.has(r.id))
     if (targets.length === 0) return
+    const from = firstIndex(keys)
     if (targets.some((t) => t.planned)) {
       return say('預定列不能刪除：用 :skip 略過這一期', 'error')
     }
@@ -621,11 +746,9 @@ export function RegisterGrid({
       .find(Boolean)
     if (kept) return say(kept, 'error')
     const restore = targets.every((t) => t.deleted)
-    const ids = new Set(targets.map((t) => t.id))
     if (!restore) {
-      const keys = new Set(transactionKeys({ from, to }))
       yanked.current = rows
-        .filter((r) => keys.has(r.key))
+        .filter((r) => chosen.has(r.key))
         .map((r) => ({ ...r, deleted: false }))
     }
     const next = rows.flatMap((r) => {
@@ -634,7 +757,14 @@ export function RegisterGrid({
     })
     change(next)
     setCursor((c) => ({ ...c, row: clamp(from, next.length) }))
-    lastChange.current = { op: 'd', lines: to - from + 1 }
+    if (standard) {
+      setTicked(new Set())
+      return say(
+        restore
+          ? `已取消刪除 ${ids.size} 筆交易`
+          : `已刪除 ${ids.size} 筆交易（Ctrl-Z 復原）`,
+      )
+    }
     if (ids.size === 1) return
     if (restore) return say(`已取消 ${ids.size} 筆交易的刪除標記`)
     const saved = new Set(targets.filter((t) => t.base).map((t) => t.id)).size
@@ -647,11 +777,153 @@ export function RegisterGrid({
 
   /** yy, or y on a selection: copies the transactions for p. */
   function yank(range: Range) {
-    const keys = new Set(transactionKeys(range))
-    if (keys.size === 0) return
-    yanked.current = rows.filter((r) => keys.has(r.key))
-    setCursor((c) => ({ ...c, row: range.from }))
-    say(`已複製 ${keys.size} 筆交易（p 貼上）`)
+    if (copyRows(transactionKeys(range)) > 0)
+      setCursor((c) => ({ ...c, row: range.from }))
+  }
+
+  /** Copies the transactions of these rows for pasting; returns how many. */
+  function copyRows(keys: Array<string>): number {
+    const chosen = new Set(keys)
+    if (chosen.size === 0) return 0
+    yanked.current = rows.filter((r) => chosen.has(r.key))
+    tell(
+      `已複製 ${chosen.size} 筆交易（p 貼上）`,
+      `已複製 ${chosen.size} 筆交易（Ctrl-V 貼上，也可以貼到試算表）`,
+    )
+    return chosen.size
+  }
+
+  /**
+   * Standard mode's copy (ADR-155): the rows as tab-separated text with a
+   * header, as a spreadsheet pastes them; the rows themselves are kept for
+   * a paste here.
+   */
+  function copyToClipboard(keys: Array<string>) {
+    if (copyRows(keys) === 0) return
+    const chosen = new Set(keys)
+    const cols = columns.filter((c) => c !== 'cleared')
+    const text = toTsv([
+      cols.map((c) => labels[c]),
+      ...rows
+        .filter((r) => chosen.has(r.key))
+        .map((r) =>
+          cols.map((c) =>
+            c === 'date'
+              ? r.date
+              : c === 'category' && r.splits
+                ? ''
+                : cellText(r, c),
+          ),
+        ),
+    ])
+    copiedText.current = text
+    navigator.clipboard.writeText(text).catch(() => {
+      // Kept for a paste here; the system clipboard may be blocked.
+    })
+  }
+
+  /**
+   * Standard mode's paste: the rows copied here, or the rows of a
+   * spreadsheet (tab-separated, its columns found by a header row with the
+   * grid's labels, else in the grid's order) as new transactions, each
+   * value read as typing it in its cell would. Nothing is added while any
+   * value cannot be read.
+   */
+  function pasteText(text: string) {
+    if (text === copiedText.current && yanked.current.length > 0) {
+      return paste(true)
+    }
+    const lines = parseTsv(text)
+    if (lines.length === 0) return say('剪貼簿裡沒有可以貼上的內容')
+    const byLabel = new Map(
+      (Object.keys(labels) as Array<Column>).map((c) => [labels[c], c]),
+    )
+    const header = lines[0].some((cell) => byLabel.has(cell.trim()))
+    const order = header
+      ? lines[0].map((cell) => byLabel.get(cell.trim()) ?? null)
+      : columns.filter((c) => c !== 'cleared')
+    // The account first (it decides what the category may be), then the rest.
+    const firstOf = (c: Column) => (c === 'account' ? 0 : c === 'payee' ? 1 : 2)
+    const near = rows.at(cursor.row)
+    const own = (id: string) => !ctx.accounts.get(id)?.splitting
+    const accountId =
+      (near && own(near.accountId) ? near.accountId : undefined) ??
+      view.accounts.find((a) => own(a) && !ctx.accounts.get(a)?.closed)
+    if (!accountId) return say('這裡不能新增交易', 'error')
+    const made: Array<Row> = []
+    const body = header ? lines.slice(1) : lines
+    for (const [n, cells] of body.entries()) {
+      let row = newRow(
+        crypto.randomUUID(),
+        near?.date ?? isoDate(today),
+        accountId,
+      )
+      const pairs = cells
+        .map((value, i) => ({ col: order[i] ?? null, value: value.trim() }))
+        .filter(
+          (p): p is { col: Column; value: string } =>
+            p.col !== null && p.col !== 'cleared' && p.value !== '',
+        )
+        .sort((a, b) => firstOf(a.col) - firstOf(b.col))
+      for (const { col, value } of pairs) {
+        const patch = patchFor(row, col, value)
+        if (typeof patch === 'string') {
+          return say(
+            `第 ${n + 1} 筆的${labels[col]}「${value}」：${patch}；沒有貼上任何交易`,
+            'error',
+          )
+        }
+        row = { ...row, ...patch }
+      }
+      made.push(row)
+    }
+    if (made.length === 0) return say('剪貼簿裡沒有可以貼上的交易')
+    const index = rows.length === 0 ? 0 : cursor.row + 1
+    let next = rows.toSpliced(index, 0, ...made)
+    for (const row of made) {
+      next = syncRows(
+        next,
+        next.findIndex((r) => r.key === row.key),
+        ctx,
+        shown,
+      )
+    }
+    change(next)
+    setCursor((c) => ({ ...c, row: index }))
+    tell(
+      `已貼上 ${made.length} 筆交易（:w 儲存，u 復原）`,
+      `已貼上 ${made.length} 筆交易（Ctrl-Z 復原）`,
+    )
+  }
+
+  /** A copy of each transaction right under the last of them (standard mode). */
+  function duplicateRows(keys: Array<string>) {
+    const chosen = new Set(keys)
+    const sources = rows.filter((r) => chosen.has(r.key))
+    const usable = sources.filter(
+      (s) => !s.locked && !s.planned && !splittingProblem(copyOf(s), ctx),
+    )
+    if (usable.length === 0) {
+      return say('期初餘額、預定和分帳的交易不能複製成新的一筆', 'error')
+    }
+    const copies = usable.map(copyOf)
+    const last = rows.findLastIndex((r) => chosen.has(r.key))
+    let next = rows.toSpliced(last + 1, 0, ...copies)
+    for (const copy of copies) {
+      next = syncRows(
+        next,
+        next.findIndex((r) => r.key === copy.key),
+        ctx,
+        shown,
+      )
+    }
+    change(next)
+    setCursor((c) => ({ ...c, row: last + 1 }))
+    setTicked(new Set())
+    tell(
+      `已複製成 ${copies.length} 筆新的交易（:w 儲存，u 復原）`,
+      `已複製成 ${copies.length} 筆新的交易（Ctrl-Z 復原）`,
+    )
   }
 
   /** A new, unsaved transaction like `source`. */
@@ -677,7 +949,10 @@ export function RegisterGrid({
   function paste(after: boolean) {
     const sources = yanked.current
     if (sources.length === 0) {
-      return say('還沒有複製任何交易（yy，或 V 選取後按 y）')
+      return tell(
+        '還沒有複製任何交易（yy，或 V 選取後按 y）',
+        '還沒有複製任何交易',
+      )
     }
     // A copy of a shared expense's transaction would be a new one on a
     // friend's account, which only splitting writes (ADR-106).
@@ -718,14 +993,24 @@ export function RegisterGrid({
    * x, or x on a selection: marks the rows cleared, or uncleared when all of
    * them are. Reconciled and deleted rows are left alone.
    */
-  function toggleCleared({ from, to }: Range) {
-    const targets = rows.slice(from, to + 1)
+  function toggleCleared(range: Range) {
+    toggleClearedRows(transactionKeys(range))
+    lastChange.current = { op: 'x', lines: range.to - range.from + 1 }
+  }
+
+  /** Clears these transactions, or unclears them when all are cleared. */
+  function toggleClearedRows(keys: Array<string>) {
+    const chosen = new Set(keys)
+    const targets = rows.filter((r) => chosen.has(r.key))
     if (targets.length === 0) return
+    const from = firstIndex(keys)
     const open = targets.filter((r) => !r.deleted && r.cleared !== 'reconciled')
     if (open.length === 0) {
       return say(
         targets.every((r) => r.deleted)
-          ? '這一列已標記刪除，按 u 復原或 dd 取消'
+          ? standard
+            ? '這一列已刪除，按 Ctrl-Z 復原'
+            : '這一列已標記刪除，按 u 復原或 dd 取消'
           : '已對帳的交易不能取消核對',
         'error',
       )
@@ -739,7 +1024,6 @@ export function RegisterGrid({
     )
     // As after any change to a selection, the cursor goes to its top.
     setCursor((c) => ({ ...c, row: from }))
-    lastChange.current = { op: 'x', lines: to - from + 1 }
     const skipped = targets.length - open.length
     if (skipped > 0) say(`已略過 ${skipped} 列已對帳或已標記刪除的交易`)
   }
@@ -772,6 +1056,7 @@ export function RegisterGrid({
 
   function endVisual() {
     lastVisual.current = { anchor, row: cursor.row }
+    bulkKeys.current = []
     setBulk(false)
     setMode('normal')
   }
@@ -785,24 +1070,37 @@ export function RegisterGrid({
       endVisual()
       return toggleCleared(range)
     }
-    const keys = transactionKeys(range)
+    startBulk(transactionKeys(range), column)
+  }
+
+  /**
+   * One cell editor whose text goes into column `col` of these
+   * transactions (visual `c`, standard mode's 修改欄位).
+   */
+  function startBulk(keys: Array<string>, col: Column) {
     const usable = keys.filter((k) => {
       const row = rows.find((r) => r.key === k)
-      return row && bulkEditable(row, column)
+      return row && bulkEditable(row, col)
     })
     if (usable.length === 0) {
-      return say(`選取的交易都不能修改${labels[column]}`, 'error')
+      return say(`選取的交易都不能修改${labels[col]}`, 'error')
     }
+    bulkKeys.current = usable
     const skipped = keys.length - usable.length
+    // Visual mode's selection runs to the cursor: it stays where it is.
+    if (standard) {
+      setCursor({ row: firstIndex(usable), col: columns.indexOf(col) })
+    }
+    setCaretPoint(null)
     setEdit('')
     setPick(0)
     setNavigated(false)
     setBulk(true)
     setMode('insert')
     say(
-      `輸入的${labels[column]}會套用到 ${usable.length} 筆交易${
+      `輸入的${labels[col]}會套用到 ${usable.length} 筆交易${
         skipped > 0 ? `（略過 ${skipped} 筆不能改的）` : ''
-      }；Enter 套用，沒輸入就按 Esc 取消`,
+      }；Enter 套用，${standard ? 'Esc 取消' : '沒輸入就按 Esc 取消'}`,
     )
   }
 
@@ -812,7 +1110,8 @@ export function RegisterGrid({
 
   /** Puts `text` into the selected transactions; false keeps editing. */
   function commitBulk(text: string, cancelIfEmpty: boolean): boolean {
-    if (!selection) return true
+    const keys = bulkKeys.current
+    if (keys.length === 0) return true
     if (cancelIfEmpty && text.trim() === '') {
       endVisual()
       say('沒有輸入，未修改任何交易')
@@ -820,7 +1119,7 @@ export function RegisterGrid({
     }
     let error = ''
     let skipped = 0
-    const changed = patchRows(transactionKeys(selection), (row) => {
+    const changed = patchRows(keys, (row) => {
       if (!bulkEditable(row, column)) {
         skipped++
         return null
@@ -838,13 +1137,14 @@ export function RegisterGrid({
       say(error, 'error')
       return false
     }
-    lastVisual.current = { anchor, row: cursor.row }
+    if (!standard) lastVisual.current = { anchor, row: cursor.row }
+    bulkKeys.current = []
     setBulk(false)
-    setCursor((c) => ({ ...c, row: selection.from }))
+    setCursor((c) => ({ ...c, row: firstIndex(keys) }))
     say(
       `已修改 ${changed} 筆交易的${labels[column]}${
         skipped > 0 ? `，略過 ${skipped} 筆` : ''
-      }${error ? `（${error}）` : ''}${changed > 0 ? '（u 可以復原）' : ''}`,
+      }${error ? `（${error}）` : ''}${changed > 0 ? (standard ? '（Ctrl-Z 復原）' : '（u 可以復原）') : ''}`,
       error ? 'error' : 'info',
     )
     return true
@@ -879,12 +1179,16 @@ export function RegisterGrid({
       const next = withSplits(before, lines)
       updateRow(index, next)
       if (JSON.stringify(next) !== JSON.stringify(before)) {
+        const undoKey = standard ? 'Ctrl-Z' : 'u'
         say(
           next.splits
-            ? `已拆分成 ${next.splits.length} 行（u 可以復原）`
-            : '已改回單一類別（u 可以復原）',
+            ? `已拆分成 ${next.splits.length} 行（${undoKey} 可以復原）`
+            : `已改回單一類別（${undoKey} 可以復原）`,
         )
       }
+    }
+    if (standard) {
+      gridRef.current?.focus({ preventScroll: true })
     }
     feed.push(then)
   }
@@ -1189,15 +1493,18 @@ export function RegisterGrid({
   }
 
   /** Leaves the cell: stays on it, or (Tab) moves to the next text cell. */
-  function finishCell(move: 'stay' | 'next' | 'prev'): void {
+  function finishCell(move: 'stay' | 'next' | 'prev'): boolean {
     const text = chosenText()
-    if (text === SPLIT) return openSplit(cursor.row)
+    if (text === SPLIT) {
+      openSplit(cursor.row)
+      return false
+    }
     const row = commitCell(text)
-    if (!row) return
+    if (!row) return false
     // A change to several transactions ends where it started.
     if (move === 'stay' || bulk) {
       setMode('normal')
-      return
+      return true
     }
     // Tab walks the editable text cells of the row; past the last it stops.
     let col = cursor.col
@@ -1205,51 +1512,76 @@ export function RegisterGrid({
       col += move === 'next' ? 1 : -1
       if (col < 0 || col >= columns.length) {
         setMode('normal')
-        return
+        return true
       }
       const c = columns[col]
       if (textColumns.has(c) && !editable(row, c)) break
     }
     // A split's amount and category are its lines: Tab opens them.
     if (row.splits && splitColumns.has(columns[col])) {
-      return openSplit(cursor.row)
+      openSplit(cursor.row)
+      return true
     }
     setCursor((cur) => ({ ...cur, col }))
+    setCaretPoint(null)
     setEdit(cellText(row, columns[col]))
     setPick(0)
     setNavigated(false)
+    return true
   }
 
   // ---------- saving (:w)
 
-  async function save(): Promise<boolean> {
-    // New rows left blank are not saved (ADR-149).
-    const kept = rows.filter((r) => !isBlankNew(r))
+  /**
+   * Saves the buffer (:w). Standard mode saves as it goes (ADR-155) and
+   * leaves out `except`, the transaction being typed in, which stays as it
+   * is, as does anything changed while the request was out.
+   */
+  async function save(except: string | null = null): Promise<boolean> {
+    // New rows left blank are not saved (ADR-149), the one typed in aside.
+    const kept = rows.filter((r) => !isBlankNew(r) || r.id === except)
     const found = new Map<string, RowProblem>()
     kept.forEach((row) => {
-      if (rowStatus(row, ctx) === 'clean') return
+      if (row.id === except || rowStatus(row, ctx) === 'clean') return
       const p = validateRow(row, ctx)
       if (p && !found.has(row.id)) found.set(row.id, p)
     })
-    if (found.size > 0) return reportProblems(found)
+    // Standard mode saves what it can; lines with problems wait.
+    if (found.size > 0) {
+      reportProblems(found)
+      if (!standard) return false
+    }
+    const held = (r: Row) => r.id === except || found.has(r.id)
 
     // One upsert per transaction, though it may be on several rows.
     const sent = new Set<string>()
     const upserts = kept
-      .filter((r) => !r.deleted && rowStatus(r, ctx) !== 'clean')
+      .filter((r) => !held(r) && !r.deleted && rowStatus(r, ctx) !== 'clean')
       .filter((r) => !sent.has(r.id) && Boolean(sent.add(r.id)))
       .map((r) => saveInput(r, ctx))
     const deletes = [
-      ...new Set(kept.filter((r) => r.deleted && r.base).map((r) => r.id)),
+      ...new Set(
+        kept.filter((r) => !held(r) && r.deleted && r.base).map((r) => r.id),
+      ),
     ]
     if (upserts.length === 0 && deletes.length === 0) {
+      if (found.size > 0) return false
       if (kept.length < rows.length) {
-        setRows(kept)
+        const keep = new Set(kept.map((r) => r.key))
+        setRows((now) =>
+          now.filter((r) => keep.has(r.key) || !rows.includes(r)),
+        )
         setCursor((c) => ({ ...c, row: clamp(c.row, kept.length) }))
-        say('空白的新交易沒有儲存')
-      } else say('沒有需要儲存的變更')
+        if (!standard) say('空白的新交易沒有儲存')
+      } else if (!standard) say('沒有需要儲存的變更')
       return true
     }
+    // What was sent, to tell it from what changed while it was out.
+    const sentRows = new Map(
+      kept
+        .filter((r) => !held(r) && rowStatus(r, ctx) !== 'clean')
+        .map((r) => [r.key, JSON.stringify(r)]),
+    )
 
     // Kept balances the user did not touch: their amounts may move (ADR-150).
     const keptBefore = new Map(
@@ -1278,6 +1610,27 @@ export function RegisterGrid({
         return false
       }
       const fresh = await reload()
+      if (standard) {
+        // Rows still unsaved (the one typed in, and any changed meanwhile)
+        // are laid over what was saved; undo keeps working (rebase).
+        const now = latest.current
+        const left = now.filter(
+          (r) =>
+            rowStatus(r, ctx) !== 'clean' &&
+            sentRows.get(r.key) !== JSON.stringify(r),
+        )
+        const next = initialRows(fresh, view.accounts, left).rows
+        setRows(next)
+        setProblems(found)
+        // The cursor stays on its row, wherever saving put it.
+        setCursor((c) => {
+          const at = now[c.row]?.key
+          const i = next.findIndex((r) => r.key === at)
+          return { ...c, row: i >= 0 ? i : clamp(c.row, next.length) }
+        })
+        setSavedAt(Date.now())
+        return true
+      }
       const next = bufferRows(fresh.transactions, fresh.upcoming, view.accounts)
       writeDraft(key, [])
       history.current = { undo: [], redo: [] }
@@ -1310,6 +1663,15 @@ export function RegisterGrid({
     setProblems(found)
     const first = rows.findIndex((r) => found.has(r.id))
     const p = found.get(rows[first]?.id ?? '')
+    // Standard mode saved on its own: the problem stays on its line, the
+    // cursor stays where the user went.
+    if (standard) {
+      say(
+        `${found.size} 筆交易還沒儲存：${p?.message ?? ''}（改好就會儲存）`,
+        'error',
+      )
+      return false
+    }
     if (first >= 0) {
       const col = p?.field ? columns.indexOf(p.field) : -1
       setCursor({ row: first, col: col >= 0 ? col : cursor.col })
@@ -1337,12 +1699,9 @@ export function RegisterGrid({
 
   /** The rows a command acts on: the selection it was typed from, or the cursor's. */
   function commandRows(): Array<Row> {
-    const range = commandRange.current ?? {
-      from: cursor.row,
-      to: cursor.row,
-    }
-    commandRange.current = null
-    return rows.slice(range.from, range.to + 1)
+    const keys = new Set(commandKeys.current ?? (current ? [current.key] : []))
+    commandKeys.current = null
+    return rows.filter((r) => keys.has(r.key))
   }
 
   /**
@@ -1443,7 +1802,7 @@ export function RegisterGrid({
 
   /** :schedule: a monthly schedule like the cursor's row, from its next month. */
   async function makeSchedule() {
-    commandRange.current = null
+    commandKeys.current = null
     const row = current
     if (!row) return say('沒有交易，按 o 新增一筆')
     if (row.planned) return say('這一列已經是排程的預定列', 'error')
@@ -1507,7 +1866,7 @@ export function RegisterGrid({
    * unsaved change, :w) and a schedule holds the rest (ADR-091).
    */
   async function installment(n: number) {
-    commandRange.current = null
+    commandKeys.current = null
     const row = current
     if (!row) return say('沒有交易，按 o 新增一筆')
     if (row.planned) return say('預定列不能分期', 'error')
@@ -1543,7 +1902,7 @@ export function RegisterGrid({
    * the end of that day (today without a date), saved with :w (ADR-150).
    */
   function addAdjustment(args: Array<string>) {
-    commandRange.current = null
+    commandKeys.current = null
     const usage =
       '例如 :balance 12500，或 :balance 12/15 12500（那天結束時的餘額）'
     if (args.length === 0 || args.length > 2) return say(usage, 'error')
@@ -1725,9 +2084,9 @@ export function RegisterGrid({
         return true
       case ':':
         return done(() => {
-          commandRange.current = null
+          commandKeys.current = null
           if (visual && selection) {
-            commandRange.current = selection
+            commandKeys.current = transactionKeys(selection)
             endVisual()
           }
           setCommand('')
@@ -1907,6 +2266,324 @@ export function RegisterGrid({
     }
   }
 
+  // ---------- standard mode (ADR-155): pointer, ticks and ordinary keys
+
+  function tickRange(from: number, to: number) {
+    const lo = clamp(Math.min(from, to))
+    const hi = clamp(Math.max(from, to))
+    setTicked(new Set(rows.slice(lo, hi + 1).map((r) => r.id)))
+  }
+
+  function toggleTick(index: number) {
+    const row = rows.at(index)
+    if (!row) return
+    const next = new Set(ticked)
+    if (next.has(row.id)) next.delete(row.id)
+    else next.add(row.id)
+    setTicked(next)
+    tickFrom.current = index
+  }
+
+  /** A click on a cell: edit it at once (Shift and Ctrl/⌘ tick instead). */
+  function standardPick(
+    index: number,
+    col: number,
+    how: { shift: boolean; toggle: boolean; x: number; y: number },
+  ) {
+    if (mode === 'insert') {
+      const text = chosenText()
+      if (text === SPLIT) return openSplit(cursor.row)
+      if (!commitCell(text)) return
+    }
+    setMode('normal')
+    setCursor({ row: index, col })
+    if (how.shift) return tickRange(tickFrom.current, index)
+    if (how.toggle) return toggleTick(index)
+    tickFrom.current = index
+    if (splitting) return
+    setCaretPoint({ x: how.x, y: how.y })
+    startInsertAt(index, col)
+  }
+
+  /** Starts editing the cursor's cell from the keyboard. */
+  function editHere(first?: string) {
+    setCaretPoint(null)
+    startInsertAt(cursor.row, cursor.col, first !== undefined)
+    if (first !== undefined) setEdit(first)
+  }
+
+  /** Ordinary keys on the grid in standard mode; false leaves them to the browser. */
+  function standardKey(e: React.KeyboardEvent): boolean {
+    const ctrl = e.ctrlKey || e.metaKey
+    const half = Math.max(
+      1,
+      Math.floor((scrollRef.current?.clientHeight ?? 320) / ROW_HEIGHT / 2),
+    )
+    const step = (to: number) => {
+      if (e.shiftKey) tickRange(tickFrom.current, to)
+      else tickFrom.current = clamp(to)
+      moveTo(to, cursor.col)
+    }
+    if (ctrl) {
+      switch (e.key.toLowerCase()) {
+        case 'z':
+          if (e.shiftKey) redo()
+          else undo()
+          return true
+        case 'y':
+          redo()
+          return true
+        case 'a':
+          setTicked(new Set(rows.map((r) => r.id)))
+          return true
+        case 's':
+          tried.current = ''
+          void save(null)
+          return true
+        // Ctrl-C and Ctrl-V are the copy and paste events' (onCopy, onPaste).
+        case 'd':
+          duplicateRows(targetKeys())
+          return true
+        case 'home':
+          moveTo(0, cursor.col)
+          return true
+        case 'end':
+          moveTo(rows.length - 1, cursor.col)
+          return true
+        default:
+          return false
+      }
+    }
+    if (e.altKey) return false
+    switch (e.key) {
+      case 'ArrowDown':
+        step(cursor.row + 1)
+        return true
+      case 'ArrowUp':
+        step(cursor.row - 1)
+        return true
+      case 'ArrowRight':
+        moveTo(cursor.row, cursor.col + 1)
+        return true
+      case 'ArrowLeft':
+        moveTo(cursor.row, cursor.col - 1)
+        return true
+      case 'Tab':
+        moveTo(cursor.row, cursor.col + (e.shiftKey ? -1 : 1))
+        return true
+      case 'Home':
+        moveTo(cursor.row, 0)
+        return true
+      case 'End':
+        moveTo(cursor.row, columns.length - 1)
+        return true
+      case 'PageDown':
+        moveTo(cursor.row + half * 2, cursor.col)
+        return true
+      case 'PageUp':
+        moveTo(cursor.row - half * 2, cursor.col)
+        return true
+      case 'Enter':
+      case 'F2':
+        editHere()
+        return true
+      case ' ':
+        toggleTick(cursor.row)
+        return true
+      case 'Delete':
+      case 'Backspace':
+        deleteRows(targetKeys())
+        return true
+      case 'Escape':
+        setTicked(new Set())
+        setMessage(null)
+        return true
+    }
+    // Typing a character edits the cell, starting with it.
+    if ([...e.key].length === 1) {
+      editHere(e.key)
+      return true
+    }
+    return false
+  }
+
+  /** Keys in the cell editor in standard mode. */
+  function standardEditKey(e: React.KeyboardEvent): boolean {
+    const options = suggestions()
+    const ctrl = e.ctrlKey || e.metaKey
+    if (ctrl && e.key.toLowerCase() === 's') {
+      if (finishCell('stay')) {
+        tried.current = ''
+        void save(null)
+      }
+      return true
+    }
+    if (ctrl || e.altKey) return false
+    switch (e.key) {
+      case 'ArrowDown':
+      case 'ArrowUp': {
+        const down = e.key === 'ArrowDown'
+        // In a list: its options; otherwise the line below or above.
+        if (options.length > 0) return runInsert(down ? '<Down>' : '<Up>')
+        if (finishCell('stay')) moveTo(cursor.row + (down ? 1 : -1), cursor.col)
+        return true
+      }
+      case 'Tab':
+        finishCell(e.shiftKey ? 'prev' : 'next')
+        return true
+      // Enter keeps the cell and goes to the line below, as a spreadsheet.
+      case 'Enter':
+        if (finishCell('stay') && !bulk) moveTo(cursor.row + 1, cursor.col)
+        return true
+      // Esc gives the cell up.
+      case 'Escape':
+        return runInsert('<C-c>')
+    }
+    return false
+  }
+
+  /** The context menu opens on a line: on the ticked ones if it is one of them. */
+  function onContextLine(e: React.MouseEvent) {
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-row-id]')
+    const index = el ? rows.findIndex((r) => r.key === el.dataset.rowId) : -1
+    if (index < 0) return
+    if (mode === 'insert') {
+      const text = chosenText()
+      if (text !== SPLIT && !commitCell(text)) return
+      setMode('normal')
+    }
+    if (standard) {
+      if (!ticked.has(rows[index].id)) setTicked(new Set())
+    } else if (mode === 'visual') {
+      // On the selection the menu acts on it; elsewhere on that line alone.
+      if (selection && index >= selection.from && index <= selection.to) return
+      endVisual()
+    }
+    const col = Number(
+      (e.target as HTMLElement).closest<HTMLElement>('[data-col]')?.dataset.col,
+    )
+    setCursor((c) => ({ row: index, col: Number.isNaN(col) ? c.col : col }))
+  }
+
+  /** A `:` command from a menu, on what the menu acts on. */
+  function menuCommand(c: { name: string; args: string }) {
+    commandKeys.current = targetKeys()
+    if (c.args) {
+      setCommand(`${c.name} `)
+      setMode('command')
+      return
+    }
+    void runCommand(c.name)
+  }
+
+  async function pasteFromMenu() {
+    try {
+      pasteText(await navigator.clipboard.readText())
+    } catch {
+      // Reading the clipboard was not allowed: the rows copied here.
+      paste(true)
+    }
+  }
+
+  /** The context menu's items, on what `targetKeys()` names. */
+  function lineMenu() {
+    const keys = targetKeys()
+    const chosen = rows.filter((r) => keys.includes(r.key))
+    const n = chosen.length
+    const some = n > 0
+    const planned = chosen.some((r) => r.planned)
+    // A menu action ends a visual selection, as its key would.
+    const act = (run: () => void) => () => {
+      if (mode === 'visual') endVisual()
+      run()
+    }
+    const cmd = (name: string, args = '') =>
+      act(() => menuCommand({ name, args }))
+    /** The key that does the same: Vim's, or the standard mode's. */
+    const shortcut = (vim: string, plain: string) => {
+      const label = standard ? plain : vim
+      return label ? <ContextMenuShortcut>{label}</ContextMenuShortcut> : null
+    }
+    return (
+      <>
+        <ContextMenuItem
+          disabled={!some}
+          onSelect={act(() => copyToClipboard(keys))}
+        >
+          複製{n > 1 ? ` ${n} 筆` : ''}
+          {shortcut('yy', 'Ctrl-C')}
+        </ContextMenuItem>
+        <ContextMenuItem onSelect={act(() => void pasteFromMenu())}>
+          貼上
+          {shortcut('p', 'Ctrl-V')}
+        </ContextMenuItem>
+        <ContextMenuItem
+          disabled={!some}
+          onSelect={act(() => duplicateRows(keys))}
+        >
+          複製成新交易
+          {shortcut('', 'Ctrl-D')}
+        </ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem onSelect={act(() => openRow(firstIndex(keys)))}>
+          新增交易
+          {shortcut('o', '')}
+        </ContextMenuItem>
+        {n === 1 && !chosen[0].locked && !chosen[0].deleted && (
+          <ContextMenuItem onSelect={act(() => openSplit(firstIndex(keys)))}>
+            拆分到多個類別
+          </ContextMenuItem>
+        )}
+        <ContextMenuItem
+          disabled={!some}
+          onSelect={act(() => toggleClearedRows(keys))}
+        >
+          核對／取消核對
+          {shortcut('x', '')}
+        </ContextMenuItem>
+        <ContextMenuSub>
+          <ContextMenuSubTrigger disabled={!some}>更多</ContextMenuSubTrigger>
+          <ContextMenuSubContent className="w-56">
+            {planned && (
+              <>
+                <ContextMenuItem onSelect={cmd('post')}>
+                  預定的照原樣入帳
+                </ContextMenuItem>
+                <ContextMenuItem onSelect={cmd('skip')}>
+                  略過這一期
+                </ContextMenuItem>
+              </>
+            )}
+            <ContextMenuItem onSelect={cmd('review')}>確認金額</ContextMenuItem>
+            <ContextMenuItem onSelect={cmd('schedule')}>
+              用這筆建立排程
+            </ContextMenuItem>
+            <ContextMenuItem onSelect={cmd('defer')}>
+              移到下一期帳單
+            </ContextMenuItem>
+            <ContextMenuItem onSelect={cmd('installment', '12')}>
+              分期付款…
+            </ContextMenuItem>
+            <ContextMenuItem onSelect={cmd('balance', '12500')}>
+              調整餘額…
+            </ContextMenuItem>
+          </ContextMenuSubContent>
+        </ContextMenuSub>
+        <ContextMenuSeparator />
+        <ContextMenuItem
+          variant="destructive"
+          disabled={!some}
+          onSelect={act(() => deleteRows(keys))}
+        >
+          {chosen.length > 0 && chosen.every((r) => r.deleted)
+            ? '取消刪除'
+            : `刪除${n > 1 ? ` ${n} 筆` : ''}`}
+          {shortcut('dd', 'Delete')}
+        </ContextMenuItem>
+      </>
+    )
+  }
+
   const feed = useKeyFeed(keymap, 'register', (k) => {
     if (mode === 'insert') return runInsert(k)
     if (mode === 'command') return runCommandKey(k)
@@ -1938,6 +2615,21 @@ export function RegisterGrid({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {standard && (
+        <StandardBar
+          ticked={ticked.size}
+          savedAt={savedAt}
+          onAdd={() => openRow(0)}
+          onCopy={() => copyToClipboard(targetKeys())}
+          onDelete={() => deleteRows(targetKeys())}
+          onClear={() => toggleClearedRows(targetKeys())}
+          onUntick={() => setTicked(new Set())}
+          onUndo={undo}
+          onRedo={redo}
+          canUndo={history.current.undo.length > 0}
+          canRedo={history.current.redo.length > 0}
+        />
+      )}
       <div
         ref={gridRef}
         tabIndex={0}
@@ -1947,197 +2639,316 @@ export function RegisterGrid({
         data-pane="register"
         data-editor
         onKeyDown={
-          mode === 'normal'
-            ? feed.onNormalKeyDown
-            : mode === 'visual'
-              ? feed.onVisualKeyDown
-              : undefined
+          standard
+            ? (e) => {
+                if (e.target !== e.currentTarget || e.nativeEvent.isComposing)
+                  return
+                if (mode !== 'insert' && mode !== 'command' && standardKey(e))
+                  e.preventDefault()
+              }
+            : mode === 'normal'
+              ? feed.onNormalKeyDown
+              : mode === 'visual'
+                ? feed.onVisualKeyDown
+                : undefined
         }
+        onCopy={(e) => {
+          if (!standard || e.target !== e.currentTarget) return
+          e.preventDefault()
+          copyToClipboard(targetKeys())
+        }}
+        onPaste={(e) => {
+          if (!standard || e.target !== e.currentTarget) return
+          e.preventDefault()
+          pasteText(e.clipboardData.getData('text/plain'))
+        }}
         // No focus ring: the cursor shows focus, bright only while the grid has it.
         className="group flex min-h-0 flex-1 flex-col rounded-md border border-rule outline-none"
       >
-        <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto">
-          <div style={{ width: layout.width }} className="relative">
-            {/* Header */}
+        <ContextMenu modal={false}>
+          <ContextMenuTrigger asChild>
             <div
-              role="row"
-              className="sticky top-0 z-20 grid border-b border-rule bg-card text-xs text-muted-foreground"
-              style={{
-                gridTemplateColumns: layout.template,
-                height: ROW_HEIGHT,
-              }}
+              ref={scrollRef}
+              className="min-h-0 flex-1 overflow-auto"
+              onContextMenu={onContextLine}
+              // Standard mode: a click beside the lines closes the cell, which saves it.
+              onMouseDown={
+                standard
+                  ? (e) => {
+                      const target = e.target as HTMLElement
+                      if (
+                        mode !== 'insert' ||
+                        e.button !== 0 ||
+                        target.closest('[data-row-id], [data-cell-editor]')
+                      )
+                        return
+                      e.preventDefault()
+                      const text = chosenText()
+                      if (text === SPLIT) return openSplit(cursor.row)
+                      if (commitCell(text)) {
+                        setMode('normal')
+                        gridRef.current?.focus({ preventScroll: true })
+                      }
+                    }
+                  : undefined
+              }
             >
-              <span />
-              {columns.map((c) => (
-                <span
-                  key={c}
-                  role="columnheader"
-                  className={cn(
-                    'flex items-center px-2',
-                    (c === 'outflow' || c === 'inflow') && 'justify-end',
-                    c === 'cleared' && 'justify-center',
-                  )}
-                >
-                  {labels[c]}
-                </span>
-              ))}
-              <span
-                role="columnheader"
-                className="flex items-center justify-end px-2"
-              >
-                餘額
-              </span>
-            </div>
-
-            {rows.length === 0 && (
-              <p className="px-4 py-6 text-sm text-muted-foreground">
-                還沒有交易。按{' '}
-                <kbd className="font-mono text-foreground">o</kbd> 新增一筆。
-              </p>
-            )}
-
-            <div
-              style={{ height: virtualizer.getTotalSize() }}
-              className="relative"
-            >
-              {/* The selection, the current row and the cursor: overlays, not per-cell state. */}
-              {selection && (
+              <div style={{ width: layout.width }} className="relative">
+                {/* Header */}
                 <div
-                  aria-hidden
-                  className="pointer-events-none absolute inset-x-0 border-l-2 border-kraft bg-kraft/15"
+                  role="row"
+                  className="sticky top-0 z-20 grid border-b border-rule bg-card text-xs text-muted-foreground"
                   style={{
-                    top: selection.from * ROW_HEIGHT,
-                    height: (selection.to - selection.from + 1) * ROW_HEIGHT,
+                    gridTemplateColumns: layout.template,
+                    height: ROW_HEIGHT,
                   }}
-                />
-              )}
-              {current && (
-                <>
-                  <div
-                    aria-hidden
-                    className="pointer-events-none absolute inset-x-0 bg-accent/50"
-                    style={{ top: cursor.row * ROW_HEIGHT, height: ROW_HEIGHT }}
-                  />
-                  {mode !== 'insert' && (
+                >
+                  {standard ? (
+                    <span className="flex items-center justify-center">
+                      <Checkbox
+                        aria-label="勾選全部"
+                        checked={
+                          ticked.size === 0
+                            ? false
+                            : ticked.size >= new Set(rows.map((r) => r.id)).size
+                              ? true
+                              : 'indeterminate'
+                        }
+                        onCheckedChange={(on) =>
+                          setTicked(
+                            on === true
+                              ? new Set(rows.map((r) => r.id))
+                              : new Set(),
+                          )
+                        }
+                      />
+                    </span>
+                  ) : (
+                    <span />
+                  )}
+                  {columns.map((c) => (
+                    <span
+                      key={c}
+                      role="columnheader"
+                      className={cn(
+                        'flex items-center px-2',
+                        (c === 'outflow' || c === 'inflow') && 'justify-end',
+                        c === 'cleared' && 'justify-center',
+                      )}
+                    >
+                      {labels[c]}
+                    </span>
+                  ))}
+                  <span
+                    role="columnheader"
+                    className="flex items-center justify-end px-2"
+                  >
+                    餘額
+                  </span>
+                </div>
+
+                {rows.length === 0 &&
+                  (standard ? (
+                    <p className="px-4 py-6 text-sm text-muted-foreground">
+                      還沒有交易。按下方的「新增交易」，或從試算表複製幾列貼上。
+                    </p>
+                  ) : (
+                    <p className="px-4 py-6 text-sm text-muted-foreground">
+                      還沒有交易。按{' '}
+                      <kbd className="font-mono text-foreground">o</kbd>{' '}
+                      新增一筆。
+                    </p>
+                  ))}
+
+                <div
+                  style={{ height: virtualizer.getTotalSize() }}
+                  className="relative"
+                >
+                  {/* The selection, the current row and the cursor: overlays, not per-cell state. */}
+                  {selection && (
                     <div
                       aria-hidden
-                      className="pointer-events-none absolute z-10 border-2 border-kraft/40 group-focus:border-kraft"
+                      className="pointer-events-none absolute inset-x-0 border-l-2 border-kraft bg-kraft/15"
+                      style={{
+                        top: selection.from * ROW_HEIGHT,
+                        height:
+                          (selection.to - selection.from + 1) * ROW_HEIGHT,
+                      }}
+                    />
+                  )}
+                  {current && (
+                    <>
+                      <div
+                        aria-hidden
+                        className="pointer-events-none absolute inset-x-0 bg-accent/50"
+                        style={{
+                          top: cursor.row * ROW_HEIGHT,
+                          height: ROW_HEIGHT,
+                        }}
+                      />
+                      {mode !== 'insert' && (
+                        <div
+                          aria-hidden
+                          className="pointer-events-none absolute z-10 border-2 border-kraft/40 group-focus:border-kraft"
+                          style={{
+                            top: cursor.row * ROW_HEIGHT,
+                            left: layout.lefts[column],
+                            width: layout.widths[column],
+                            height: ROW_HEIGHT,
+                          }}
+                        />
+                      )}
+                    </>
+                  )}
+
+                  {virtualizer.getVirtualItems().map((v) => {
+                    const row = rows[v.index]
+                    return (
+                      <RowView
+                        key={row.key}
+                        row={row}
+                        index={v.index}
+                        layout={layout}
+                        status={statuses[v.index]}
+                        problem={problems.get(row.id)}
+                        balance={balances[v.index]}
+                        selected={
+                          standard
+                            ? ticked.has(row.id)
+                            : selection !== null &&
+                              v.index >= selection.from &&
+                              v.index <= selection.to
+                        }
+                        ctx={ctx}
+                        today={today}
+                        onTick={
+                          standard
+                            ? (how) => {
+                                if (how.shift)
+                                  tickRange(tickFrom.current, v.index)
+                                else toggleTick(v.index)
+                                gridRef.current?.focus({ preventScroll: true })
+                              }
+                            : undefined
+                        }
+                        onPick={(col, { enter, extend, toggle, x, y }) => {
+                          if (standard) {
+                            return standardPick(v.index, col, {
+                              shift: extend,
+                              toggle,
+                              x,
+                              y,
+                            })
+                          }
+                          if (mode === 'insert' && !commitCell(edit)) return
+                          // Shift-click selects from the cursor to the row.
+                          if (extend) {
+                            if (mode !== 'visual') setAnchor(cursor.row)
+                            setMode('visual')
+                            setCursor({ row: v.index, col })
+                            gridRef.current?.focus({ preventScroll: true })
+                            return
+                          }
+                          if (mode === 'visual') endVisual()
+                          setMode('normal')
+                          setCursor({ row: v.index, col })
+                          if (splitting) {
+                            gridRef.current?.focus({ preventScroll: true })
+                            return
+                          }
+                          if (enter) startInsertAt(v.index, col)
+                        }}
+                      />
+                    )
+                  })}
+
+                  {mode === 'insert' && current && (
+                    <div
+                      data-cell-editor
+                      className="absolute z-30"
                       style={{
                         top: cursor.row * ROW_HEIGHT,
                         left: layout.lefts[column],
                         width: layout.widths[column],
-                        height: ROW_HEIGHT,
                       }}
-                    />
-                  )}
-                </>
-              )}
-
-              {virtualizer.getVirtualItems().map((v) => {
-                const row = rows[v.index]
-                return (
-                  <RowView
-                    key={row.key}
-                    row={row}
-                    index={v.index}
-                    layout={layout}
-                    status={statuses[v.index]}
-                    problem={problems.get(row.id)}
-                    balance={balances[v.index]}
-                    selected={
-                      selection !== null &&
-                      v.index >= selection.from &&
-                      v.index <= selection.to
-                    }
-                    ctx={ctx}
-                    today={today}
-                    onPick={(col, enter, extend) => {
-                      if (mode === 'insert' && !commitCell(edit)) return
-                      // Shift-click selects from the cursor to the row.
-                      if (extend) {
-                        if (mode !== 'visual') setAnchor(cursor.row)
-                        setMode('visual')
-                        setCursor({ row: v.index, col })
-                        gridRef.current?.focus({ preventScroll: true })
-                        return
-                      }
-                      if (mode === 'visual') endVisual()
-                      setMode('normal')
-                      setCursor({ row: v.index, col })
-                      if (splitting) {
-                        gridRef.current?.focus({ preventScroll: true })
-                        return
-                      }
-                      if (enter) startInsertAt(v.index, col)
-                    }}
-                  />
-                )
-              })}
-
-              {mode === 'insert' && current && (
-                <div
-                  className="absolute z-30"
-                  style={{
-                    top: cursor.row * ROW_HEIGHT,
-                    left: layout.lefts[column],
-                    width: layout.widths[column],
-                  }}
-                >
-                  <CellEditor
-                    inputRef={inputRef}
-                    value={edit}
-                    label={
-                      bulk && selection
-                        ? `${labels[column]}（選取的交易）`
-                        : labels[column]
-                    }
-                    numeric={
-                      column === 'date'
-                        ? 'date'
-                        : column === 'outflow' || column === 'inflow'
-                          ? 'amount'
-                          : undefined
-                    }
-                    width={layout.widths[column]}
-                    options={feed.waiting ? [] : options}
-                    pick={takenIndex(options)}
-                    onChange={(value) => {
-                      setEdit(value)
-                      setPick(0)
-                      setNavigated(false)
-                    }}
-                    calendar={
-                      column === 'date' && !bulk
-                        ? {
-                            value: parseDate(edit, today) ?? '',
-                            onPick: (iso) => {
-                              opened.current = null
-                              if (commitCell(iso)) setMode('normal')
-                            },
+                    >
+                      <CellEditor
+                        inputRef={inputRef}
+                        value={edit}
+                        label={
+                          bulk
+                            ? `${labels[column]}（選取的交易）`
+                            : labels[column]
+                        }
+                        caretPoint={caretPoint}
+                        numeric={
+                          column === 'date'
+                            ? 'date'
+                            : column === 'outflow' || column === 'inflow'
+                              ? 'amount'
+                              : undefined
+                        }
+                        width={layout.widths[column]}
+                        options={feed.waiting ? [] : options}
+                        pick={takenIndex(options)}
+                        onChange={(value) => {
+                          setEdit(value)
+                          setPick(0)
+                          setNavigated(false)
+                        }}
+                        calendar={
+                          column === 'date' && !bulk
+                            ? {
+                                value: parseDate(edit, today) ?? '',
+                                onPick: (iso) => {
+                                  opened.current = null
+                                  if (commitCell(iso)) setMode('normal')
+                                },
+                              }
+                            : undefined
+                        }
+                        onKeyDown={(e) => {
+                          if (standard) {
+                            if (e.nativeEvent.isComposing) return
+                            if (standardEditKey(e)) e.preventDefault()
+                            return
                           }
-                        : undefined
-                    }
-                    onKeyDown={(e) =>
-                      feed.onInsertKeyDown(e, (n) =>
-                        setEdit(eraseBeforeCaret(inputRef.current, edit, n)),
-                      )
-                    }
-                    onChoose={(i) => {
-                      opened.current = null
-                      if (options[i].value === SPLIT) {
-                        openSplit(cursor.row)
-                        return
-                      }
-                      setEdit(options[i].value)
-                      setPick(i)
-                      setNavigated(true)
-                    }}
-                  />
+                          feed.onInsertKeyDown(e, (n) =>
+                            setEdit(
+                              eraseBeforeCaret(inputRef.current, edit, n),
+                            ),
+                          )
+                        }}
+                        onChoose={(i) => {
+                          opened.current = null
+                          if (options[i].value === SPLIT) {
+                            openSplit(cursor.row)
+                            return
+                          }
+                          // A clicked suggestion is taken, as Enter takes it.
+                          if (commitCell(options[i].value)) setMode('normal')
+                        }}
+                      />
+                    </div>
+                  )}
                 </div>
-              )}
+              </div>
             </div>
-          </div>
-        </div>
+          </ContextMenuTrigger>
+          <ContextMenuContent
+            className="w-56"
+            onCloseAutoFocus={(e) => {
+              e.preventDefault()
+              // Back to the grid, unless the item opened an editor.
+              requestAnimationFrame(() => {
+                if (document.activeElement === document.body)
+                  gridRef.current?.focus({ preventScroll: true })
+              })
+            }}
+          >
+            {lineMenu()}
+          </ContextMenuContent>
+        </ContextMenu>
       </div>
 
       {splitRow && (
@@ -2146,6 +2957,7 @@ export function RegisterGrid({
           row={splitRow}
           ctx={ctx}
           keymap={keymap}
+          standard={standard}
           onClose={closeSplit}
           onMode={setSplitMode}
           onHelp={() => setHelp(true)}
@@ -2180,9 +2992,11 @@ export function RegisterGrid({
         ) : (
           // Only the basics; `?` lists every key.
           <span className="truncate text-muted-foreground">
-            {selection
-              ? `已選 ${selection.to - selection.from + 1} 列 · d 刪除 · y 複製 · c 修改 · ? 快捷鍵`
-              : 'hjkl 移動 · i 編輯 · o 新增 · x 核對 · :w 儲存 · ? 快捷鍵'}
+            {standard
+              ? '點格子編輯 · Enter 下一列 · Tab 下一格 · Esc 取消 · 右鍵更多動作 · 改完自動儲存'
+              : selection
+                ? `已選 ${selection.to - selection.from + 1} 列 · d 刪除 · y 複製 · c 修改 · ? 快捷鍵`
+                : 'hjkl 移動 · i 編輯 · o 新增 · x 核對 · :w 儲存 · ? 快捷鍵'}
           </span>
         )}
       </div>
@@ -2200,6 +3014,7 @@ function RowView({
   selected,
   ctx,
   today,
+  onTick,
   onPick,
 }: {
   row: Row
@@ -2211,8 +3026,22 @@ function RowView({
   selected: boolean
   ctx: Context
   today: Date
-  /** `enter` on a double click, `extend` with Shift held. */
-  onPick: (col: number, enter: boolean, extend: boolean) => void
+  /** Standard mode: the line's tick box was clicked. */
+  onTick?: (how: { shift: boolean }) => void
+  /**
+   * A cell was clicked: `enter` on a double click, `extend` with Shift
+   * held, `toggle` with Ctrl or ⌘; where, for the caret.
+   */
+  onPick: (
+    col: number,
+    how: {
+      enter: boolean
+      extend: boolean
+      toggle: boolean
+      x: number
+      y: number
+    },
+  ) => void
 }) {
   const marker = problem
     ? '!'
@@ -2246,7 +3075,11 @@ function RowView({
         : row.categoryId
           ? ctx.categories.get(row.categoryId)?.path
           : undefined
-  const cell = 'flex items-center overflow-hidden px-2 whitespace-nowrap'
+  // Standard mode shows the text pointer where a click edits (ADR-155).
+  const cell = cn(
+    'flex items-center overflow-hidden px-2 whitespace-nowrap',
+    onTick && 'cursor-text',
+  )
 
   function content(c: Column, col: number): React.ReactNode {
     switch (c) {
@@ -2341,7 +3174,10 @@ function RowView({
           <span
             key={c}
             data-col={col}
-            className="flex items-center justify-center"
+            className={cn(
+              'flex items-center justify-center',
+              onTick && 'cursor-pointer',
+            )}
             title={
               { uncleared: '未核對', cleared: '已核對', reconciled: '已對帳' }[
                 row.cleared
@@ -2368,6 +3204,7 @@ function RowView({
       data-row-id={row.key}
       className={cn(
         'absolute inset-x-0 grid border-b border-rule/60 text-sm leading-normal',
+        onTick && selected && 'bg-kraft/15',
         row.deleted && 'text-muted-foreground line-through',
         planned && 'text-muted-foreground italic',
       )}
@@ -2377,17 +3214,25 @@ function RowView({
         gridTemplateColumns: layout.template,
       }}
       onMouseDown={(e) => {
+        // The right button opens the context menu where the line is.
+        if (e.button !== 0) return
         const target = (e.target as HTMLElement).closest<HTMLElement>(
           '[data-col]',
         )
         if (!target) return
         e.preventDefault()
-        onPick(Number(target.dataset.col), e.detail === 2, e.shiftKey)
+        onPick(Number(target.dataset.col), {
+          enter: e.detail === 2,
+          extend: e.shiftKey,
+          toggle: e.ctrlKey || e.metaKey,
+          x: e.clientX,
+          y: e.clientY,
+        })
       }}
     >
       <span
         className={cn(
-          'flex items-center justify-center font-mono text-xs',
+          'flex items-center justify-center gap-1.5 font-mono text-xs',
           problem || status === 'deleted' ? 'text-destructive' : 'text-kraft',
         )}
         title={
@@ -2399,6 +3244,20 @@ function RowView({
               : undefined)
         }
       >
+        {onTick && (
+          <Checkbox
+            aria-label="勾選"
+            checked={selected}
+            onMouseDown={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+              if (e.button === 0) onTick({ shift: e.shiftKey })
+            }}
+            onClick={(e) => e.preventDefault()}
+            onKeyDown={(e) => e.preventDefault()}
+            tabIndex={-1}
+          />
+        )}
         {planned && !problem ? (
           <CalendarClockIcon className="size-3.5 text-muted-foreground" />
         ) : (
@@ -2414,6 +3273,116 @@ function RowView({
         )}
       >
         {row.planned ? '' : formatAmount(balance, ctx.minorUnits)}
+      </span>
+    </div>
+  )
+}
+
+/**
+ * Standard mode's bar under the register (ADR-155): adding, what can be
+ * done to the ticked lines, undo, and whether changes are saved.
+ */
+function StandardBar({
+  ticked,
+  savedAt,
+  onAdd,
+  onCopy,
+  onDelete,
+  onClear,
+  onUntick,
+  onUndo,
+  onRedo,
+  canUndo,
+  canRedo,
+}: {
+  ticked: number
+  savedAt: number | null
+  onAdd: () => void
+  onCopy: () => void
+  onDelete: () => void
+  onClear: () => void
+  onUntick: () => void
+  onUndo: () => void
+  onRedo: () => void
+  canUndo: boolean
+  canRedo: boolean
+}) {
+  const button =
+    'inline-flex h-7 items-center gap-1 rounded-md px-2 text-sm hover:bg-accent disabled:pointer-events-none disabled:opacity-40'
+  // Buttons keep the grid's focus (and its cell editor) on mousedown.
+  const keep = (e: React.MouseEvent) => e.preventDefault()
+  return (
+    <div className="flex h-9 shrink-0 items-center gap-1 border-b border-rule/60 text-sm">
+      <button
+        type="button"
+        className={button}
+        onMouseDown={keep}
+        onClick={onAdd}
+      >
+        <PlusIcon className="size-4" />
+        新增交易
+      </button>
+      <span className="mx-1 h-4 w-px bg-rule" />
+      <button
+        type="button"
+        className={button}
+        onMouseDown={keep}
+        onClick={onUndo}
+        disabled={!canUndo}
+        title="復原（Ctrl-Z）"
+      >
+        <Undo2Icon className="size-4" />
+      </button>
+      <button
+        type="button"
+        className={button}
+        onMouseDown={keep}
+        onClick={onRedo}
+        disabled={!canRedo}
+        title="重做（Ctrl-Y）"
+      >
+        <Redo2Icon className="size-4" />
+      </button>
+      {ticked > 0 && (
+        <>
+          <span className="mx-1 h-4 w-px bg-rule" />
+          <span className="px-1 text-muted-foreground">已勾選 {ticked} 筆</span>
+          <button
+            type="button"
+            className={button}
+            onMouseDown={keep}
+            onClick={onCopy}
+          >
+            複製
+          </button>
+          <button
+            type="button"
+            className={button}
+            onMouseDown={keep}
+            onClick={onClear}
+          >
+            核對
+          </button>
+          <button
+            type="button"
+            className={cn(button, 'text-destructive')}
+            onMouseDown={keep}
+            onClick={onDelete}
+          >
+            刪除
+          </button>
+          <button
+            type="button"
+            className={button}
+            onMouseDown={keep}
+            onClick={onUntick}
+          >
+            取消勾選
+          </button>
+        </>
+      )}
+      <span className="ml-auto px-2 text-xs text-muted-foreground">
+        {savedAt ? '變更已自動儲存' : ''}
       </span>
     </div>
   )

@@ -1459,9 +1459,8 @@ export function SplittingGrid({
                     onChoose={(i) => {
                       if (picker) return addMember(i)
                       opened.current = null
-                      setEdit(options[i].value)
-                      setPick(i)
-                      setNavigated(true)
+                      // A clicked suggestion is taken, as Enter takes it.
+                      if (commitCell(options[i].value)) setMode('normal')
                     }}
                   />
                 </div>

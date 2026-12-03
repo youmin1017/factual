@@ -7,6 +7,8 @@ import { useSyncExternalStore } from 'react'
 export interface EditorStatus {
   mode: 'normal' | 'visual' | 'insert' | 'command'
   dirty: number
+  /** Standard mode (ADR-155): no Vim mode to show. */
+  standard?: boolean
 }
 
 let current: EditorStatus | null = null
@@ -18,7 +20,8 @@ export function setEditorStatus(next: EditorStatus | null): void {
     (current &&
       next &&
       current.mode === next.mode &&
-      current.dirty === next.dirty)
+      current.dirty === next.dirty &&
+      current.standard === next.standard)
   ) {
     return
   }

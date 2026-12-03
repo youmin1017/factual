@@ -98,7 +98,8 @@ function AppLayout() {
   // The budget in the URL, or the one the wordmark leads to.
   const { budgetId } = useParams({ strict: false })
   // The register takes the whole page and scrolls inside itself.
-  const wide = useMatches().some((m) => m.staticData.wide)
+  const matches = useMatches()
+  const wide = matches.some((m) => m.staticData.wide)
   const budget = budgets.find((b) => b.id === budgetId) ?? homeBudget(budgets)
   const keymap = useKeymap()
   // Amounts are formatted with the user's grouping (ADR-122); changing it
@@ -108,7 +109,7 @@ function AppLayout() {
   usePaneNavigation(keymap)
   const onSidebarKeyDown = useListKeys(keymap, 'sidebar')
   // Settings have their own sidebar, apart from the ledger's.
-  const inSettings = useMatches().some((m) => m.staticData.section === '設定')
+  const inSettings = matches.some((m) => m.staticData.section === '設定')
 
   return (
     // Keyed by the grouping so every amount, the sidebar's too, is drawn
@@ -192,7 +193,11 @@ function AppLayout() {
             className={
               wide
                 ? 'h-full w-full px-4 py-5 md:px-8'
-                : 'w-full max-w-4xl px-6 py-8 md:px-10'
+                : cn(
+                    'w-full px-6 py-8 md:px-10',
+                    // Settings put a description beside each setting.
+                    inSettings ? 'max-w-6xl' : 'max-w-4xl',
+                  )
             }
           >
             <Outlet />

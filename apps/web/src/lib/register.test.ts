@@ -14,9 +14,11 @@ import {
   matchScore,
   newRow,
   parseDate,
+  parseTsv,
   plannedId,
   plannedRows,
   rankCell,
+  rebase,
   rowFromTransaction,
   rowStatus,
   rowsFromTransactions,
@@ -26,6 +28,7 @@ import {
   splittingProblem,
   syncRows,
   toInput,
+  toTsv,
   validateRow,
   withSplits,
 } from './register.ts'
@@ -732,5 +735,57 @@ assert.deepEqual(
   assert.equal(splittingProblem(newRow('m', '2026-11-03', bank), sctx), null)
   assert.equal(splittingProblem(lunchRow, sctx), null)
 }
+
+// ---------- undo over what standard mode saved (ADR-155)
+{
+  const savedBase = { ...lunchRow.base!, note: 'saved' }
+  const now = [
+    { ...lunchRow, note: 'saved', base: savedBase },
+    // Added and saved after the snapshot.
+    { ...newRow('n', '2026-11-04', card), base: lunchRow.base, key: 'n' },
+  ]
+  const snapshot = [
+    { ...lunchRow, note: 'before' },
+    // Deleted and saved after the snapshot.
+    { ...newRow('gone', '2026-11-02', card), base: lunchRow.base, key: 'gone' },
+    // Marked deleted in the snapshot, gone now.
+    { ...newRow('old', '2026-11-01', card), deleted: true, key: 'old' },
+  ]
+  const out = rebase(snapshot, now)
+  // The snapshot's content over the base saved now.
+  assert.equal(out[0].note, 'before')
+  assert.equal(out[0].base?.note, 'saved')
+  // A deletion saved since comes back as new.
+  assert.equal(out[1].key, 'gone')
+  assert.equal(out[1].base, null)
+  // A row marked deleted then and gone now stays gone.
+  assert.equal(
+    out.some((r) => r.key === 'old'),
+    false,
+  )
+  // A transaction saved since is deleted again.
+  assert.deepEqual(
+    out.filter((r) => r.key === 'n').map((r) => r.deleted),
+    [true],
+  )
+}
+
+// ---------- tab-separated text, as spreadsheets copy it
+assert.equal(
+  toTsv([
+    ['日期', '備註'],
+    ['2026-11-05', 'a\tb\nc'],
+  ]),
+  '日期\t備註\n2026-11-05\ta b c',
+)
+assert.deepEqual(parseTsv('a\tb\r\nc\t\n\n'), [
+  ['a', 'b'],
+  ['c', ''],
+])
+// Excel quotes values with tabs, line breaks or quotes.
+assert.deepEqual(parseTsv('"x\ty"\t"say ""hi"""\n"two\nlines"\t1,280'), [
+  ['x\ty', 'say "hi"'],
+  ['two\nlines', '1,280'],
+])
 
 console.log('register: ok')

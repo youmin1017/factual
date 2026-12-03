@@ -1286,9 +1286,14 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
         onChoose={(i) => {
           if (picker) return addScope(i)
           opened.current = null
-          setEdit(options[i].value)
-          setPick(i)
-          setNavigated(true)
+          // A clicked suggestion is taken, as Enter takes it: a setting
+          // reads the typed text, so it goes in first.
+          if (setting) {
+            setEdit(options[i].value)
+            feed.push(['<CR>'])
+            return
+          }
+          if (commitCell(options[i].value)) leaveInsert()
         }}
       />
     )

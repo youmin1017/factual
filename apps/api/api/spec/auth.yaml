@@ -445,8 +445,15 @@ schemas:
 
   Preferences:
     type: object
-    required: [editorKeymap, amountGrouping]
+    required: [editorKeymap, amountGrouping, editorMode]
     properties:
+      editorMode:
+        type: string
+        enum: [auto, vim, standard]
+        description: |
+          How the grids are edited (ADR-154): Vim keys, standard (pointer,
+          touch and ordinary keys, with an action bar), or auto: Vim where
+          the pointer is fine, standard on touch screens.
       amountGrouping:
         type: integer
         format: int32

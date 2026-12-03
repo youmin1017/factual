@@ -120,6 +120,7 @@ func (h *Handlers) GetPreferences(ctx context.Context, _ api.GetPreferencesReque
 	}
 	return api.GetPreferences200JSONResponse{
 		EditorKeymap: p.EditorKeymap, AmountGrouping: api.PreferencesAmountGrouping(p.AmountGrouping),
+		EditorMode: api.PreferencesEditorMode(p.EditorMode),
 	}, nil
 }
 
@@ -132,11 +133,16 @@ func (h *Handlers) UpdatePreferences(ctx context.Context, req api.UpdatePreferen
 	if !grouping.Valid() {
 		return nil, apperr.BadRequest("invalid_grouping", "amounts group their digits by 3 or by 4")
 	}
+	mode := req.Body.EditorMode
+	if !mode.Valid() {
+		return nil, apperr.BadRequest("invalid_editor_mode", "the editing mode is auto, vim or standard")
+	}
 	err := h.s.q.UpdatePreferences(ctx, db.UpdatePreferencesParams{
 		ID: reqctx.Caller(ctx).UserID, EditorKeymap: keymap, AmountGrouping: int16(grouping),
+		EditorMode: string(mode),
 	})
 	if err != nil {
 		return nil, err
 	}
-	return api.UpdatePreferences200JSONResponse{EditorKeymap: keymap, AmountGrouping: grouping}, nil
+	return api.UpdatePreferences200JSONResponse{EditorKeymap: keymap, AmountGrouping: grouping, EditorMode: mode}, nil
 }

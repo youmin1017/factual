@@ -1774,9 +1774,11 @@ export function AccountGrid({
                             )
                           }
                           onChoose={(i) => {
-                            setEdit(editOptions()[i].value)
-                            setPick(i)
-                            setNavigated(true)
+                            // A clicked suggestion is taken, as Enter takes it.
+                            const chosenRow = commitCell(editOptions()[i].value)
+                            if (!chosenRow) return
+                            setMode('normal')
+                            if (cellEdit === 'kind') afterKind(chosenRow)
                           }}
                         />
                       </div>
@@ -1942,9 +1944,9 @@ export function AccountGrid({
                                     )
                                   }
                                   onChoose={(i) => {
-                                    setEdit(editOptions()[i].value)
-                                    setPick(i)
-                                    setNavigated(true)
+                                    // A clicked suggestion is taken, as Enter takes it.
+                                    if (commitSub(editOptions()[i].value))
+                                      endSubEdit()
                                   }}
                                 />
                               </div>

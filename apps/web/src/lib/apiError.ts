@@ -87,6 +87,7 @@ const messages: Record<string, string> = {
   payee_in_use: '還有交易或排程用到這個收付款對象；可以把它合併到別的對象',
   invalid_merge: '不能把收付款對象合併到自己',
   keymap_too_long: '自訂快捷鍵太長了',
+  invalid_editor_mode: '編輯方式只能是依裝置、Vim 或一般',
   invalid_rule: '看不懂這個週期，例如：每月 5 日、每週一三五、每年 3/15',
   amount_required: '請輸入金額',
   name_required: '請輸入名稱',

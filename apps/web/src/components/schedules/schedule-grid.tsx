@@ -1527,9 +1527,8 @@ export function ScheduleGrid({
                     }
                     onChoose={(i) => {
                       opened.current = null
-                      setEdit(options[i].value)
-                      setPick(i)
-                      setNavigated(true)
+                      // A clicked suggestion is taken, as Enter takes it.
+                      if (commitCell(options[i].value)) setMode('normal')
                     }}
                   />
                 </div>

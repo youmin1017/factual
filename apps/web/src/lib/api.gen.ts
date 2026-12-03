@@ -2071,6 +2071,13 @@ export interface components {
     }
     Preferences: {
       /**
+       * @description How the grids are edited (ADR-154): Vim keys, standard (pointer,
+       *     touch and ordinary keys, with an action bar), or auto: Vim where
+       *     the pointer is fine, standard on touch screens.
+       * @enum {string}
+       */
+      editorMode: 'auto' | 'vim' | 'standard'
+      /**
        * Format: int32
        * @description How amounts group their digits (ADR-122) — 3 is 1,000,000, 4 is 100,0000 (萬).
        * @enum {integer}
