@@ -12,23 +12,31 @@ import {
   budgetOptions,
   budgetPatch,
   budgetText,
+  changedSince,
+  copyGroup,
+  copyName,
   deleteBlocked,
   dropMember,
   editBlocked,
   editHint,
   editPatch,
   editText,
+  heldWith,
   insertIndex,
   inviteHint,
   inviteLine,
   inviteText,
   inviteUrl,
+  keepOrder,
   lockedReason,
   memberOptions,
   membersText,
+  mergesOf,
   newPartyRow,
+  partiesFromCells,
   partyBalanceHint,
   partyBalanceText,
+  partyCells,
   partyPatch,
   partyProblemMessage,
   partyRows,
@@ -39,6 +47,7 @@ import {
   requestText,
   rowFromFriend,
   rowFromGroup,
+  savedBecomes,
   shareLine,
   shareText,
   shareUrl,
@@ -49,7 +58,7 @@ import {
   validateParty,
 } from './splitting.ts'
 import type { Friend, Group } from './split.ts'
-import type { PartyRow } from './splitting.ts'
+import type { PartyKind, PartyRow } from './splitting.ts'
 
 const friend = (
   id: string,
@@ -659,5 +668,105 @@ assert.equal(
   partyProblemMessage('named_twice', 'expenses name both: 11/5 民宿'),
   '有分帳同時列了這兩位（11/5 民宿），先修改或刪除那些分帳再設定',
 )
+// Standard mode asks for each setting as it saves it, and takes back one not confirmed.
+assert.deepEqual(mergesOf([...rows.slice(0, 2), setHua]), [
+  { id: 'hua', text: '小華 → @ming' },
+])
+assert.equal(savedBecomes(setHua), null)
+assert.deepEqual(savedBecomes(waitingHua), { username: 'ming' })
+
+// Standard mode (ADR-155): what waits with a held line, the page's order,
+// a line changed while its save was out.
+{
+  const newbie: PartyRow = { ...newPartyRow('nb', 'friend'), name: '阿新' }
+  const camp: PartyRow = {
+    ...newPartyRow('camp', 'group'),
+    name: '露營',
+    members: ['nb', 'hua'],
+  }
+  const page = [rows[0], camp, rows[1], rows[2], newbie]
+  assert.deepEqual([...heldWith(page, new Set(['nb']))].toSorted(), [
+    'camp',
+    'nb',
+  ])
+  assert.deepEqual([...heldWith(page, new Set(['hua']))], ['hua'])
+  // A deleted friend still in a held group waits with it.
+  const gone: PartyRow = { ...rows[1], deleted: true }
+  assert.deepEqual(
+    [...heldWith([rows[0], gone, rows[2]], new Set(['trip']))].toSorted(),
+    ['ming', 'trip'],
+  )
+  const reloaded = partyRows([trip], friends, 'me', [incoming])
+  assert.deepEqual(
+    keepOrder(reloaded, ['hua', 'joe', 'ming', 'trip']).map((r) => r.id),
+    ['trip', 'hua', 'joe', 'ming', reloaded[4].id],
+  )
+  // Renamed while a share link was being made: the rename stays, the link does not.
+  const sent: PartyRow = { ...rows[2], share: { id: 'l', action: 'new' } }
+  const now: PartyRow = { ...sent, name: '華仔' }
+  const again = changedSince(sent, now, rows[2])
+  assert.ok(again)
+  assert.equal(again.name, '華仔')
+  assert.equal(again.share, null)
+  assert.equal(changedSince(sent, now, undefined), null)
+}
+
+// Copied as spreadsheet cells, with a header; pasted back as new lines.
+{
+  const cells = partyCells([rows[0], rows[1]], rows, budgets, 0)
+  assert.deepEqual(cells[0], ['名稱', '類型', '成員', '帳本', '筆數', '往來'])
+  assert.deepEqual(cells[1].slice(0, 5), [
+    '花蓮',
+    '群組',
+    '小明、小華',
+    '家用',
+    '1',
+  ])
+  assert.deepEqual(cells[2].slice(0, 2), ['小明', '朋友'])
+  let n = 0
+  const make = (kind: PartyKind) => newPartyRow(`p${++n}`, kind)
+  // The page's own lines clash with their names.
+  const own = partiesFromCells(cells, rows, budgets, make)
+  assert.equal(own.rows.length, 0)
+  assert.match(own.problems[0].message, /^名稱：已經有/)
+  const pasted = partiesFromCells(
+    [
+      ['名稱', '類型', '成員', '帳本'],
+      ['阿美', '', '', '旅行'],
+      ['墾丁', '群組', '阿美、小華（邀請中）', ''],
+      ['綠島', '群組', '沒這人', ''],
+      ['', '朋友'],
+    ],
+    rows,
+    budgets,
+    make,
+  )
+  assert.deepEqual(
+    pasted.rows.map((r) => [r.kind, r.name, r.members, r.budgetId]),
+    [
+      ['friend', '阿美', [], 'trip-b'],
+      ['group', '墾丁', [pasted.rows[0].id, 'hua'], null],
+    ],
+  )
+  assert.deepEqual(
+    pasted.problems.map((p) => p.line),
+    [3, 4],
+  )
+  assert.match(pasted.problems[0].message, /^成員：/)
+  // No header: names, then kinds, members and budgets in order.
+  const loose = partiesFromCells([['小美'], ['@carol']], rows, budgets, make)
+  assert.deepEqual(
+    loose.rows.map((r) => [r.kind, r.name]),
+    [
+      ['friend', '小美'],
+      ['friend', '@carol'],
+    ],
+  )
+  const copy = copyGroup(rows[0], rows, 'dup')
+  assert.equal(copy.name, '花蓮（複製）')
+  assert.deepEqual(copy.members, ['ming', 'hua'])
+  assert.equal(partyStatus(copy, 'me'), 'new')
+  assert.equal(copyName('花蓮', [...rows, copy]), '花蓮（複製 2）')
+}
 
 console.log('splitting: ok')

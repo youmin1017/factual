@@ -1,46 +1,46 @@
 // Run with: node --experimental-strip-types src/lib/rule-form.test.ts
 import assert from 'node:assert/strict'
 import {
-  fieldParts,
+  fieldEditText,
+  fieldNumeric,
+  fieldOptions,
+  fieldPatch,
   fieldText,
   formFields,
   formText,
-  openRuleForm,
-  ruleFormKey,
+  ruleForm,
 } from './rule-form.ts'
-import type { RuleFormState } from './rule-form.ts'
+import type { FieldKey, RuleForm } from './rule-form.ts'
 
 const today = '2026-11-23' // a Monday
 
-function open(text: string, start = today): RuleFormState {
-  const s = openRuleForm(text, start, today)
-  if (!s) throw new Error(`${text} does not open`)
-  return s
+function open(text: string, start = today): RuleForm {
+  const f = ruleForm(text, start, today)
+  if (!f) throw new Error(`${text} does not open`)
+  return f
 }
 
-/** Feeds keys; the state they leave, or what ended the editor. */
-function keys(s: RuleFormState, ...ks: Array<string>) {
-  for (const [i, k] of ks.entries()) {
-    const r = ruleFormKey(s, k)
-    if ('done' in r) {
-      assert.equal(i, ks.length - 1, `${k} ended the editor early`)
-      return r
-    }
-    s = r.state
+/** Types or picks values into fields, one after another, as the lines do. */
+function set(form: RuleForm, ...edits: Array<[FieldKey, string]>): RuleForm {
+  for (const [field, text] of edits) {
+    const next = fieldPatch(form, field, text, today)
+    if (typeof next === 'string') throw new Error(`${field} ${text}: ${next}`)
+    form = next
   }
-  return { state: s }
+  return form
 }
 
-function state(r: ReturnType<typeof keys>): RuleFormState {
-  if (!('state' in r)) throw new Error('the editor ended')
-  return r.state
+function refused(form: RuleForm, field: FieldKey, text: string): string {
+  const next = fieldPatch(form, field, text, today)
+  assert.equal(typeof next, 'string', `${field} ${text} should be refused`)
+  return next as string
 }
 
-assert.equal(openRuleForm('下個月', today, today), null)
+assert.equal(ruleForm('下個月', today, today), null)
 
-// /monthly: change the day by typing it, or with Ctrl-a / Ctrl-x.
-let s = open('每月 23 日')
-assert.deepEqual(formFields(s.form), [
+// A monthly rule: its lines, what they show, and what editing starts from.
+let f = open('每月 23 日')
+assert.deepEqual(formFields(f), [
   'freq',
   'interval',
   'monthBy',
@@ -48,162 +48,117 @@ assert.deepEqual(formFields(s.form), [
   'end',
   'shift',
 ])
-assert.deepEqual(keys(s, 'j', 'j', 'j', '5', '<CR>'), {
-  done: 'commit',
-  text: '每月 5 日',
-})
-assert.deepEqual(keys(s, 'j', 'j', 'j', '<C-a>', '<C-a>', '<Esc>'), {
-  done: 'commit',
-  text: '每月 25 日',
-})
-// Two digits make one number; one past the largest starts over.
-assert.equal(state(keys(s, 'G', 'k', 'k', '1', '5')).form.day, 15)
-assert.equal(state(keys(s, 'j', 'j', 'j', '4', '5')).form.day, 5)
-assert.equal(fieldText(state(keys(s, 'j', 'j', 'j', '1')), 'day'), '1 日')
-// Stepping stays in range.
-assert.equal(state(keys(s, 'j', 'j', 'j', '9', '<C-a>')).form.day, 10)
-assert.equal(state(keys(s, 'j', 'j', 'j', '1', 'j', 'k', '<C-x>')).form.day, 1)
-
-// The interval, the end and the holiday rule.
-s = open('每月 5 日')
-assert.deepEqual(keys(s, 'j', '3', '<CR>'), {
-  done: 'commit',
-  text: '每季 5 日',
-})
-assert.deepEqual(keys(s, 'j', '<C-a>', '<CR>'), {
-  done: 'commit',
-  text: '每 2 個月 5 日',
-})
-assert.deepEqual(keys(s, 'G', 'l', '<CR>'), {
-  done: 'commit',
-  text: '每月 5 日，遇假日延後',
-})
-assert.deepEqual(keys(s, 'G', 'h', '<CR>'), {
-  done: 'commit',
-  text: '每月 5 日，遇假日提前',
-})
-let r = state(keys(s, 'G', 'k', 'l'))
-assert.equal(r.form.end, 'until')
-assert.equal(r.form.until, '2027-11-23')
+assert.equal(fieldText(f, 'freq'), '每月')
+assert.equal(fieldText(f, 'interval'), '每 1 個月')
+assert.equal(fieldText(f, 'day'), '23 日')
+assert.equal(fieldEditText(f, 'day'), '23')
+assert.equal(fieldEditText(f, 'freq'), '每月')
+assert.equal(fieldNumeric('day'), 'number')
+assert.equal(fieldNumeric('until'), 'date')
+assert.equal(fieldNumeric('freq'), null)
 assert.deepEqual(
-  keys(r, 'j', '2', '0', '2', '7', '/', '6', '/', '3', '0', '<CR>'),
-  {
-    done: 'commit',
-    text: '每月 5 日，到 2027/6/30',
-  },
+  fieldOptions('freq')?.map((o) => o.label),
+  ['每天', '每週', '每月', '每年'],
 )
-assert.equal(state(keys(r, 'j', 'x', 'y')).form.until, '2027-11-23')
-r = state(keys(r, 'j', '9', '9', '/', 'j'))
-assert.match(r.error ?? '', /看不懂這個日期/)
-assert.equal(r.field, 'until')
-assert.deepEqual(keys(s, 'G', 'k', '3', 'j', '1', '2', '<CR>'), {
-  done: 'commit',
-  text: '每月 5 日，共 12 次',
-})
+assert.equal(fieldOptions('day'), null)
+
+// Typed numbers, kept in range.
+assert.equal(formText(set(f, ['day', '5'])), '每月 5 日')
+assert.equal(formText(set(f, ['day', '5 日'])), '每月 5 日')
+assert.match(refused(f, 'day', '32'), /日是 1 到 31/)
+assert.match(refused(f, 'day', ''), /日是 1 到 31/)
+assert.equal(formText(set(f, ['interval', '3'], ['day', '5'])), '每季 5 日')
+assert.equal(
+  formText(set(f, ['interval', '2'], ['day', '5'])),
+  '每 2 個月 5 日',
+)
+
+// The day off, the end.
+f = open('每月 5 日')
+assert.equal(
+  formText(set(f, ['shift', '延到下一個工作日'])),
+  '每月 5 日，遇假日延後',
+)
+assert.equal(
+  formText(set(f, ['shift', '提前到上一個工作日'])),
+  '每月 5 日，遇假日提前',
+)
+const until = set(f, ['end', '到某一天'])
+// An end date starts a year from today; then it is typed.
+assert.equal(until.until, '2027-11-23')
+assert.deepEqual(formFields(until).slice(-3), ['end', 'until', 'shift'])
+assert.equal(
+  formText(set(until, ['until', '2027/6/30'])),
+  '每月 5 日，到 2027/6/30',
+)
+assert.match(refused(until, 'until', '99/'), /看不懂這個日期/)
+assert.equal(
+  formText(set(f, ['end', '共幾次'], ['count', '12'])),
+  '每月 5 日，共 12 次',
+)
+assert.match(refused(f, 'end', '明年'), /請從清單選/)
 
 // Monthly by weekday and on the last day.
-s = open('每月 5 日')
-assert.deepEqual(keys(s, 'j', 'j', 'l', '<CR>'), {
-  done: 'commit',
-  text: '每月最後一天',
-})
-assert.deepEqual(keys(s, 'j', 'j', '3', 'j', '2', 'j', '5', '<CR>'), {
-  done: 'commit',
-  text: '每月第 2 個週五',
-})
-// 2026-11-23 is the fourth Monday; l steps on to the fifth, then the last.
-assert.deepEqual(keys(s, 'j', 'j', '3', '<CR>'), {
-  done: 'commit',
-  text: '每月第 4 個週一',
-})
-assert.deepEqual(keys(s, 'j', 'j', '3', 'j', 'l', 'l', '<CR>'), {
-  done: 'commit',
-  text: '每月最後一個週一',
-})
+assert.equal(formText(set(f, ['monthBy', '最後一天'])), '每月最後一天')
+assert.equal(
+  formText(
+    set(
+      f,
+      ['monthBy', '第幾個星期幾'],
+      ['nth', '第 2 個'],
+      ['weekday', '週五'],
+    ),
+  ),
+  '每月第 2 個週五',
+)
+// 2026-11-23 is the fourth Monday.
+assert.equal(formText(set(f, ['monthBy', '第幾個星期幾'])), '每月第 4 個週一')
+assert.equal(
+  formText(set(f, ['monthBy', '第幾個星期幾'], ['nth', '最後一個'])),
+  '每月最後一個週一',
+)
 
-// Weekly: toggle days with 1-7, or move along them with h/l and press x.
-s = open('每週一')
-assert.deepEqual(formFields(s.form), [
+// Weekly: days typed or picked from the presets.
+f = open('每週一')
+assert.deepEqual(formFields(f), [
   'freq',
   'interval',
   'weekdays',
   'end',
   'shift',
 ])
-assert.deepEqual(keys(s, 'j', 'j', '3', '5', '<CR>'), {
-  done: 'commit',
-  text: '每週一、三、五',
-})
-assert.deepEqual(keys(s, 'j', 'j', 'l', 'l', 'x', '1', '<CR>'), {
-  done: 'commit',
-  text: '每週三',
-})
-assert.equal(state(keys(s, 'j', 'j', '1')).error, '至少要選一天')
-assert.equal(fieldText(state(keys(s, 'j', 'j', '5')), 'weekdays'), '一、五')
+assert.equal(fieldText(f, 'weekdays'), '週一')
+assert.equal(fieldEditText(f, 'weekdays'), '一')
+assert.equal(formText(set(f, ['weekdays', '一、三、五'])), '每週一、三、五')
+assert.equal(formText(set(f, ['weekdays', '1 3 5'])), '每週一、三、五')
+assert.equal(
+  formText(set(f, ['weekdays', '週一到週五'])),
+  '每週一、二、三、四、五',
+)
+assert.equal(formText(set(f, ['weekdays', '六、日'])), '每週六、日')
+assert.match(refused(f, 'weekdays', '每天'), /寫星期幾/)
+assert.equal(formText(set(f, ['weekdays', '星期天'])), '每週日')
+assert.deepEqual(
+  fieldOptions('weekdays')
+    ?.slice(0, 3)
+    .map((o) => [o.label, o.value]),
+  [
+    ['週一到週五', '一、二、三、四、五'],
+    ['週末', '六、日'],
+    ['週一', '一'],
+  ],
+)
 
 // Changing how often keeps what fits: weekly from a monthly rule.
-s = open('每月 23 日')
-assert.equal(formText(state(keys(s, 'h')).form), '每週一')
-assert.equal(formText(state(keys(s, 'l')).form), '每年 11/23')
-assert.equal(formText(state(keys(s, '1')).form), '每天')
+f = open('每月 23 日')
+assert.equal(formText(set(f, ['freq', '每週'])), '每週一')
+assert.equal(formText(set(f, ['freq', '每年'])), '每年 11/23')
+assert.equal(formText(set(f, ['freq', '每天'])), '每天')
+assert.match(refused(f, 'freq', '每季'), /請從清單選/)
 // Yearly: a shorter month takes the day down.
-s = open('每年 1/31')
-assert.equal(formText(state(keys(s, 'j', 'j', '2')).form), '每年 2/29')
-
-// i types the rule as text; / goes back to the templates; Ctrl-c drops it.
-s = open('every 2 weeks on fri')
-// The rule is only edited in the form (ADR-107): no keys lead to text.
-assert.ok('state' in ruleFormKey(s, 'i'))
-assert.ok('state' in ruleFormKey(s, '/'))
-assert.deepEqual(keys(s, '<C-c>'), { done: 'cancel' })
+f = open('每年 1/31')
+assert.equal(formText(set(f, ['month', '2'])), '每年 2/29')
 // The start fills in what a rule leaves open.
-assert.equal(formText(open('每週', '2026-11-27').form), '每週五')
-
-// The caret: h/l move it in a number or a date, digits go in where it is.
-s = open('每月 23 日')
-let at = state(keys(s, 'j', 'j', 'j'))
-assert.deepEqual(fieldParts(at, 'day'), {
-  before: '',
-  text: '23',
-  after: ' 日',
-  caret: 2,
-})
-at = state(keys(at, 'h'))
-assert.equal(fieldParts(at, 'day').caret, 1)
-assert.equal(fieldParts(at, 'freq').caret, null)
-// 2|3: x deletes the 3, then 1 goes in after the 2.
-assert.deepEqual(keys(at, 'x', '1', '<CR>'), {
-  done: 'commit',
-  text: '每月 21 日',
-})
-// |23: 1 in front would be 123, past 31, so it is not taken.
-assert.equal(state(keys(at, 'h', '1')).form.day, 23)
-assert.deepEqual(keys(at, 'h', 'x', '1', '<CR>'), {
-  done: 'commit',
-  text: '每月 13 日',
-})
-// Backspace deletes before the caret; Ctrl-a keeps the caret where it was.
-assert.equal(state(keys(at, '<BS>')).typed, '3')
-assert.equal(state(keys(at, '<C-a>')).caret, 1)
-assert.equal(state(keys(at, '<C-a>')).form.day, 24)
-
-// In the end date, Ctrl-a / Ctrl-x change the year, month or day the caret is in.
-s = state(keys(open('每月 5 日'), 'G', 'k', '2', 'j'))
-assert.equal(fieldText(s, 'until'), '2027/11/23')
-assert.equal(s.caret, 10)
-assert.equal(state(keys(s, '<C-a>')).form.until, '2027-11-24')
-r = state(keys(s, 'h', 'h', 'h', '<C-a>'))
-assert.equal(r.form.until, '2027-12-23')
-assert.equal(fieldParts(r, 'until').caret, 7)
-r = state(keys(r, '<C-a>'))
-assert.equal(r.form.until, '2028-01-23')
-assert.equal(fieldText(r, 'until'), '2028/1/23')
-assert.equal(r.caret, 6)
-assert.equal(state(keys(s, '^', '<C-x>')).form.until, '2026-11-23')
-// 2027/1|1/23: x, then 2, makes 2027/12/23.
-assert.deepEqual(keys(s, 'h', 'h', 'h', 'h', 'x', '2', '<CR>'), {
-  done: 'commit',
-  text: '每月 5 日，到 2027/12/23',
-})
+assert.equal(formText(open('每週', '2026-11-27')), '每週五')
 
 console.log('rule-form: ok')

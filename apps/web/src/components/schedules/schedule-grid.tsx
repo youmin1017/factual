@@ -2,6 +2,8 @@ import { Link, useNavigate } from '@tanstack/react-router'
 import {
   ArrowRightLeftIcon,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   LockIcon,
   PauseIcon,
   RedoIcon,
@@ -23,7 +25,6 @@ import { api } from '#/lib/api'
 import { errorCodeMessage } from '#/lib/apiError'
 import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
-import { keyOf } from '#/lib/keymap'
 import { movePane, windowDirection } from '#/lib/panes'
 import { useStandardMode } from '#/lib/preferences'
 import {
@@ -39,10 +40,15 @@ import {
   toTsv,
 } from '#/lib/register'
 import {
-  focusField,
+  fieldEditText,
+  fieldLabels,
+  fieldNumeric,
+  fieldOptions,
+  fieldPatch,
+  fieldText,
+  formFields,
   formText,
-  openRuleForm,
-  ruleFormKey,
+  ruleForm,
   ruleOfForm,
 } from '#/lib/rule-form'
 import { nextOccurrences, writeRRule } from '#/lib/schedule-rule'
@@ -72,12 +78,11 @@ import {
 import { plainWords, rebaseLines } from '#/lib/standard'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
-import { KeyHelp, scheduleKeys } from '../register/key-help'
+import { KeyHelp, scheduleKeys, scheduleStandard } from '../register/key-help'
 import { useKeyFeed } from '../register/use-key-feed'
-import { RuleEditor } from './rule-editor'
 import type { Key, Keymap } from '#/lib/keymap'
 import type { Context, PayeeRef } from '#/lib/register'
-import type { RuleFormState } from '#/lib/rule-form'
+import type { FieldKey, RuleForm } from '#/lib/rule-form'
 import type {
   Schedule,
   ScheduleColumn,
@@ -91,6 +96,8 @@ import type { Suggestion } from '../register/cell-editor'
 // with :w through the batch endpoint, drafts kept locally (ADR-043).
 
 const ROW_HEIGHT = 32
+/** The width of a rule line's label (ADR-157). */
+const RULE_LABEL = 88
 const GUTTER = 28
 /** Standard mode's gutter: a tick box beside the marker (ADR-155). */
 const STANDARD_GUTTER = 52
@@ -177,11 +184,6 @@ interface Props {
 }
 
 const DRAFT_VERSION = 1
-
-/** The rule the editor gives, as a line keeps it. */
-function formRule(form: RuleFormState): Pick<ScheduleRow, 'rule' | 'shift'> {
-  return { rule: writeRRule(ruleOfForm(form.form)), shift: form.form.shift }
-}
 
 function draftKey(budgetId: string): string {
   return `factual:schedules:${budgetId}`
@@ -293,8 +295,12 @@ export function ScheduleGrid({
   const [anchor, setAnchor] = useState(0)
   const [bulk, setBulk] = useState(false)
   const [help, setHelp] = useState(false)
-  /** The rule editor, open over the rule cell (insert mode). */
-  const [ruleForm, setRuleForm] = useState<RuleFormState | null>(null)
+  /** Schedules whose rule is shown as lines under their line (ADR-157), by id. */
+  const [ruleOpen, setRuleOpen] = useState<ReadonlySet<string>>(new Set())
+  /** The cursor on one of those lines: the schedule and the field of the line. */
+  const [ruleAt, setRuleAt] = useState<{ id: string; field: FieldKey } | null>(
+    null,
+  )
   /** The ticked lines, by id (standard mode). */
   const [ticked, setTicked] = useState<Set<string>>(new Set())
   /** Where a click opened the cell editor, for its caret. */
@@ -335,7 +341,31 @@ export function ScheduleGrid({
   const current = rows.at(cursor.row)
   const currentManaged = current ? managedOf(current) : null
   const column = columns[cursor.col]
-  const form = mode === 'insert' ? ruleForm : null
+  /** The rule line the cursor is on, if it is on one of the cursor's schedule. */
+  const ruleField: FieldKey | null =
+    ruleAt &&
+    current &&
+    ruleAt.id === current.id &&
+    ruleOpen.has(current.id) &&
+    formFields(formOf(current)).includes(ruleAt.field)
+      ? ruleAt.field
+      : null
+  /** Typing into that rule line. */
+  const ruleEdit = mode === 'insert' && ruleField !== null
+  // Where each schedule's line is: the lines of an open rule push the
+  // schedules after it down (ADR-157).
+  const tops: Array<number> = []
+  let bodyHeight = 0
+  for (const r of rows) {
+    tops.push(bodyHeight)
+    bodyHeight += heightOf(r) * ROW_HEIGHT
+  }
+  /** Where the cursor's line is: the schedule's, or its rule line's. */
+  const cursorTop =
+    (tops.at(cursor.row) ?? 0) +
+    (ruleField && current
+      ? (formFields(formOf(current)).indexOf(ruleField) + 1) * ROW_HEIGHT
+      : 0)
   const selection: Range | null =
     mode === 'visual' || (mode === 'insert' && bulk)
       ? {
@@ -375,12 +405,19 @@ export function ScheduleGrid({
   // tried twice.
   useEffect(() => {
     if (!standard || saving || mode === 'command') return
-    const except = mode === 'insert' ? (current?.id ?? null) : null
+    // A new schedule being set up on its rule lines waits until it is
+    // complete, not past it.
+    const settingUp =
+      ruleField !== null &&
+      current !== undefined &&
+      !current.base &&
+      validateSchedule(current, ctx) !== null
+    const except = mode === 'insert' || settingUp ? (current?.id ?? null) : null
     const waiting = rows.filter(
       (r, i) => statuses[i] !== 'clean' && r.id !== except,
     )
     if (waiting.length === 0) return
-    const signature = JSON.stringify(waiting)
+    const signature = JSON.stringify([waiting, except])
     if (signature === tried.current) return
     tried.current = signature
     void save(except)
@@ -389,11 +426,12 @@ export function ScheduleGrid({
   useEffect(() => {
     const el = scrollRef.current
     if (!el) return
-    const top = (cursor.row + 1) * ROW_HEIGHT
+    // Past the column heads, which take a line.
+    const top = cursorTop + ROW_HEIGHT
     if (top < el.scrollTop + ROW_HEIGHT) el.scrollTop = top - ROW_HEIGHT
     else if (top + ROW_HEIGHT > el.scrollTop + el.clientHeight)
       el.scrollTop = top + ROW_HEIGHT - el.clientHeight
-  }, [cursor.row])
+  }, [cursorTop])
 
   // ---------- buffer changes
 
@@ -470,6 +508,7 @@ export function ScheduleGrid({
   }
 
   function moveTo(row: number, col: number) {
+    setRuleAt(null)
     setCursor({
       row: clamp(row),
       col: Math.max(0, Math.min(col, columns.length - 1)),
@@ -526,25 +565,31 @@ export function ScheduleGrid({
     const index = Math.max(0, Math.min(at, rows.length))
     change(rows.toSpliced(index, 0, row))
     opened.current = { id: row.id, from: cursor }
+    // Its rule's lines open, the first being typed in (ADR-157).
+    setRuleOpen((o) => new Set(o).add(row.id))
+    setRuleAt({ id: row.id, field: 'freq' })
     setCursor({ row: index, col: columns.indexOf('rule') })
-    setEdit('')
+    setEdit(fieldEditText(formOf(row), 'freq'))
     setPick(0)
     setNavigated(false)
     setBulk(false)
-    setRuleForm(ruleFormOf(null))
     setCaretPoint(null)
     setMode('insert')
     tell(
-      '選週期：j k 換欄、h l 換選項、數字直接改；Enter 完成，再到下一欄',
-      '選週期：點選項，或用方向鍵換欄和選項、數字直接打；Enter 完成，Tab 到下一欄',
+      '選週期：從清單選或打字；Tab 到下一行，Enter 完成，Ctrl-c 取消',
+      '選週期：從清單選或打字；Tab 到下一行，Enter 完成，Esc 取消',
     )
   }
 
-  function dropOpened(): boolean {
+  /**
+   * A new line left as it was goes again; `rule` when it was its rule
+   * being set, whose lines start from what they show.
+   */
+  function dropOpened(rule = false): boolean {
     const o = opened.current
     opened.current = null
     if (!o || !current || current.id !== o.id || bulk) return false
-    if (edit.trim() !== '' || current.base) return false
+    if ((!rule && edit.trim() !== '') || current.base) return false
     if (current.source || current.payee || current.transferTo || current.note)
       return false
     if (current.categoryId || current.amount !== 0) return false
@@ -790,7 +835,7 @@ export function ScheduleGrid({
     setPick(0)
     setNavigated(false)
     setBulk(true)
-    setRuleForm(null)
+    setRuleAt(null)
     setMode('insert')
     say(
       `輸入的${scheduleLabels[column]}會套用到 ${usable.length} 個排程；Enter 套用，沒輸入就按 Esc 取消`,
@@ -864,14 +909,12 @@ export function ScheduleGrid({
       setCursor({ row: index, col: colIndex })
       return toggleEstimate([row.id])
     }
-    // The rule is edited only in the rule editor (ADR-107); c and s start
-    // it over from a monthly rule.
+    // The rule is edited in its lines under the line (ADR-157): they open,
+    // the one the cursor is on (or the first) being typed in.
     if (col === 'rule') {
-      setRuleForm(ruleFormOf(clear ? null : row))
-      setBulk(false)
-      return setMode('insert')
+      const field = ruleAt?.id === row.id ? ruleAt.field : 'freq'
+      return startRuleEdit(index, field, clear ? '' : undefined)
     }
-    setRuleForm(null)
     setBulk(false)
     setEdit(
       clear ? '' : scheduleCellText(row, col, ctx, nextOf(row, today, off)),
@@ -882,14 +925,130 @@ export function ScheduleGrid({
     setMode('insert')
   }
 
-  /** The rule editor on a line's rule, or on a monthly rule for a new one. */
-  function ruleFormOf(row: ScheduleRow | null) {
+  // ---------- the rule's lines (ADR-157)
+
+  /** A schedule's rule as fields; a new one's starts as monthly on today's day. */
+  function formOf(row: ScheduleRow): RuleForm {
     const day = Number(today.slice(8, 10))
     const fresh = day > 28 ? '每月最後一天' : `每月 ${day} 日`
-    return (
-      (row?.rule ? openRuleForm(ruleText(row), row.start, today) : null) ??
-      openRuleForm(fresh, row?.start ?? '', today)
-    )
+    const form =
+      (row.rule ? ruleForm(ruleText(row), row.start, today) : null) ??
+      ruleForm(fresh, row.start, today)
+    if (!form) throw new Error('a monthly rule does not read back')
+    return form
+  }
+
+  /** How many lines a schedule takes: its own, and its rule's when open. */
+  function heightOf(row: ScheduleRow): number {
+    // The fields, and the dates they give.
+    return ruleOpen.has(row.id) ? formFields(formOf(row)).length + 2 : 1
+  }
+
+  /** Opens or closes a schedule's rule lines (za, the arrow). */
+  function toggleRule(index: number, show?: boolean) {
+    const row = rows.at(index)
+    if (!row) return
+    const open = show ?? !ruleOpen.has(row.id)
+    setRuleOpen((o) => {
+      const next = new Set(o)
+      if (open) next.add(row.id)
+      else next.delete(row.id)
+      return next
+    })
+    if (!open && ruleAt?.id === row.id) setRuleAt(null)
+  }
+
+  /** Starts typing into a rule line, its lines opened; `first` starts it with what was typed. */
+  function startRuleEdit(index: number, field: FieldKey, first?: string) {
+    const row = rows.at(index)
+    if (!row) return
+    const reason = editable(row, 'rule')
+    if (reason) return say(reason, 'error')
+    setRuleOpen((o) => new Set(o).add(row.id))
+    setRuleAt({ id: row.id, field })
+    setCursor({ row: index, col: columns.indexOf('rule') })
+    setEdit(first ?? fieldEditText(formOf(row), field))
+    setPick(0)
+    setNavigated(false)
+    setBulk(false)
+    setMode('insert')
+  }
+
+  /** The rule with the cursor's rule line set to `text`; null (and a message) when it cannot be. */
+  function commitRule(text: string): ScheduleRow | null {
+    if (!current || !ruleField) return null
+    opened.current = null
+    const next = fieldPatch(formOf(current), ruleField, text, today)
+    if (typeof next === 'string') {
+      say(next, 'error')
+      return null
+    }
+    const patch = schedulePatch(current, 'rule', formText(next), ctx, today)
+    if (typeof patch === 'string') {
+      say(patch, 'error')
+      return null
+    }
+    const row = { ...current, ...patch }
+    if (JSON.stringify(row) !== JSON.stringify(current)) {
+      change(rows.with(cursor.row, row))
+      clearProblems([current.id])
+    }
+    setMessage(null)
+    return row
+  }
+
+  /** Keeps the rule line and goes on to the next or previous one (Tab), or stays. */
+  function finishRule(move: 'stay' | 'next' | 'prev'): boolean {
+    const field = ruleField
+    const row = commitRule(chosenText())
+    if (!row || !field) return false
+    const fields = formFields(formOf(row))
+    const at = fields.indexOf(field) + (move === 'next' ? 1 : -1)
+    const to = at >= 0 ? fields.at(at) : undefined
+    if (move === 'stay' || at < 0 || !to) {
+      setMode('normal')
+      return true
+    }
+    setRuleAt({ id: row.id, field: to })
+    setEdit(fieldEditText(formOf(row), to))
+    setCaretPoint(null)
+    setPick(0)
+    setNavigated(false)
+    return true
+  }
+
+  /** Moves `n` lines down (up when negative), through the rule lines of open schedules. */
+  function stepLines(n: number): number {
+    let r = cursor.row
+    let f: FieldKey | null = ruleField
+    const fieldsOf = (i: number) => {
+      const row = rows.at(i)
+      return row && ruleOpen.has(row.id) ? formFields(formOf(row)) : []
+    }
+    for (let i = 0; i < Math.abs(n); i++) {
+      const fields = fieldsOf(r)
+      if (n > 0) {
+        const at = f === null ? -1 : fields.indexOf(f)
+        if (at + 1 < fields.length) f = fields[at + 1]
+        else if (r < rows.length - 1) {
+          r++
+          f = null
+        }
+      } else if (f !== null) {
+        const at = fields.indexOf(f)
+        f = at > 0 ? fields[at - 1] : null
+      } else if (r > 0) {
+        r--
+        f = fieldsOf(r).at(-1) ?? null
+      }
+    }
+    const row = rows.at(r)
+    setCursor((c) => ({
+      row: r,
+      col: f !== null ? columns.indexOf('rule') : c.col,
+    }))
+    setRuleAt(f !== null && row ? { id: row.id, field: f } : null)
+    return r
   }
 
   function openAccounts(except: string | null) {
@@ -900,6 +1059,16 @@ export function ScheduleGrid({
 
   function suggestions(): Array<Suggestion> {
     if (mode !== 'insert' || !current) return []
+    // A rule line's choices: picked from the list (ADR-107).
+    if (ruleField) {
+      const choices = fieldOptions(ruleField)
+      if (!choices) return []
+      const own = fieldEditText(formOf(current), ruleField)
+      return rankCell(choices, edit, own, (o) => o.label).map((o) => ({
+        value: o.value,
+        label: o.label,
+      }))
+    }
     // The cell's own text, while nothing has been typed over it: every
     // option is offered, that one first.
     const own = bulk
@@ -958,35 +1127,18 @@ export function ScheduleGrid({
     }
   }
 
-  function runForm(k: Key): boolean {
-    if (!form) return false
-    const result = ruleFormKey(form, k)
-    if ('state' in result) {
-      setRuleForm(result.state)
-      if (result.state.error) setMessage(null)
-      return true
-    }
-    switch (result.done) {
-      case 'commit':
-        if (commitCell(result.text)) {
-          setRuleForm(null)
-          setMode('normal')
-        }
-        return true
-      case 'cancel':
-        setRuleForm(null)
-        if (dropOpened()) return true
-        setMode('normal')
-        say('已取消編輯')
-        return true
-    }
-  }
-
   function chosenText(): string {
     const options = suggestions()
     if (options.length === 0) return edit
     const highlighted = options[Math.min(pick, options.length - 1)].value
     if (navigated) return highlighted
+    if (ruleField) {
+      const typed = edit.trim()
+      const named = options.find((o) => o.value === typed || o.label === typed)
+      if (named) return named.value
+      // Days are typed as well as picked: 一、三、五.
+      return ruleField === 'weekdays' && typed ? edit : highlighted
+    }
     if (edit === '') return column === 'account' ? highlighted : edit
     if (column === 'category') {
       return findCategory(edit, ctx.categories.values()) ? edit : highlighted
@@ -1005,6 +1157,8 @@ export function ScheduleGrid({
 
   function takenIndex(options: Array<Suggestion>): number {
     if (options.length === 0) return -1
+    if (ruleField) return options.findIndex((o) => o.value === chosenText())
+
     const text = chosenText()
     const value =
       column === 'category'
@@ -1356,9 +1510,18 @@ export function ScheduleGrid({
 
     if (p.op) {
       const op = p.op + k
+      // On a rule line dd would take the whole schedule: it says so instead.
+      if (op === 'dd' && ruleField)
+        return done(() =>
+          say('週期的設定行不能刪；要刪整個排程，回到排程那一列再 dd'),
+        )
       if (op === 'dd') return done(() => deleteRange(counted))
       if (op === 'yy') return done(() => yank(counted))
       if (op === 'gx') return done(openAccount)
+      if (op === 'za' || op === 'zo' || op === 'zc')
+        return done(() =>
+          toggleRule(cursor.row, op === 'za' ? undefined : op === 'zo'),
+        )
       if (op === 'gg')
         return done(() => moveTo(p.count ? count - 1 : 0, cursor.col))
       if (op === 'gv') {
@@ -1375,12 +1538,17 @@ export function ScheduleGrid({
     }
 
     switch (k) {
+      // Through the rule lines of open schedules, outside visual mode.
       case 'j':
       case '<Down>':
-        return done(() => moveTo(cursor.row + count, cursor.col))
+        return done(() =>
+          visual ? moveTo(cursor.row + count, cursor.col) : stepLines(count),
+        )
       case 'k':
       case '<Up>':
-        return done(() => moveTo(cursor.row - count, cursor.col))
+        return done(() =>
+          visual ? moveTo(cursor.row - count, cursor.col) : stepLines(-count),
+        )
       case 'l':
       case '<Right>':
       case 'w':
@@ -1407,6 +1575,7 @@ export function ScheduleGrid({
       case '<C-u>':
         return done(() => moveTo(cursor.row - half, cursor.col))
       case 'g':
+      case 'z':
       case '<C-w>':
         pending.current = { count: p.count, op: k }
         return true
@@ -1519,29 +1688,37 @@ export function ScheduleGrid({
         setNavigated(true)
         return true
       case '<Tab>':
-        finishCell('next')
+        if (ruleField) finishRule('next')
+        else finishCell('next')
         return true
       case '<S-Tab>':
-        finishCell('prev')
+        if (ruleField) finishRule('prev')
+        else finishCell('prev')
         return true
       case '<CR>':
-        finishCell('stay')
+        if (ruleField) finishRule('stay')
+        else finishCell('stay')
         return true
       case '<Esc>': {
+        // A rule line keeps what it shows, as the rule editor did.
+        if (ruleField) {
+          finishRule('stay')
+          return true
+        }
         if (dropOpened()) return true
         const text = navigated ? chosenText() : edit
         if (commitCell(text, true)) setMode('normal')
         return true
       }
       case '<C-c>':
-        if (dropOpened()) return true
+        if (dropOpened(ruleField !== null)) return true
         if (bulk) endVisual()
         setMode('normal')
         say('已取消編輯')
         return true
       case '<C-s>':
       case '<D-s>':
-        if (commitCell(edit)) {
+        if (ruleField ? finishRule('stay') : commitCell(edit)) {
           setMode('normal')
           void save()
         }
@@ -1600,14 +1777,28 @@ export function ScheduleGrid({
     tickFrom.current = index
   }
 
-  /** Keeps what is typed in the cell or the rule editor; false when it cannot. */
+  /** Keeps what is typed in the cell or a rule line; false when it cannot. */
   function leaveCell(): boolean {
     if (mode !== 'insert') return true
-    const kept = commitCell(form ? formText(form.form) : chosenText())
+    const kept = ruleEdit ? commitRule(chosenText()) : commitCell(chosenText())
     if (!kept) return false
-    setRuleForm(null)
     setMode('normal')
     return true
+  }
+
+  /** A click on a rule line under schedule `index`: it edits there (standard mode at once). */
+  function pickRuleLine(index: number, field: FieldKey, click: Click) {
+    if (!leaveCell()) return
+    if (mode === 'visual') endVisual()
+    setMode('normal')
+    const row = rows.at(index)
+    if (!row) return
+    setCursor({ row: index, col: columns.indexOf('rule') })
+    setRuleAt({ id: row.id, field })
+    gridRef.current?.focus({ preventScroll: true })
+    if (!standard && !click.enter) return
+    setCaretPoint({ x: click.x, y: click.y })
+    startRuleEdit(index, field)
   }
 
   /** A click on a cell. */
@@ -1618,14 +1809,24 @@ export function ScheduleGrid({
       if (click.extend) return tickRange(tickFrom.current, index)
       if (click.toggle) return toggleTick(index)
       tickFrom.current = index
+      // The rule is not typed: a click opens or closes its lines (ADR-157).
+      if (columns[col] === 'rule') {
+        if (!ruleOpen.has(rows[index].id)) {
+          toggleRule(index, true)
+          setRuleAt({ id: rows[index].id, field: 'freq' })
+        } else toggleRule(index, false)
+        return
+      }
       // A click edits the cell at once, the caret where it was.
       setCaretPoint({ x: click.x, y: click.y })
       startInsertAt(index, col)
       return
     }
-    if (mode === 'insert' && !commitCell(form ? formText(form.form) : edit))
+    if (
+      mode === 'insert' &&
+      !(ruleEdit ? commitRule(chosenText()) : commitCell(edit))
+    )
       return
-    setRuleForm(null)
     if (click.extend) {
       if (mode !== 'visual') setAnchor(cursor.row)
       setMode('visual')
@@ -1642,8 +1843,10 @@ export function ScheduleGrid({
   /** Starts editing the cursor's cell from the keyboard. */
   function editHere(first?: string) {
     setCaretPoint(null)
+    if (column === 'rule')
+      return startRuleEdit(cursor.row, ruleField ?? 'freq', first)
     startInsertAt(cursor.row, cursor.col, first !== undefined)
-    if (first !== undefined && column !== 'rule') setEdit(first)
+    if (first !== undefined) setEdit(first)
   }
 
   /** Ordinary keys on the grid in standard mode; false leaves them to the browser. */
@@ -1691,11 +1894,13 @@ export function ScheduleGrid({
     if (e.altKey) return false
     switch (e.key) {
       case 'ArrowDown':
-        step(cursor.row + 1)
+      case 'ArrowUp': {
+        const by = e.key === 'ArrowDown' ? 1 : -1
+        if (e.shiftKey) step(cursor.row + by)
+        // Through the rule lines of open schedules.
+        else tickFrom.current = stepLines(by)
         return true
-      case 'ArrowUp':
-        step(cursor.row - 1)
-        return true
+      }
       case 'ArrowRight':
         moveTo(cursor.row, cursor.col + 1)
         return true
@@ -1726,7 +1931,8 @@ export function ScheduleGrid({
         return true
       case 'Delete':
       case 'Backspace':
-        deleteLines(targetIds())
+        if (ruleField) say('週期的設定行不能刪；要刪整個排程，回到排程那一列')
+        else deleteLines(targetIds())
         return true
       case 'Escape':
         setTicked(new Set())
@@ -1751,6 +1957,7 @@ export function ScheduleGrid({
   function standardEditKey(e: React.KeyboardEvent): boolean {
     const options = suggestions()
     const ctrl = e.ctrlKey || e.metaKey
+    if (ruleField) return standardRuleKey(e, options.length > 0)
     if (ctrl && e.key.toLowerCase() === 's') {
       if (finishCell('stay')) {
         tried.current = ''
@@ -1782,11 +1989,36 @@ export function ScheduleGrid({
     return false
   }
 
-  /** Keys in the rule editor in standard mode: its own, Esc giving it up. */
-  function standardFormKey(e: React.KeyboardEvent) {
-    const k = keyOf(e)
-    if (!k) return
-    if (runForm(k === '<Esc>' ? '<C-c>' : k)) e.preventDefault()
+  /** Keys in a rule line's editor in standard mode, as in any cell. */
+  function standardRuleKey(e: React.KeyboardEvent, listed: boolean): boolean {
+    const ctrl = e.ctrlKey || e.metaKey
+    if (ctrl && e.key.toLowerCase() === 's') {
+      if (finishRule('stay')) {
+        tried.current = ''
+        void save()
+      }
+      return true
+    }
+    if (ctrl || e.altKey) return false
+    switch (e.key) {
+      case 'ArrowDown':
+      case 'ArrowUp': {
+        const by = e.key === 'ArrowDown' ? 1 : -1
+        if (listed) return runInsert(by > 0 ? '<Down>' : '<Up>')
+        if (finishRule('stay')) stepLines(by)
+        return true
+      }
+      case 'Tab':
+        finishRule(e.shiftKey ? 'prev' : 'next')
+        return true
+      // Enter keeps the line and goes to the one below.
+      case 'Enter':
+        if (finishRule('stay')) stepLines(1)
+        return true
+      case 'Escape':
+        return runInsert('<C-c>')
+    }
+    return false
   }
 
   /** The context menu opens on a line: on the ticked ones if it is one of them. */
@@ -1916,7 +2148,7 @@ export function ScheduleGrid({
   }
 
   const feed = useKeyFeed(keymap, 'schedules', (k) => {
-    if (mode === 'insert') return form ? runForm(k) : runInsert(k)
+    if (mode === 'insert') return runInsert(k)
     if (mode === 'command') return runCommandKey(k)
     return runNormal(k)
   })
@@ -1925,30 +2157,170 @@ export function ScheduleGrid({
 
   const options = suggestions()
   const problem = current ? problems.get(current.id) : undefined
-  /** The rule editor's dates and the keys it takes. */
-  const formDates = (() => {
-    if (!form) return ''
-    const rule = formRule(form)
-    const dates = nextOccurrences(rule.rule, today, rule.shift, today, 3, off)
-    if (dates.length === 0) return '今天之後沒有任何一期'
-    return `接下來：${dates.map((d) => formatDate(d.date, now)).join('、')}`
-  })()
-  const formLine = form
-    ? form.error
-      ? { text: form.error, tone: 'error' as const }
-      : (message ?? {
-          text: standard
-            ? '點欄位和選項，或 ↑↓ 選欄位、←→ 改值 · 直接打數字 · Enter 完成 · Esc 取消'
-            : 'j/k 選欄位 · h/l 或 Ctrl-a/Ctrl-x 改值 · 直接打數字 · Enter 完成 · Ctrl-c 取消',
-          tone: 'info' as const,
-        })
-    : null
   const line =
     mode === 'command'
       ? null
-      : (formLine ??
-        message ??
+      : (message ??
         (problem ? { text: problem.message, tone: 'error' as const } : null))
+  /** Where a rule line's label and value sit, under the rule cell. */
+  const ruleLabelLeft = layout.lefts.rule + 16
+  const ruleValueLeft = ruleLabelLeft + RULE_LABEL
+  const ruleValueWidth = Math.max(
+    200,
+    layout.widths.rule + layout.widths.next - 16 - RULE_LABEL,
+  )
+
+  /** A schedule's rule as lines under it (ADR-157): a field to a line, then its dates. */
+  function ruleLinesView(row: ScheduleRow, index: number) {
+    const form = formOf(row)
+    const fields = formFields(form)
+    const locked = editable(row, 'rule') !== null
+    const rule = writeRRule(ruleOfForm(form))
+    const dates = nextOccurrences(rule, today, form.shift, today, 3, off)
+    const top = tops[index] ?? 0
+    const lineClass =
+      'absolute inset-x-0 border-b border-rule/40 bg-card/40 text-sm leading-normal'
+    return (
+      <div key={`rule-${row.id}`} data-row-id={row.id}>
+        {fields.map((field, li) => {
+          const on = ruleField === field && cursor.row === index
+          const typing = on && ruleEdit
+          const choices = typing ? suggestions() : []
+          const numeric = fieldNumeric(field)
+          return (
+            <div
+              key={field}
+              data-rule-line
+              className={cn(
+                lineClass,
+                standard && !locked && 'cursor-text',
+                locked && 'text-muted-foreground',
+              )}
+              style={{ top: top + (li + 1) * ROW_HEIGHT, height: ROW_HEIGHT }}
+              onMouseDown={(e) => {
+                e.preventDefault()
+                // Right clicks are the context menu's.
+                if (e.button !== 0) return
+                pickRuleLine(index, field, {
+                  enter: e.detail === 2,
+                  extend: false,
+                  toggle: false,
+                  x: e.clientX,
+                  y: e.clientY,
+                })
+              }}
+            >
+              {on && (
+                <div
+                  aria-hidden
+                  className="pointer-events-none absolute inset-0 bg-accent/50"
+                />
+              )}
+              <span
+                aria-hidden
+                className="absolute inset-y-0 border-l-2 border-kraft/60"
+                style={{ left: ruleLabelLeft - 8 }}
+              />
+              <span
+                className="absolute inset-y-0 flex items-center truncate text-xs text-muted-foreground"
+                style={{ left: ruleLabelLeft, width: RULE_LABEL }}
+              >
+                {fieldLabels[field]}
+              </span>
+              <span
+                className={cn(
+                  'absolute inset-y-0 flex items-center truncate px-2',
+                  numeric && 'font-mono',
+                )}
+                style={{ left: ruleValueLeft, width: ruleValueWidth }}
+              >
+                {fieldText(form, field)}
+              </span>
+              {on && !typing && (
+                <div
+                  aria-hidden
+                  className="pointer-events-none absolute top-0 z-10 border-2 border-kraft/40 group-focus:border-kraft"
+                  style={{
+                    left: ruleValueLeft,
+                    width: ruleValueWidth,
+                    height: ROW_HEIGHT,
+                  }}
+                />
+              )}
+              {typing && (
+                <div
+                  data-cell-editor
+                  className="absolute top-0 z-30"
+                  style={{ left: ruleValueLeft, width: ruleValueWidth }}
+                  onMouseDown={(e) => e.stopPropagation()}
+                >
+                  <CellEditor
+                    inputRef={inputRef}
+                    value={edit}
+                    label={fieldLabels[field]}
+                    numeric={numeric === 'date' ? 'date' : undefined}
+                    width={ruleValueWidth}
+                    options={feed.waiting ? [] : choices}
+                    pick={takenIndex(choices)}
+                    caretPoint={caretPoint}
+                    onChange={(value) => {
+                      setEdit(value)
+                      setPick(0)
+                      setNavigated(false)
+                    }}
+                    calendar={
+                      numeric === 'date'
+                        ? {
+                            value: parseDate(edit, now) ?? '',
+                            onPick: (iso) => {
+                              if (commitRule(iso)) setMode('normal')
+                            },
+                          }
+                        : undefined
+                    }
+                    onKeyDown={(e) => {
+                      if (!standard)
+                        return feed.onInsertKeyDown(e, (n) =>
+                          setEdit(eraseBeforeCaret(inputRef.current, edit, n)),
+                        )
+                      if (e.nativeEvent.isComposing) return
+                      if (standardEditKey(e)) e.preventDefault()
+                    }}
+                    onChoose={(i) => {
+                      // A clicked choice is taken, as Enter takes it.
+                      if (commitRule(choices[i].value)) setMode('normal')
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          )
+        })}
+        <div
+          className={cn(lineClass, 'text-xs text-muted-foreground')}
+          style={{
+            top: top + (fields.length + 1) * ROW_HEIGHT,
+            height: ROW_HEIGHT,
+          }}
+        >
+          <span
+            className="absolute inset-y-0 flex items-center truncate"
+            style={{ left: ruleLabelLeft, width: RULE_LABEL }}
+          >
+            接下來
+          </span>
+          <span
+            className="absolute inset-y-0 flex items-center truncate px-2 font-mono"
+            style={{ left: ruleValueLeft, width: ruleValueWidth * 2 }}
+          >
+            {dates.length === 0
+              ? '今天之後沒有任何一期'
+              : dates.map((d) => formatDate(d.date, now)).join('、')}
+          </span>
+        </div>
+      </div>
+    )
+  }
 
   const tickedLines = linesOf(targetIds())
 
@@ -1956,6 +2328,7 @@ export function ScheduleGrid({
     <div className="flex min-h-0 flex-1 flex-col">
       {standard && (
         <StandardBar
+          onHelp={() => setHelp(true)}
           addLabel="新增排程"
           onAdd={() => {
             if (leaveCell()) openRow(0)
@@ -2098,28 +2471,27 @@ export function ScheduleGrid({
                   </p>
                 )}
 
-                <div
-                  style={{ height: rows.length * ROW_HEIGHT }}
-                  className="relative"
-                >
+                <div style={{ height: bodyHeight }} className="relative">
                   {selection && (
                     <div
                       aria-hidden
                       className="pointer-events-none absolute inset-x-0 border-l-2 border-kraft bg-kraft/15"
                       style={{
-                        top: selection.from * ROW_HEIGHT,
+                        top: tops[selection.from] ?? 0,
                         height:
-                          (selection.to - selection.from + 1) * ROW_HEIGHT,
+                          (tops[selection.to] ?? 0) +
+                          heightOf(rows[selection.to]) * ROW_HEIGHT -
+                          (tops[selection.from] ?? 0),
                       }}
                     />
                   )}
-                  {current && (
+                  {current && !ruleField && (
                     <>
                       <div
                         aria-hidden
                         className="pointer-events-none absolute inset-x-0 bg-accent/50"
                         style={{
-                          top: cursor.row * ROW_HEIGHT,
+                          top: cursorTop,
                           height: ROW_HEIGHT,
                         }}
                       />
@@ -2128,7 +2500,7 @@ export function ScheduleGrid({
                           aria-hidden
                           className="pointer-events-none absolute z-10 border-2 border-kraft/40 group-focus:border-kraft"
                           style={{
-                            top: cursor.row * ROW_HEIGHT,
+                            top: cursorTop,
                             left: layout.lefts[column],
                             width: layout.widths[column],
                             height: ROW_HEIGHT,
@@ -2150,6 +2522,12 @@ export function ScheduleGrid({
                       ctx={ctx}
                       next={nextOf(row, today, off)}
                       now={now}
+                      top={tops[index] ?? 0}
+                      ruleOpen={ruleOpen.has(row.id)}
+                      onToggleRule={() => {
+                        if (!leaveCell()) return
+                        toggleRule(index)
+                      }}
                       ticked={standard ? ticked.has(row.id) : null}
                       onTick={(shift) => {
                         if (!leaveCell()) return
@@ -2160,42 +2538,17 @@ export function ScheduleGrid({
                     />
                   ))}
 
-                  {form && current && (
-                    <div
-                      data-cell-editor
-                      className="absolute z-30"
-                      style={{
-                        top: (cursor.row + 1) * ROW_HEIGHT,
-                        left: layout.lefts[column],
-                      }}
-                    >
-                      <RuleEditor
-                        state={form}
-                        width={layout.widths[column]}
-                        preview={formDates}
-                        onKeyDown={
-                          standard ? standardFormKey : feed.onNormalKeyDown
-                        }
-                        onField={(field) =>
-                          setRuleForm({
-                            ...focusField(form, field),
-                            error: null,
-                          })
-                        }
-                        onDay={(day) => {
-                          setRuleForm({ ...form, field: 'weekdays' })
-                          feed.push([String(day + 1)])
-                        }}
-                      />
-                    </div>
+                  {rows.map(
+                    (row, index) =>
+                      ruleOpen.has(row.id) && ruleLinesView(row, index),
                   )}
 
-                  {mode === 'insert' && !form && current && (
+                  {mode === 'insert' && !ruleEdit && current && (
                     <div
                       data-cell-editor
                       className="absolute z-30"
                       style={{
-                        top: cursor.row * ROW_HEIGHT,
+                        top: cursorTop,
                         left: layout.lefts[column],
                         width: layout.widths[column],
                       }}
@@ -2262,6 +2615,8 @@ export function ScheduleGrid({
       </div>
 
       <KeyHelp
+        standard={standard}
+        extra={scheduleStandard}
         open={help}
         onClose={() => setHelp(false)}
         keymap={keymap}
@@ -2294,11 +2649,15 @@ export function ScheduleGrid({
           <span className="truncate text-muted-foreground">
             {selection
               ? `已選 ${selection.to - selection.from + 1} 個 · d 刪除 · y 複製 · c 修改 · :pause 暫停 · ? 快捷鍵`
-              : currentManaged
-                ? `${managedLabels[currentManaged.kind]}（唯讀）· ${standard ? '右鍵「打開帳戶」' : 'gx 打開'}${currentManaged.kind === 'loan' ? '那筆貸款' : '那張卡'}去改設定 · :skip 略過下一期`
-                : standard
-                  ? '點格子編輯 · Enter 下一列 · Tab 下一格 · Esc 取消 · 右鍵更多動作 · : 指令 · 改完自動儲存'
-                  : 'hjkl 移動 · i 編輯 · o 新增 · gx 打開帳戶 · :skip 略過下一期 · :w 儲存 · ? 快捷鍵'}
+              : ruleField
+                ? standard
+                  ? '週期的設定：點值修改（選項從清單選）· ↑↓ 換行 · 點週期收合 · 改完自動儲存'
+                  : '週期的設定：j k 換行 · i 修改（選項從清單選）· Tab 到下一行 · za 收合'
+                : currentManaged
+                  ? `${managedLabels[currentManaged.kind]}（唯讀）· ${standard ? '右鍵「打開帳戶」' : 'gx 打開'}${currentManaged.kind === 'loan' ? '那筆貸款' : '那張卡'}去改設定 · :skip 略過下一期`
+                  : standard
+                    ? '點格子編輯 · Enter 下一列 · Tab 下一格 · Esc 取消 · 右鍵更多動作 · : 指令 · 改完自動儲存'
+                    : 'hjkl 移動 · i 編輯 · o 新增 · gx 打開帳戶 · :skip 略過下一期 · :w 儲存 · ? 快捷鍵'}
           </span>
         )}
       </div>
@@ -2316,6 +2675,9 @@ function ScheduleLine({
   ctx,
   next,
   now,
+  top,
+  ruleOpen,
+  onToggleRule,
   ticked,
   onTick,
   onPick,
@@ -2329,6 +2691,11 @@ function ScheduleLine({
   ctx: Context
   next: ReturnType<typeof nextOf>
   now: Date
+  /** Where the line is: rule lines of the schedules above push it down. */
+  top: number
+  /** Whether its rule's lines are open under it (ADR-157). */
+  ruleOpen: boolean
+  onToggleRule: () => void
   /** Standard mode's tick box: whether it is ticked; null in Vim mode. */
   ticked: boolean | null
   onTick: (shift: boolean) => void
@@ -2346,12 +2713,33 @@ function ScheduleLine({
   function content(c: ScheduleColumn, col: number): React.ReactNode {
     const bad = problem?.field === c && 'text-destructive'
     switch (c) {
-      case 'rule':
+      case 'rule': {
+        const Chevron = ruleOpen ? ChevronDownIcon : ChevronRightIcon
         return (
-          <span key={c} data-col={col} className={cn(cell, bad)}>
-            <span className="truncate">{ruleText(row)}</span>
+          <span key={c} data-col={col} className={cn(cell, 'gap-1', bad)}>
+            {/* The mouse's za: the rule's lines under the line (ADR-157). */}
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label={ruleOpen ? '收合週期的設定' : '展開週期的設定'}
+              title={ruleOpen ? '收合（za）' : '展開週期的設定（za）'}
+              className="-ml-1 shrink-0 rounded-sm text-muted-foreground hover:text-foreground"
+              onMouseDown={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                if (e.button === 0) onToggleRule()
+              }}
+            >
+              <Chevron className="size-3.5" />
+            </button>
+            <span className="truncate">
+              {ruleText(row) || (
+                <span className="text-muted-foreground/60">每月…</span>
+              )}
+            </span>
           </span>
         )
+      }
       case 'next':
         return (
           <span
@@ -2515,10 +2903,11 @@ function ScheduleLine({
         ticked !== null && !managed && 'cursor-text',
       )}
       style={{
-        top: index * ROW_HEIGHT,
+        top,
         height: ROW_HEIGHT,
         gridTemplateColumns: layout.template,
       }}
+
       onMouseDown={(e) => {
         const target = (e.target as HTMLElement).closest<HTMLElement>(
           '[data-col]',

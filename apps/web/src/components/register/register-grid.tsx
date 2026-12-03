@@ -66,7 +66,7 @@ import {
 import { installmentPlan, scheduleFromRow } from '#/lib/schedules'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from './cell-editor'
-import { KeyHelp, registerKeys } from './key-help'
+import { KeyHelp, registerKeys, registerStandard } from './key-help'
 import { SplitEditor } from './split-editor'
 import { useKeyFeed } from './use-key-feed'
 import type { CardStatements } from '#/lib/card'
@@ -2623,6 +2623,7 @@ export function RegisterGrid({
     <div className="flex min-h-0 flex-1 flex-col">
       {standard && (
         <StandardBar
+          onHelp={() => setHelp(true)}
           ticked={ticked.size}
           savedAt={savedAt}
           onAdd={() => openRow(0)}
@@ -2978,7 +2979,13 @@ export function RegisterGrid({
         />
       )}
 
-      <KeyHelp open={help} onClose={() => setHelp(false)} keymap={keymap} />
+      <KeyHelp
+        standard={standard}
+        extra={registerStandard}
+        open={help}
+        onClose={() => setHelp(false)}
+        keymap={keymap}
+      />
 
       {/* The command line, under the buffer like Vim's. */}
       <div className="flex h-8 shrink-0 items-center font-mono text-sm">

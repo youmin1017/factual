@@ -6,7 +6,7 @@ import { UserGrid } from '#/components/users/user-grid'
 import { $api, api } from '#/lib/api'
 import { apiErrorMessage, errorCodeMessage } from '#/lib/apiError'
 import { can, meQueryOptions } from '#/lib/auth'
-import { useKeymap } from '#/lib/preferences'
+import { useKeymap, useStandardMode } from '#/lib/preferences'
 import { accountLines } from '#/lib/users'
 import type { Message, UsersData } from '#/components/users/user-grid'
 import type { CurrentUser } from '#/lib/auth'
@@ -72,6 +72,7 @@ function UsersPage() {
   const navigate = useNavigate({ from: Route.fullPath })
   const queryClient = useQueryClient()
   const keymap = useKeymap()
+  const standard = useStandardMode()
   const manage = can(user, 'manage_users')
   const invite = can(user, 'invite')
   // The grid owns the lines once loaded; it reloads them after :w.
@@ -120,12 +121,20 @@ function UsersPage() {
         <PageTitle
           title={manage ? '使用者' : '我的帳號'}
           hint={
-            <>
-              自己那一列可以直接改帳號（登入用）和顯示名稱；底下的「密碼」和「第三方帳號」按
-              za 展開，改好按 :w 儲存。
-              {manage &&
-                ' 只有收到邀請連結（o）或預先核准 email（:approve）的人能註冊；連結用過一次或 7 天後失效。忘記密碼的人：游標移到他那一列打 :reset。停用（x）的人會被登出、不能再登入。'}
-            </>
+            standard ? (
+              <>
+                自己那一列可以直接改帳號（登入用）和顯示名稱；底下的「密碼」和「第三方帳號」點箭頭展開，改完就自動儲存。
+                {manage &&
+                  ' 只有收到邀請連結（工具列的「邀請新的使用者」）或預先核准 email（右鍵）的人能註冊；連結用過一次或 7 天後失效。忘記密碼的人：在他那一列按右鍵，產生重設密碼的連結。取消「啟用」的人會被登出、不能再登入。'}
+              </>
+            ) : (
+              <>
+                自己那一列可以直接改帳號（登入用）和顯示名稱；底下的「密碼」和「第三方帳號」按
+                za 展開，改好按 :w 儲存。
+                {manage &&
+                  ' 只有收到邀請連結（o）或預先核准 email（:approve）的人能註冊；連結用過一次或 7 天後失效。忘記密碼的人：游標移到他那一列打 :reset。停用（x）的人會被登出、不能再登入。'}
+              </>
+            )
           }
         />
       </div>

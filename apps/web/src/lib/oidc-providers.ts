@@ -260,6 +260,13 @@ export function providerRows(list: Array<Provider>): Array<ProviderRow> {
     .map(rowFromProvider)
 }
 
+/** A new line filled from a template (the 新增 menu's templates, ADR-125). */
+export function newFromTemplate(id: string, template: string): ProviderRow {
+  const t = templateOf(template)
+  const row = newProviderRow(id)
+  return t ? applyTemplate(row, t) : row
+}
+
 export function newProviderRow(id: string): ProviderRow {
   return {
     id,
@@ -325,19 +332,52 @@ export function toUpsert(row: ProviderRow, sort: number): ProviderUpsert {
 
 /**
  * What :w sends: the lines changed or new, and the saved lines whose place
- * changed (their sort), and the deleted ones by id.
+ * changed (their sort), and the deleted ones by id. Standard mode saves as
+ * it goes (ADR-155) and leaves out the lines `held` (the one being typed
+ * in, those with problems); places are still counted among all lines kept.
  */
-export function toBatch(rows: Array<ProviderRow>): ProviderBatch {
+export function toBatch(
+  rows: Array<ProviderRow>,
+  held: ReadonlySet<string> = new Set(),
+): ProviderBatch {
   const kept = rows.filter((r) => !r.deleted)
   return {
     upserts: kept
       .map((r, sort) => ({ r, sort }))
       .filter(
-        ({ r, sort }) => providerStatus(r) !== 'clean' || r.base?.sort !== sort,
+        ({ r, sort }) =>
+          !held.has(r.id) &&
+          (providerStatus(r) !== 'clean' || r.base?.sort !== sort),
       )
       .map(({ r, sort }) => toUpsert(r, sort)),
-    deletes: rows.filter((r) => r.deleted && r.base).map((r) => r.id),
+    deletes: rows
+      .filter((r) => r.deleted && r.base && !held.has(r.id))
+      .map((r) => r.id),
   }
+}
+
+/**
+ * Moves the lines `ids` together among the lines kept (Alt-j, Alt-k, :m,
+ * and standard mode's Alt-↑/↓ and 上移/下移): `to` says where the first of
+ * them goes, given where it is and how many other lines are kept. Null
+ * when nothing moves; a message when a line marked deleted is among them.
+ */
+export function moveRows(
+  rows: Array<ProviderRow>,
+  ids: Array<string>,
+  to: (from: number, kept: number) => number,
+): { rows: Array<ProviderRow>; at: number } | string | null {
+  const chosen = new Set(ids)
+  const block = rows.filter((r) => chosen.has(r.id))
+  if (block.length === 0) return null
+  if (block.some((r) => r.deleted)) return '標記刪除的不能搬：先 dd 取消刪除'
+  const from = rows.indexOf(block[0])
+  const rest = rows.filter((r) => !chosen.has(r.id))
+  const count = rest.filter((r) => !r.deleted).length
+  const at = Math.max(0, Math.min(count, to(from, count)))
+  const next = rest.toSpliced(at, 0, ...block)
+  if (next.every((r, i) => r === rows[i])) return null
+  return { rows: next, at }
 }
 
 /** Drafts keep no secret (ADR-043 drafts live in localStorage). */

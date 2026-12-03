@@ -1,4 +1,4 @@
-import { PlusIcon, Redo2Icon, Undo2Icon } from 'lucide-react'
+import { KeyboardIcon, PlusIcon, Redo2Icon, Undo2Icon } from 'lucide-react'
 import { cn } from '#/lib/utils'
 
 export interface BarAction {
@@ -24,9 +24,11 @@ export function StandardBar({
   actions,
   onUntick,
   savedAt,
+  onHelp,
 }: {
-  addLabel: string
-  onAdd: () => void
+  /** The add button; left out where the user may not add lines. */
+  addLabel?: string
+  onAdd?: () => void
   onUndo: () => void
   onRedo: () => void
   canUndo: boolean
@@ -37,6 +39,8 @@ export function StandardBar({
   actions: Array<BarAction>
   onUntick: () => void
   savedAt: number | null
+  /** Opens the page's key reference (`?` types into a cell here). */
+  onHelp: () => void
 }) {
   const button =
     'inline-flex h-7 items-center gap-1 rounded-md px-2 text-sm hover:bg-accent disabled:pointer-events-none disabled:opacity-40'
@@ -44,16 +48,20 @@ export function StandardBar({
   const keep = (e: React.MouseEvent) => e.preventDefault()
   return (
     <div className="flex h-9 shrink-0 items-center gap-1 border-b border-rule/60 text-sm">
-      <button
-        type="button"
-        className={button}
-        onMouseDown={keep}
-        onClick={onAdd}
-      >
-        <PlusIcon className="size-4" />
-        {addLabel}
-      </button>
-      <span className="mx-1 h-4 w-px bg-rule" />
+      {onAdd && (
+        <>
+          <button
+            type="button"
+            className={button}
+            onMouseDown={keep}
+            onClick={onAdd}
+          >
+            <PlusIcon className="size-4" />
+            {addLabel}
+          </button>
+          <span className="mx-1 h-4 w-px bg-rule" />
+        </>
+      )}
       <button
         type="button"
         className={button}
@@ -106,6 +114,16 @@ export function StandardBar({
       <span className="ml-auto px-2 text-xs text-muted-foreground">
         {savedAt ? '變更已自動儲存' : ''}
       </span>
+      <button
+        type="button"
+        className={button}
+        onMouseDown={keep}
+        onClick={onHelp}
+        title="滑鼠和按鍵的用法"
+      >
+        <KeyboardIcon className="size-4" />
+        快捷鍵
+      </button>
     </div>
   )
 }

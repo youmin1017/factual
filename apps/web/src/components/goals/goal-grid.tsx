@@ -1,6 +1,16 @@
 import { CheckIcon, LinkIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
+import { StandardBar } from '#/components/standard-bar'
+import { Checkbox } from '#/components/ui/checkbox'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuShortcut,
+  ContextMenuTrigger,
+} from '#/components/ui/context-menu'
 import { api } from '#/lib/api'
 import { errorCodeMessage } from '#/lib/apiError'
 import { commandsOf } from '#/lib/commands'
@@ -11,12 +21,14 @@ import {
   etaText,
   goalCategories,
   goalCellText,
+  goalCells,
   goalColumns,
   goalFigures,
   goalLabels,
   goalPatch,
   goalProblemColumn,
   goalStatus,
+  goalsFromCells,
   kindLabels,
   newGoalRow,
   parseKind,
@@ -28,17 +40,21 @@ import {
 } from '#/lib/goals'
 import { formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
+import { useStandardMode } from '#/lib/preferences'
 import {
   findCategory,
   formatDate,
   isoDate,
   parseDate,
+  parseTsv,
   problemMessages,
   rankCell,
+  toTsv,
 } from '#/lib/register'
+import { plainWords, rebaseLines } from '#/lib/standard'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
-import { KeyHelp, goalKeys } from '../register/key-help'
+import { KeyHelp, goalKeys, goalStandard } from '../register/key-help'
 import { useKeyFeed } from '../register/use-key-feed'
 import type {
   Goal,
@@ -59,6 +75,8 @@ import type { Suggestion } from '../register/cell-editor'
 
 const ROW_HEIGHT = 32
 const GUTTER = 28
+/** Standard mode's gutter: a tick box beside the marker (ADR-155). */
+const STANDARD_GUTTER = 52
 const widths: Record<GoalColumn, number> = {
   name: 150,
   category: 128,
@@ -94,12 +112,12 @@ interface Layout {
   width: number
 }
 
-function layoutOf(room: number): Layout {
-  const least = goalColumns.reduce((sum, c) => sum + widths[c], GUTTER)
+function layoutOf(room: number, gutter: number): Layout {
+  const least = goalColumns.reduce((sum, c) => sum + widths[c], gutter)
   const extra = Math.max(0, room - least)
   const lefts = {} as Record<GoalColumn, number>
   const sized = {} as Record<GoalColumn, number>
-  let x = GUTTER
+  let x = gutter
   for (const c of goalColumns) {
     sized[c] = widths[c] + Math.floor(extra * (stretch[c] ?? 0))
     lefts[c] = x
@@ -108,7 +126,7 @@ function layoutOf(room: number): Layout {
   return {
     lefts,
     widths: sized,
-    template: `${GUTTER}px ${goalColumns.map((c) => `${sized[c]}px`).join(' ')}`,
+    template: `${gutter}px ${goalColumns.map((c) => `${sized[c]}px`).join(' ')}`,
     width: x,
   }
 }
@@ -123,6 +141,18 @@ interface Message {
 interface Range {
   from: number
   to: number
+}
+
+/** A left click on a cell, and the keys held. */
+interface Click {
+  /** A double click. */
+  enter: boolean
+  /** Shift held. */
+  extend: boolean
+  /** Ctrl or ⌘ held. */
+  toggle: boolean
+  x: number
+  y: number
 }
 
 /** A line's state: its content, or only its place in the priority. */
@@ -192,12 +222,13 @@ function initialRows(goals: Array<Goal>, draft: Draft | null): Array<GoalRow> {
   const at = new Map(saved.map((r, i) => [r.id, i]))
   const fresh: Array<GoalRow> = []
   for (const d of draft.rows) {
-    if (!d.base) {
-      fresh.push(d)
+    const i = at.get(d.id)
+    // A new line is laid over its saved self once it has one (standard
+    // mode saves as it goes, ADR-155, and it may have changed meanwhile).
+    if (i === undefined) {
+      if (!d.base) fresh.push(d)
       continue
     }
-    const i = at.get(d.id)
-    if (i === undefined) continue
     saved[i] = { ...d, base: saved[i].base }
   }
   const place = new Map(draft.order.map((id, i) => [id, i]))
@@ -227,7 +258,12 @@ export function GoalGrid({
 }: Props) {
   const key = draftKey(budgetId)
   const [room, setRoom] = useState(0)
-  const layout = layoutOf(room)
+  /**
+   * Standard mode (ADR-155): a click edits, lines are ticked, a context
+   * menu acts on them, and each change is saved as it is made.
+   */
+  const standard = useStandardMode()
+  const layout = layoutOf(room, standard ? STANDARD_GUTTER : GUTTER)
   const columns = goalColumns
   const [rows, setRows] = useState<Array<GoalRow>>(() =>
     initialRows(list.goals, readDraft(key)),
@@ -246,6 +282,15 @@ export function GoalGrid({
   const [anchor, setAnchor] = useState(0)
   const [bulk, setBulk] = useState(false)
   const [help, setHelp] = useState(false)
+  /** The ticked lines, by id (standard mode). */
+  const [ticked, setTicked] = useState<Set<string>>(new Set())
+  /** Where a click opened the cell editor, for its caret. */
+  const [caretPoint, setCaretPoint] = useState<{
+    x: number
+    y: number
+  } | null>(null)
+  /** Standard mode: when the changes were last saved by themselves. */
+  const [savedAt, setSavedAt] = useState<number | null>(null)
 
   const gridRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -258,8 +303,17 @@ export function GoalGrid({
   const yanked = useRef<Array<GoalRow>>([])
   const lastChange = useRef<{ op: 'd' | 'p' | 'P'; lines: number } | null>(null)
   const lastVisual = useRef<{ anchor: number; row: number } | null>(null)
-  const commandRange = useRef<Range | null>(null)
+  /** The lines a command typed from visual mode, or on ticked lines, acts on. */
+  const commandIds = useRef<Array<string> | null>(null)
   const opened = useRef<{ id: string; from: typeof cursor } | null>(null)
+  /** The line a Shift-click ticks from. */
+  const tickFrom = useRef(0)
+  /** The changes the last automatic save tried, not tried again unchanged. */
+  const tried = useRef('')
+  /** The text the last copy put on the clipboard, to paste the lines themselves. */
+  const copiedText = useRef('')
+  /** The rows as they are now, for a save that ends later. */
+  const latest = useRef(rows)
 
   const now = new Date()
   const today = isoDate(now)
@@ -290,8 +344,8 @@ export function GoalGrid({
       : null
 
   useEffect(() => {
-    setEditorStatus({ mode, dirty })
-  }, [mode, dirty])
+    setEditorStatus({ mode, dirty, standard })
+  }, [mode, dirty, standard])
   useEffect(() => () => setEditorStatus(null), [])
   useEffect(() => {
     const unsaved = rows.some(
@@ -312,6 +366,26 @@ export function GoalGrid({
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
+  useEffect(() => {
+    latest.current = rows
+  }, [rows])
+
+  // Standard mode saves as it goes (ADR-155): a change, a new place in the
+  // priority included, is saved as soon as no cell is being typed in (the
+  // line being typed in waits). The same changes are not tried twice.
+  useEffect(() => {
+    if (!standard || saving || mode === 'command') return
+    const except = mode === 'insert' ? (current?.id ?? null) : null
+    const waiting = rows.filter(
+      (r, i) => states[i] !== 'clean' && r.id !== except,
+    )
+    if (waiting.length === 0) return
+    const signature = JSON.stringify([waiting, rows.map((r) => r.id)])
+    if (signature === tried.current) return
+    tried.current = signature
+    void save(except)
+  })
+
   useEffect(() => {
     const el = scrollRef.current
     if (!el) return
@@ -364,20 +438,30 @@ export function GoalGrid({
     const prev = history.current.undo.pop()
     if (!prev) return say('已經是最早的狀態')
     history.current.redo.push(rows)
-    setRows(prev)
-    setCursor((c) => ({ ...c, row: clamp(c.row, prev.length) }))
+    // Standard mode saved as it went: the step is laid over what is saved.
+    const back = standard ? rebaseLines(prev, rows) : prev
+    if (standard) say('已復原')
+    setRows(back)
+    setCursor((c) => ({ ...c, row: clamp(c.row, back.length) }))
   }
 
   function redo() {
     const next = history.current.redo.pop()
     if (!next) return say('已經是最新的狀態')
     history.current.undo.push(rows)
-    setRows(next)
-    setCursor((c) => ({ ...c, row: clamp(c.row, next.length) }))
+    const forth = standard ? rebaseLines(next, rows) : next
+    if (standard) say('已重做')
+    setRows(forth)
+    setCursor((c) => ({ ...c, row: clamp(c.row, forth.length) }))
   }
 
   function say(text: string, tone: Message['tone'] = 'info') {
-    setMessage({ text, tone })
+    setMessage({ text: standard ? plainWords(text) : text, tone })
+  }
+
+  /** The Vim wording of a message, or standard mode's (ADR-155). */
+  function tell(vim: string, plain: string, tone: Message['tone'] = 'info') {
+    setMessage({ text: standard ? plain : vim, tone })
   }
 
   function clamp(row: number, length = rows.length) {
@@ -395,6 +479,23 @@ export function GoalGrid({
     return rows.slice(from, to + 1).map((r) => r.id)
   }
 
+  /** The lines of `ids`, in the grid's order. */
+  function linesOf(ids: Array<string>): Array<GoalRow> {
+    const set = new Set(ids)
+    return rows.filter((r) => set.has(r.id))
+  }
+
+  /**
+   * What an action acts on (ADR-154): the ticked lines (standard mode),
+   * else the visual selection, else the cursor's line.
+   */
+  function targetIds(): Array<string> {
+    if (standard && ticked.size > 0)
+      return rows.filter((r) => ticked.has(r.id)).map((r) => r.id)
+    if (selection) return idsIn(selection)
+    return current ? [current.id] : []
+  }
+
   // ---------- line commands
 
   function openRow(at: number) {
@@ -407,6 +508,7 @@ export function GoalGrid({
     setPick(0)
     setNavigated(false)
     setBulk(false)
+    setCaretPoint(null)
     setMode('insert')
     say('輸入名稱，例如：羽球拍、日本旅遊、備用金；Tab 到下一欄')
   }
@@ -434,42 +536,171 @@ export function GoalGrid({
    * priority, `ddkP` one up. Unsaved lines are removed. `dd` on lines
    * already marked takes the mark off.
    */
-  function deleteRange({ from, to }: Range) {
-    const targets = rows.slice(from, to + 1)
-    if (targets.length === 0) return
+  // ---------- operations on lines by id (ADR-154): the Vim keys and the
+  // standard layer both call these
+
+  /**
+   * Lines leave their place as in Vim: saved goals go to the bottom,
+   * marked deleted, and stay in the register for `p`; unsaved ones are
+   * removed. Lines already marked have the mark taken off. False when
+   * nothing was done.
+   */
+  function deleteLines(ids: Array<string>): boolean {
+    const targets = linesOf(ids)
+    if (targets.length === 0) return false
     const restore = targets.every((t) => t.deleted)
-    const ids = new Set(targets.map((t) => t.id))
-    lastChange.current = { op: 'd', lines: to - from + 1 }
+    const gone = new Set(targets.map((t) => t.id))
+    setTicked(new Set())
     if (restore) {
-      change(rows.map((r) => (ids.has(r.id) ? { ...r, deleted: false } : r)))
-      return say(`已取消 ${ids.size} 個目標的刪除標記`)
+      change(rows.map((r) => (gone.has(r.id) ? { ...r, deleted: false } : r)))
+      say(`已取消 ${gone.size} 個目標的刪除標記`)
+      return true
     }
     yanked.current = targets.map((r) => ({ ...r, deleted: false }))
+    const first = rows.findIndex((r) => gone.has(r.id))
     const marked = targets
       .filter((t) => t.base)
       .map((t) => ({ ...t, deleted: true }))
-    const next = [...rows.filter((r) => !ids.has(r.id)), ...marked]
+    const next = [...rows.filter((r) => !gone.has(r.id)), ...marked]
     change(next)
-    setCursor((c) => ({ ...c, row: clamp(from, next.length) }))
-    say(
+    setCursor((c) => ({ ...c, row: clamp(first, next.length) }))
+    tell(
       marked.length > 0
         ? `已標記刪除 ${marked.length} 個目標，移到最下面（:w 儲存後才會刪除）；p 貼回別處就是調整優先序，u 可以復原`
         : `已移除 ${targets.length} 個未儲存的目標，u 可以復原，p 可以貼上`,
+      `已刪除 ${targets.length} 個目標，Ctrl-Z 可以復原`,
     )
+    return true
+  }
+
+  function deleteRange(range: Range) {
+    if (deleteLines(idsIn(range)))
+      lastChange.current = { op: 'd', lines: range.to - range.from + 1 }
+  }
+
+  /** Keeps copies of the lines for `p` (new goals when pasted). */
+  function yankLines(ids: Array<string>): Array<GoalRow> {
+    const picked = linesOf(ids)
+    if (picked.length === 0) return []
+    // Copies are new goals; only a deleted goal is put back as itself.
+    yanked.current = picked.map((r) => ({ ...r, deleted: false, base: null }))
+    say(`已複製 ${picked.length} 個目標（p 貼上）`)
+    return picked
   }
 
   function yank(range: Range) {
-    const picked = rows.slice(range.from, range.to + 1)
+    if (yankLines(idsIn(range)).length > 0)
+      setCursor((c) => ({ ...c, row: range.from }))
+  }
+
+  /** Copies the lines to the clipboard as spreadsheet text, and keeps them. */
+  function copyLines(ids: Array<string>, clipboard?: DataTransfer) {
+    const picked = yankLines(ids)
     if (picked.length === 0) return
-    // Copies are new goals; only a deleted goal is put back as itself.
-    yanked.current = picked.map((r) => ({ ...r, deleted: false, base: null }))
-    setCursor((c) => ({ ...c, row: range.from }))
-    say(`已複製 ${picked.length} 個目標（p 貼上）`)
+    const text = toTsv(goalCells(picked, ctx))
+    copiedText.current = text
+    if (clipboard) clipboard.setData('text/plain', text)
+    else
+      navigator.clipboard
+        .writeText(text)
+        .catch(() => say('無法寫入剪貼簿', 'error'))
+  }
+
+  /** Puts copies of the lines right after the last of them (Ctrl-D). */
+  function duplicateLines(ids: Array<string>) {
+    const picked = linesOf(ids).filter((r) => !r.deleted)
+    if (picked.length === 0) return say('沒有可以複製的目標')
+    const copies = picked.map((r) => ({
+      ...r,
+      id: crypto.randomUUID(),
+      base: null,
+      achieved: false,
+    }))
+    const last = rows.indexOf(picked[picked.length - 1])
+    change(rows.toSpliced(last + 1, 0, ...copies))
+    setCursor((c) => ({ ...c, row: last + 1 }))
+    setTicked(new Set())
+    say(`已複製成 ${copies.length} 個新的目標（u 可以復原）`)
+  }
+
+  /**
+   * Moves the lines one place up or down the priority, together (standard
+   * mode's way to what `ddp` and `ddkP` do).
+   */
+  function moveLines(ids: Array<string>, step: -1 | 1) {
+    const chosen = new Set(
+      linesOf(ids)
+        .filter((r) => !r.deleted)
+        .map((r) => r.id),
+    )
+    if (chosen.size === 0) return
+    const next = [...rows]
+    // Up from the top, down from the bottom, so a block keeps together.
+    const indices = [...next.keys()]
+    const order = step < 0 ? indices : indices.toReversed()
+    let moved = false
+    for (const i of order) {
+      const j = i + step
+      const there = next.at(j)
+      if (!chosen.has(next[i].id) || j < 0 || !there) continue
+      if (chosen.has(there.id) || there.deleted) continue
+      next[j] = next[i]
+      next[i] = there
+      moved = true
+    }
+    if (!moved) return say(step < 0 ? '已經是最優先的了' : '已經是最後面的了')
+    change(next)
+    const at = next.findIndex((r) => r.id === current?.id)
+    if (at >= 0) setCursor((c) => ({ ...c, row: at }))
+    say(step < 0 ? '優先序往前了' : '優先序往後了')
+  }
+
+  /**
+   * Pastes spreadsheet lines as new goals after the cursor's line
+   * (`goalsFromCells`); the page's own copy pastes the lines themselves.
+   */
+  function pasteText(text: string) {
+    if (text === copiedText.current && yanked.current.length > 0)
+      return paste(true)
+    const { rows: made, problems: bad } = goalsFromCells(
+      parseTsv(text),
+      ctx,
+      envelopes,
+      today,
+      () => newGoalRow(crypto.randomUUID(), null),
+    )
+    const note = bad.length
+      ? `；第 ${bad.map((b) => b.line).join('、')} 行沒有貼上（${bad[0].message}）`
+      : ''
+    if (made.length === 0)
+      return say(
+        bad.length ? `沒有貼上${note.slice(1)}` : '剪貼簿裡沒有目標',
+        'error',
+      )
+    const index = rows.length === 0 ? 0 : cursor.row + 1
+    change(rows.toSpliced(index, 0, ...made))
+    setCursor((c) => ({ ...c, row: index }))
+    say(
+      `已貼上 ${made.length} 個目標${note}（u 可以復原）`,
+      bad.length ? 'error' : 'info',
+    )
+  }
+
+  /** 貼上 from the menu: the clipboard when it may be read, else the lines copied here. */
+  async function pasteFromMenu() {
+    try {
+      pasteText(await navigator.clipboard.readText())
+    } catch {
+      paste(true)
+    }
   }
 
   function paste(after: boolean) {
     if (yanked.current.length === 0) {
-      return say('還沒有複製任何目標（yy，或 V 選取後按 y）')
+      return tell(
+        '還沒有複製任何目標（yy，或 V 選取後按 y）',
+        '還沒有複製任何目標：先勾選或在一行上按右鍵複製',
+      )
     }
     // A goal marked deleted in this buffer moves to the cursor; anything
     // else becomes a new goal.
@@ -505,10 +736,12 @@ export function GoalGrid({
     paste(last.op === 'p')
   }
 
-  function setFlag(range: Range, flag: 'achieved' | 'archived', on: boolean) {
-    const n = patchRows(idsIn(range), (r) =>
-      r.deleted ? null : { [flag]: on },
-    )
+  function setFlag(
+    ids: Array<string>,
+    flag: 'achieved' | 'archived',
+    on: boolean,
+  ) {
+    const n = patchRows(ids, (r) => (r.deleted ? null : { [flag]: on }))
     const word = flag === 'achieved' ? '達成' : '封存'
     say(
       n === 0
@@ -521,16 +754,14 @@ export function GoalGrid({
     )
   }
 
-  function setWait(range: Range, arg: string) {
+  function setWait(ids: Array<string>, arg: string) {
     const days = arg === '' ? 30 : Number(arg)
     if (!Number.isInteger(days) || days < 0 || days > 3650)
       return say('冷靜期是 0 到 3650 天，例如 :wait 30', 'error')
     const until = new Date(now)
     until.setDate(until.getDate() + days)
     const date = days === 0 ? null : isoDate(until)
-    const n = patchRows(idsIn(range), (r) =>
-      r.deleted ? null : { waitUntil: date },
-    )
+    const n = patchRows(ids, (r) => (r.deleted ? null : { waitUntil: date }))
     say(
       n === 0
         ? '沒有改變'
@@ -620,7 +851,10 @@ export function GoalGrid({
   // ---------- cells
 
   function editable(row: GoalRow, col: GoalColumn): string | null {
-    if (row.deleted) return '這個目標已標記刪除，按 u 復原或 dd 取消'
+    if (row.deleted)
+      return standard
+        ? '這個目標已刪除，按 Ctrl-Z 復原'
+        : '這個目標已標記刪除，按 u 復原或 dd 取消'
     if (derivedColumns.has(col)) {
       return {
         saved: '已存是從預算的餘額依優先序分來的：到預算頁分配',
@@ -714,26 +948,29 @@ export function GoalGrid({
     return next
   }
 
-  function finishCell(move: 'stay' | 'next' | 'prev'): void {
+  /** Keeps the cell and goes on; false when what was typed cannot be kept. */
+  function finishCell(move: 'stay' | 'next' | 'prev'): boolean {
     const row = commitCell(chosenText())
-    if (!row) return
+    if (!row) return false
     if (move === 'stay' || bulk) {
       setMode('normal')
-      return
+      return true
     }
     let col = cursor.col
     for (;;) {
       col += move === 'next' ? 1 : -1
       if (col < 0 || col >= columns.length) {
         setMode('normal')
-        return
+        return true
       }
       if (!editable(row, columns[col])) break
     }
     setCursor((c) => ({ ...c, col }))
     setEdit(goalCellText(row, columns[col], ctx))
+    setCaretPoint(null)
     setPick(0)
     setNavigated(false)
+    return true
   }
 
   // ---------- saving
@@ -744,22 +981,43 @@ export function GoalGrid({
     return known === '發生未知錯誤' ? fallback : known
   }
 
-  async function save(): Promise<boolean> {
+  /**
+   * Saves the buffer (:w). Standard mode saves as it goes (ADR-155): it
+   * leaves out `except`, the line being typed in, and lines with problems,
+   * which wait until they are fixed, as does anything changed meanwhile.
+   */
+  async function save(except: string | null = null): Promise<boolean> {
     const found = new Map<string, GoalProblem>()
     for (const [i, row] of rows.entries()) {
+      if (row.id === except) continue
       if (states[i] === 'clean' || states[i] === 'moved') continue
       const p = validateGoal(row, envelopes)
       if (p) found.set(row.id, p)
     }
-    if (found.size > 0) return reportProblems(found)
+    if (found.size > 0) {
+      reportProblems(found)
+      if (!standard) return false
+    }
+    const held = (r: GoalRow) => r.id === except || found.has(r.id)
     const upserts = rows
-      .filter((_, i) => states[i] !== 'clean' && states[i] !== 'deleted')
+      .filter(
+        (r, i) => !held(r) && states[i] !== 'clean' && states[i] !== 'deleted',
+      )
       .map((r) => toGoalInput(r, places.get(r.id) ?? 0))
-    const deletes = rows.filter((r) => r.deleted && r.base).map((r) => r.id)
+    const deletes = rows
+      .filter((r) => !held(r) && r.deleted && r.base)
+      .map((r) => r.id)
     if (upserts.length === 0 && deletes.length === 0) {
-      say('沒有需要儲存的變更')
+      if (found.size > 0) return false
+      if (!standard) say('沒有需要儲存的變更')
       return true
     }
+    // What was sent, to tell it from what changed while it was out.
+    const sent = new Map(
+      rows
+        .filter((r, i) => !held(r) && states[i] !== 'clean')
+        .map((r) => [r.id, JSON.stringify(r)]),
+    )
     setSaving(true)
     try {
       const { data, error, response } = await api.POST(
@@ -781,6 +1039,30 @@ export function GoalGrid({
         return false
       }
       const fresh = await reload()
+      if (standard) {
+        // Lines still unsaved (the one typed in, those with problems, and
+        // any changed meanwhile) are laid over what was saved, in the
+        // page's order; undo keeps working (rebaseLines).
+        const lines = latest.current
+        const left = lines.filter(
+          (r) =>
+            goalStatus(r) !== 'clean' && sent.get(r.id) !== JSON.stringify(r),
+        )
+        const next = initialRows(fresh.goals, {
+          version: DRAFT_VERSION,
+          rows: left,
+          order: lines.map((r) => r.id),
+        })
+        setRows(next)
+        setProblems(found)
+        setCursor((c) => {
+          const at = lines[c.row]?.id
+          const i = next.findIndex((r) => r.id === at)
+          return { ...c, row: i >= 0 ? i : clamp(c.row, next.length) }
+        })
+        setSavedAt(Date.now())
+        return true
+      }
       const next = fresh.goals.map(rowFromGoal)
       writeDraft(key, null)
       history.current = { undo: [], redo: [] }
@@ -801,6 +1083,15 @@ export function GoalGrid({
     setProblems(found)
     const first = rows.findIndex((r) => found.has(r.id))
     const p = found.get(rows[first]?.id ?? '')
+    // Standard mode saved by itself: the problem stays on its line, the
+    // cursor where the user went.
+    if (standard) {
+      say(
+        `${found.size} 個目標還沒儲存：${p?.message ?? ''}（改好就會儲存）`,
+        'error',
+      )
+      return false
+    }
     if (first >= 0) {
       const col = p?.field ? columns.indexOf(p.field) : -1
       setCursor({ row: first, col: col >= 0 ? col : cursor.col })
@@ -820,8 +1111,8 @@ export function GoalGrid({
 
   async function runCommand(raw: string) {
     const cmd = raw.trim()
-    const range = commandRange.current ?? { from: cursor.row, to: cursor.row }
-    commandRange.current = null
+    const ids = commandIds.current ?? (current ? [current.id] : [])
+    commandIds.current = null
     setMode('normal')
     setCommand('')
     const [name, ...rest] = cmd.split(/\s+/)
@@ -842,11 +1133,11 @@ export function GoalGrid({
     } else if (cmd === 'e!') {
       discard()
     } else if (name === 'done' || name === 'undone') {
-      setFlag(range, 'achieved', name === 'done')
+      setFlag(ids, 'achieved', name === 'done')
     } else if (name === 'archive' || name === 'unarchive') {
-      setFlag(range, 'archived', name === 'archive')
+      setFlag(ids, 'archived', name === 'archive')
     } else if (name === 'wait') {
-      setWait(range, arg)
+      setWait(ids, arg)
     } else if (name === 'open') {
       openLink()
     } else if (/^winc(md)? [hjkl]$/.test(cmd)) {
@@ -941,7 +1232,7 @@ export function GoalGrid({
       case ':':
         return done(() => {
           if (visual && selection) {
-            commandRange.current = selection
+            commandIds.current = idsIn(selection)
             endVisual()
           }
           setCommand('')
@@ -1091,13 +1382,13 @@ export function GoalGrid({
         return true
       case '<Esc>':
       case '<C-c>':
-        commandRange.current = null
+        commandIds.current = null
         setMode('normal')
         setCommand('')
         return true
       case '<BS>':
         if (command !== '') return false
-        commandRange.current = null
+        commandIds.current = null
         setMode('normal')
         return true
       default:
@@ -1107,6 +1398,349 @@ export function GoalGrid({
         }
         return false
     }
+  }
+
+  // ---------- standard mode (ADR-155): pointer and ordinary keys
+
+  function tickRange(from: number, to: number) {
+    const lo = clamp(Math.min(from, to))
+    const hi = clamp(Math.max(from, to))
+    setTicked(new Set(rows.slice(lo, hi + 1).map((r) => r.id)))
+  }
+
+  function toggleTick(index: number) {
+    const row = rows.at(index)
+    if (!row) return
+    const next = new Set(ticked)
+    if (next.has(row.id)) next.delete(row.id)
+    else next.add(row.id)
+    setTicked(next)
+    tickFrom.current = index
+  }
+
+  /** Keeps what is typed in the cell; false when it cannot be kept. */
+  function leaveCell(): boolean {
+    if (mode !== 'insert') return true
+    if (!commitCell(chosenText())) return false
+    setMode('normal')
+    return true
+  }
+
+  /** A click on a cell. */
+  function pickCell(index: number, col: number, click: Click) {
+    if (standard) {
+      if (!leaveCell()) return
+      setCursor({ row: index, col })
+      if (click.extend) return tickRange(tickFrom.current, index)
+      if (click.toggle) return toggleTick(index)
+      tickFrom.current = index
+      // A click edits the cell at once, the caret where it was; the
+      // derived columns only say what they are.
+      const row = rows.at(index)
+      const reason = row ? editable(row, columns[col]) : null
+      if (reason) return say(reason)
+      setCaretPoint({ x: click.x, y: click.y })
+      startInsertAt(index, col)
+      return
+    }
+    if (mode === 'insert' && !commitCell(edit)) return
+    if (click.extend) {
+      if (mode !== 'visual') setAnchor(cursor.row)
+      setMode('visual')
+      setCursor({ row: index, col })
+      gridRef.current?.focus({ preventScroll: true })
+      return
+    }
+    if (mode === 'visual') endVisual()
+    setMode('normal')
+    setCursor({ row: index, col })
+    if (click.enter) startInsertAt(index, col)
+  }
+
+  /** Starts editing the cursor's cell from the keyboard. */
+  function editHere(first?: string) {
+    setCaretPoint(null)
+    startInsertAt(cursor.row, cursor.col, first !== undefined)
+    if (first !== undefined) setEdit(first)
+  }
+
+  /** Ordinary keys on the grid in standard mode; false leaves them to the browser. */
+  function standardKey(e: React.KeyboardEvent): boolean {
+    const ctrl = e.ctrlKey || e.metaKey
+    const page = Math.max(
+      1,
+      Math.floor((scrollRef.current?.clientHeight ?? 320) / ROW_HEIGHT),
+    )
+    const step = (to: number) => {
+      if (e.shiftKey) tickRange(tickFrom.current, to)
+      else tickFrom.current = clamp(to)
+      moveTo(to, cursor.col)
+    }
+    if (ctrl) {
+      switch (e.key.toLowerCase()) {
+        case 'z':
+          if (e.shiftKey) redo()
+          else undo()
+          return true
+        case 'y':
+          redo()
+          return true
+        case 'a':
+          setTicked(new Set(rows.map((r) => r.id)))
+          return true
+        case 's':
+          tried.current = ''
+          void save()
+          return true
+        // Ctrl-C and Ctrl-V are the copy and paste events' (onCopy, onPaste).
+        case 'd':
+          duplicateLines(targetIds())
+          return true
+        case 'home':
+          moveTo(0, cursor.col)
+          return true
+        case 'end':
+          moveTo(rows.length - 1, cursor.col)
+          return true
+        default:
+          return false
+      }
+    }
+    // Alt-↑ and Alt-↓ move lines in the priority.
+    if (e.altKey) {
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        moveLines(targetIds(), e.key === 'ArrowUp' ? -1 : 1)
+        return true
+      }
+      return false
+    }
+    switch (e.key) {
+      case 'ArrowDown':
+        step(cursor.row + 1)
+        return true
+      case 'ArrowUp':
+        step(cursor.row - 1)
+        return true
+      case 'ArrowRight':
+        moveTo(cursor.row, cursor.col + 1)
+        return true
+      case 'ArrowLeft':
+        moveTo(cursor.row, cursor.col - 1)
+        return true
+      case 'Tab':
+        moveTo(cursor.row, cursor.col + (e.shiftKey ? -1 : 1))
+        return true
+      case 'Home':
+        moveTo(cursor.row, 0)
+        return true
+      case 'End':
+        moveTo(cursor.row, columns.length - 1)
+        return true
+      case 'PageDown':
+        moveTo(cursor.row + page, cursor.col)
+        return true
+      case 'PageUp':
+        moveTo(cursor.row - page, cursor.col)
+        return true
+      case 'Enter':
+      case 'F2':
+        editHere()
+        return true
+      case ' ':
+        toggleTick(cursor.row)
+        return true
+      case 'Delete':
+      case 'Backspace':
+        deleteLines(targetIds())
+        return true
+      case 'Escape':
+        setTicked(new Set())
+        setMessage(null)
+        return true
+      case ':':
+        // The command line stays in standard mode, on the ticked lines.
+        commandIds.current = ticked.size > 0 ? targetIds() : null
+        setCommand('')
+        setMode('command')
+        return true
+    }
+    // Typing a character edits the cell, starting with it.
+    if ([...e.key].length === 1) {
+      editHere(e.key)
+      return true
+    }
+    return false
+  }
+
+  /** Keys in the cell editor in standard mode. */
+  function standardEditKey(e: React.KeyboardEvent): boolean {
+    const options = suggestions()
+    const ctrl = e.ctrlKey || e.metaKey
+    if (ctrl && e.key.toLowerCase() === 's') {
+      if (finishCell('stay')) {
+        tried.current = ''
+        void save()
+      }
+      return true
+    }
+    if (ctrl || e.altKey) return false
+    switch (e.key) {
+      case 'ArrowDown':
+      case 'ArrowUp': {
+        const down = e.key === 'ArrowDown'
+        // In a list: its options; otherwise the line below or above.
+        if (options.length > 0) return runInsert(down ? '<Down>' : '<Up>')
+        if (finishCell('stay')) moveTo(cursor.row + (down ? 1 : -1), cursor.col)
+        return true
+      }
+      case 'Tab':
+        finishCell(e.shiftKey ? 'prev' : 'next')
+        return true
+      // Enter keeps the cell and goes to the line below, as a spreadsheet.
+      case 'Enter':
+        if (finishCell('stay') && !bulk) moveTo(cursor.row + 1, cursor.col)
+        return true
+      // Esc gives the cell up.
+      case 'Escape':
+        return runInsert('<C-c>')
+    }
+    return false
+  }
+
+  /** The context menu opens on a line: on the ticked ones if it is one of them. */
+  function onContextLine(e: React.MouseEvent) {
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-row-id]')
+    const index = el ? rows.findIndex((r) => r.id === el.dataset.rowId) : -1
+    if (index < 0) return
+    if (mode === 'insert' && !leaveCell()) return
+    if (standard) {
+      if (!ticked.has(rows[index].id)) setTicked(new Set())
+    } else if (mode === 'visual') {
+      // On the selection the menu acts on it; elsewhere on that line alone.
+      if (selection && index >= selection.from && index <= selection.to) return
+      endVisual()
+    }
+    const col = Number(
+      (e.target as HTMLElement).closest<HTMLElement>('[data-col]')?.dataset.col,
+    )
+    setCursor((c) => ({ row: index, col: Number.isNaN(col) ? c.col : col }))
+  }
+
+  /** A `:` command from the menu, on what the menu acts on. */
+  function menuCommand(name: string, args = '') {
+    commandIds.current = targetIds()
+    if (args) {
+      setCommand(`${name} ${args}`)
+      setMode('command')
+      return
+    }
+    void runCommand(name)
+  }
+
+  /** The context menu's items, on what `targetIds()` names. */
+  function lineMenu() {
+    const ids = targetIds()
+    const chosen = linesOf(ids)
+    const n = chosen.length
+    const live = chosen.filter((r) => !r.deleted)
+    const one = n === 1 ? chosen[0] : null
+    // A menu action ends a visual selection, as its key would.
+    const act = (run: () => unknown) => () => {
+      if (mode === 'visual') endVisual()
+      void run()
+    }
+    const keys = (vim: string, plain?: string) => {
+      const label = standard ? plain : vim
+      return label ? <ContextMenuShortcut>{label}</ContextMenuShortcut> : null
+    }
+    const count = n > 1 ? ` ${n} 個` : ''
+    return (
+      <ContextMenuContent
+        className="w-60"
+        onCloseAutoFocus={(e) => {
+          e.preventDefault()
+          if (mode !== 'insert' && mode !== 'command')
+            gridRef.current?.focus({ preventScroll: true })
+        }}
+      >
+        <ContextMenuItem
+          disabled={n === 0}
+          onSelect={act(() => copyLines(ids))}
+        >
+          複製{count}
+          {keys('yy', 'Ctrl-C')}
+        </ContextMenuItem>
+        <ContextMenuItem onSelect={act(pasteFromMenu)}>
+          貼上{keys('p', 'Ctrl-V')}
+        </ContextMenuItem>
+        <ContextMenuItem
+          disabled={live.length === 0}
+          onSelect={act(() => duplicateLines(ids))}
+        >
+          複製成新目標{keys('yyp', 'Ctrl-D')}
+        </ContextMenuItem>
+        <ContextMenuItem
+          onSelect={act(() => openRow(rows.length === 0 ? 0 : cursor.row + 1))}
+        >
+          新增目標{keys('o')}
+        </ContextMenuItem>
+        {live.length > 0 && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem onSelect={act(() => moveLines(ids, -1))}>
+              優先序往前{keys('ddkP', 'Alt-↑')}
+            </ContextMenuItem>
+            <ContextMenuItem onSelect={act(() => moveLines(ids, 1))}>
+              優先序往後{keys('ddp', 'Alt-↓')}
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+            {live.every((r) => r.achieved) ? (
+              <ContextMenuItem onSelect={act(() => menuCommand('undone'))}>
+                取消達成{count}
+                {keys(':undone')}
+              </ContextMenuItem>
+            ) : (
+              <ContextMenuItem onSelect={act(() => menuCommand('done'))}>
+                標記達成{count}
+                {keys(':done')}
+              </ContextMenuItem>
+            )}
+            {live.every((r) => r.archived) ? (
+              <ContextMenuItem onSelect={act(() => menuCommand('unarchive'))}>
+                取消封存{count}
+                {keys(':unarchive')}
+              </ContextMenuItem>
+            ) : (
+              <ContextMenuItem onSelect={act(() => menuCommand('archive'))}>
+                封存{count}
+                {keys(':archive')}
+              </ContextMenuItem>
+            )}
+            <ContextMenuItem onSelect={act(() => menuCommand('wait', '30'))}>
+              冷靜期…{keys(':wait')}
+            </ContextMenuItem>
+          </>
+        )}
+        {one?.url && (
+          <ContextMenuItem onSelect={act(openLink)}>
+            打開連結{keys('gx')}
+          </ContextMenuItem>
+        )}
+        {n > 0 && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem
+              variant={live.length === 0 ? 'default' : 'destructive'}
+              onSelect={act(() => deleteLines(ids))}
+            >
+              {live.length === 0 ? '取消刪除' : '刪除'}
+              {count}
+              {keys('dd', 'Delete')}
+            </ContextMenuItem>
+          </>
+        )}
+      </ContextMenuContent>
+    )
   }
 
   const feed = useKeyFeed(keymap, 'goals', (k) => {
@@ -1176,6 +1810,37 @@ export function GoalGrid({
         − 基本額與排程 <span className="amount">{money(list.baseTargets)}</span>
         ）· 目標本月共要 <span className="amount">{money(summary.asks)}</span>
       </p>
+      {standard && (
+        <StandardBar
+          onHelp={() => setHelp(true)}
+          addLabel="新增目標"
+          onAdd={() => {
+            if (leaveCell()) openRow(rows.length === 0 ? 0 : cursor.row + 1)
+          }}
+          onUndo={undo}
+          onRedo={redo}
+          canUndo={history.current.undo.length > 0}
+          canRedo={history.current.redo.length > 0}
+          ticked={ticked.size}
+          unit="個"
+          actions={[
+            { label: '複製', run: () => copyLines(targetIds()) },
+            { label: '往前', run: () => moveLines(targetIds(), -1) },
+            { label: '往後', run: () => moveLines(targetIds(), 1) },
+            {
+              label: '達成',
+              run: () => setFlag(targetIds(), 'achieved', true),
+            },
+            {
+              label: '刪除',
+              run: () => deleteLines(targetIds()),
+              destructive: true,
+            },
+          ]}
+          onUntick={() => setTicked(new Set())}
+          savedAt={savedAt}
+        />
+      )}
       <div
         ref={gridRef}
         tabIndex={0}
@@ -1186,176 +1851,253 @@ export function GoalGrid({
         data-editor
         onKeyDown={
           mode === 'normal'
-            ? feed.onNormalKeyDown
+            ? standard
+              ? (e) => {
+                  if (standardKey(e)) e.preventDefault()
+                }
+              : feed.onNormalKeyDown
             : mode === 'visual'
               ? feed.onVisualKeyDown
               : undefined
         }
+        onCopy={(e) => {
+          if (!standard || e.target !== e.currentTarget) return
+          e.preventDefault()
+          copyLines(targetIds(), e.clipboardData)
+        }}
+        onPaste={(e) => {
+          if (!standard || e.target !== e.currentTarget) return
+          e.preventDefault()
+          pasteText(e.clipboardData.getData('text/plain'))
+        }}
         className="group flex min-h-0 flex-1 flex-col rounded-md border border-rule outline-none"
       >
-        <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto">
-          <div style={{ width: layout.width }} className="relative">
+        <ContextMenu modal={false}>
+          <ContextMenuTrigger asChild>
             <div
-              role="row"
-              className="sticky top-0 z-20 grid border-b border-rule bg-card text-xs text-muted-foreground"
-              style={{
-                gridTemplateColumns: layout.template,
-                height: ROW_HEIGHT,
+              ref={scrollRef}
+              className="min-h-0 flex-1 overflow-auto"
+              onContextMenu={onContextLine}
+              onMouseDown={(e) => {
+                // Standard mode: a click beside the lines keeps what is typed.
+                const target = e.target as HTMLElement
+                if (
+                  !standard ||
+                  mode !== 'insert' ||
+                  e.button !== 0 ||
+                  target.closest('[data-row-id], [data-cell-editor]')
+                )
+                  return
+                e.preventDefault()
+                if (leaveCell()) gridRef.current?.focus({ preventScroll: true })
               }}
             >
-              <span />
-              {columns.map((c) => (
-                <span
-                  key={c}
-                  role="columnheader"
-                  className={cn(
-                    'flex items-center px-2',
-                    amountColumns.has(c) && 'justify-end',
-                  )}
-                >
-                  {goalLabels[c]}
-                </span>
-              ))}
-            </div>
-
-            {rows.length === 0 && (
-              <p className="px-4 py-6 text-sm text-muted-foreground">
-                還沒有目標。按{' '}
-                <kbd className="font-mono text-foreground">o</kbd>{' '}
-                新增一個，例如想買的羽球拍、明年一月的旅行、六個月的備用金。上面的優先。
-              </p>
-            )}
-
-            <div
-              style={{ height: rows.length * ROW_HEIGHT }}
-              className="relative"
-            >
-              {selection && (
+              <div style={{ width: layout.width }} className="relative">
                 <div
-                  aria-hidden
-                  className="pointer-events-none absolute inset-x-0 border-l-2 border-kraft bg-kraft/15"
+                  role="row"
+                  className="sticky top-0 z-20 grid border-b border-rule bg-card text-xs text-muted-foreground"
                   style={{
-                    top: selection.from * ROW_HEIGHT,
-                    height: (selection.to - selection.from + 1) * ROW_HEIGHT,
+                    gridTemplateColumns: layout.template,
+                    height: ROW_HEIGHT,
                   }}
-                />
-              )}
-              {current && (
-                <>
-                  <div
-                    aria-hidden
-                    className="pointer-events-none absolute inset-x-0 bg-accent/50"
-                    style={{ top: cursor.row * ROW_HEIGHT, height: ROW_HEIGHT }}
-                  />
-                  {mode !== 'insert' && (
+                >
+                  {standard ? (
+                    <span className="flex items-center pl-2">
+                      <Checkbox
+                        aria-label="全選"
+                        checked={
+                          rows.length > 0 && ticked.size === rows.length
+                            ? true
+                            : ticked.size > 0
+                              ? 'indeterminate'
+                              : false
+                        }
+                        onMouseDown={(e) => {
+                          e.preventDefault()
+                          if (e.button !== 0) return
+                          setTicked(
+                            ticked.size === rows.length
+                              ? new Set()
+                              : new Set(rows.map((r) => r.id)),
+                          )
+                        }}
+                        onClick={(e) => e.preventDefault()}
+                        onKeyDown={(e) => e.preventDefault()}
+                        tabIndex={-1}
+                      />
+                    </span>
+                  ) : (
+                    <span />
+                  )}
+                  {columns.map((c) => (
+                    <span
+                      key={c}
+                      role="columnheader"
+                      className={cn(
+                        'flex items-center px-2',
+                        amountColumns.has(c) && 'justify-end',
+                      )}
+                    >
+                      {goalLabels[c]}
+                    </span>
+                  ))}
+                </div>
+
+                {rows.length === 0 && (
+                  <p className="px-4 py-6 text-sm text-muted-foreground">
+                    還沒有目標。
+                    {standard ? (
+                      '按「新增目標」'
+                    ) : (
+                      <>
+                        按{' '}
+                        <kbd className="font-mono text-foreground">o</kbd>{' '}
+                      </>
+                    )}
+                    新增一個，例如想買的羽球拍、明年一月的旅行、六個月的備用金。上面的優先。
+                  </p>
+                )}
+
+                <div
+                  style={{ height: rows.length * ROW_HEIGHT }}
+                  className="relative"
+                >
+                  {selection && (
                     <div
                       aria-hidden
-                      className="pointer-events-none absolute z-10 border-2 border-kraft/40 group-focus:border-kraft"
+                      className="pointer-events-none absolute inset-x-0 border-l-2 border-kraft bg-kraft/15"
+                      style={{
+                        top: selection.from * ROW_HEIGHT,
+                        height:
+                          (selection.to - selection.from + 1) * ROW_HEIGHT,
+                      }}
+                    />
+                  )}
+                  {current && (
+                    <>
+                      <div
+                        aria-hidden
+                        className="pointer-events-none absolute inset-x-0 bg-accent/50"
+                        style={{
+                          top: cursor.row * ROW_HEIGHT,
+                          height: ROW_HEIGHT,
+                        }}
+                      />
+                      {mode !== 'insert' && (
+                        <div
+                          aria-hidden
+                          className="pointer-events-none absolute z-10 border-2 border-kraft/40 group-focus:border-kraft"
+                          style={{
+                            top: cursor.row * ROW_HEIGHT,
+                            left: layout.lefts[column],
+                            width: layout.widths[column],
+                            height: ROW_HEIGHT,
+                          }}
+                        />
+                      )}
+                    </>
+                  )}
+
+                  {rows.map((row, index) => (
+                    <GoalLine
+                      key={row.id}
+                      row={row}
+                      index={index}
+                      layout={layout}
+                      state={states[index]}
+                      problem={problems.get(row.id)}
+                      ctx={ctx}
+                      figures={figures.get(row.id)}
+                      was={before.get(row.id)?.eta}
+                      now={now}
+                      ticked={standard ? ticked.has(row.id) : null}
+                      onTick={(shift) => {
+                        if (!leaveCell()) return
+                        if (shift) tickRange(tickFrom.current, index)
+                        else toggleTick(index)
+                      }}
+                      onPick={(col, click) => pickCell(index, col, click)}
+                    />
+                  ))}
+
+                  {mode === 'insert' && current && (
+                    <div
+                      data-cell-editor
+                      className="absolute z-30"
                       style={{
                         top: cursor.row * ROW_HEIGHT,
                         left: layout.lefts[column],
                         width: layout.widths[column],
-                        height: ROW_HEIGHT,
                       }}
-                    />
-                  )}
-                </>
-              )}
-
-              {rows.map((row, index) => (
-                <GoalLine
-                  key={row.id}
-                  row={row}
-                  index={index}
-                  layout={layout}
-                  state={states[index]}
-                  problem={problems.get(row.id)}
-                  ctx={ctx}
-                  figures={figures.get(row.id)}
-                  was={before.get(row.id)?.eta}
-                  now={now}
-                  onPick={(col, enter, extend) => {
-                    if (mode === 'insert' && !commitCell(edit)) return
-                    if (extend) {
-                      if (mode !== 'visual') setAnchor(cursor.row)
-                      setMode('visual')
-                      setCursor({ row: index, col })
-                      gridRef.current?.focus({ preventScroll: true })
-                      return
-                    }
-                    if (mode === 'visual') endVisual()
-                    setMode('normal')
-                    setCursor({ row: index, col })
-                    if (enter) startInsertAt(index, col)
-                  }}
-                />
-              ))}
-
-              {mode === 'insert' && current && (
-                <div
-                  className="absolute z-30"
-                  style={{
-                    top: cursor.row * ROW_HEIGHT,
-                    left: layout.lefts[column],
-                    width: layout.widths[column],
-                  }}
-                >
-                  <CellEditor
-                    inputRef={inputRef}
-                    value={edit}
-                    label={
-                      bulk && selection
-                        ? `${goalLabels[column]}（選取的目標）`
-                        : goalLabels[column]
-                    }
-                    numeric={
-                      column === 'date' || column === 'wait'
-                        ? 'date'
-                        : amountColumns.has(column) &&
-                            !(
-                              column === 'target' && current.kind === 'maintain'
+                    >
+                      <CellEditor
+                        inputRef={inputRef}
+                        value={edit}
+                        label={
+                          bulk && selection
+                            ? `${goalLabels[column]}（選取的目標）`
+                            : goalLabels[column]
+                        }
+                        numeric={
+                          column === 'date' || column === 'wait'
+                            ? 'date'
+                            : amountColumns.has(column) &&
+                                !(
+                                  column === 'target' &&
+                                  current.kind === 'maintain'
+                                )
+                              ? 'amount'
+                              : undefined
+                        }
+                        width={layout.widths[column]}
+                        options={feed.waiting ? [] : options}
+                        pick={takenIndex(options)}
+                        caretPoint={caretPoint}
+                        onChange={(value) => {
+                          setEdit(value)
+                          setPick(0)
+                          setNavigated(false)
+                        }}
+                        calendar={
+                          (column === 'date' || column === 'wait') && !bulk
+                            ? {
+                                value: parseDate(edit, now) ?? '',
+                                onPick: (iso) => {
+                                  opened.current = null
+                                  if (commitCell(iso)) setMode('normal')
+                                },
+                              }
+                            : undefined
+                        }
+                        onKeyDown={(e) => {
+                          if (!standard)
+                            return feed.onInsertKeyDown(e, (n) =>
+                              setEdit(
+                                eraseBeforeCaret(inputRef.current, edit, n),
+                              ),
                             )
-                          ? 'amount'
-                          : undefined
-                    }
-                    width={layout.widths[column]}
-                    options={feed.waiting ? [] : options}
-                    pick={takenIndex(options)}
-                    onChange={(value) => {
-                      setEdit(value)
-                      setPick(0)
-                      setNavigated(false)
-                    }}
-                    calendar={
-                      (column === 'date' || column === 'wait') && !bulk
-                        ? {
-                            value: parseDate(edit, now) ?? '',
-                            onPick: (iso) => {
-                              opened.current = null
-                              if (commitCell(iso)) setMode('normal')
-                            },
-                          }
-                        : undefined
-                    }
-                    onKeyDown={(e) =>
-                      feed.onInsertKeyDown(e, (n) =>
-                        setEdit(eraseBeforeCaret(inputRef.current, edit, n)),
-                      )
-                    }
-                    onChoose={(i) => {
-                      opened.current = null
-                      // A clicked suggestion is taken, as Enter takes it.
-                      if (commitCell(options[i].value)) setMode('normal')
-                    }}
-                  />
+                          if (e.nativeEvent.isComposing) return
+                          if (standardEditKey(e)) e.preventDefault()
+                        }}
+                        onChoose={(i) => {
+                          opened.current = null
+                          // A clicked suggestion is taken, as Enter takes it.
+                          if (commitCell(options[i].value)) setMode('normal')
+                        }}
+                      />
+                    </div>
+                  )}
                 </div>
-              )}
+              </div>
             </div>
-          </div>
-        </div>
+          </ContextMenuTrigger>
+          {lineMenu()}
+        </ContextMenu>
       </div>
 
       <KeyHelp
+        standard={standard}
+        extra={goalStandard}
         open={help}
         onClose={() => setHelp(false)}
         keymap={keymap}
@@ -1390,7 +2132,9 @@ export function GoalGrid({
               ? `已選 ${selection.to - selection.from + 1} 個 · d 刪除 · y 複製 · c 修改 · :done 達成 · ? 快捷鍵`
               : mode === 'normal' && cursorLine
                 ? cursorLine
-                : 'hjkl 移動 · i 編輯 · o 新增 · ddp 往下調優先序 · :done 達成 · :w 儲存 · ? 快捷鍵'}
+                : standard
+                  ? '點格子編輯 · Enter 下一列 · Tab 下一格 · Alt-↑↓ 調優先序 · 右鍵更多動作 · : 指令 · 改完自動儲存'
+                  : 'hjkl 移動 · i 編輯 · o 新增 · ddp 往下調優先序 · :done 達成 · :w 儲存 · ? 快捷鍵'}
           </span>
         )}
       </div>
@@ -1408,6 +2152,8 @@ function GoalLine({
   figures,
   was,
   now,
+  ticked,
+  onTick,
   onPick,
 }: {
   row: GoalRow
@@ -1420,7 +2166,10 @@ function GoalLine({
   /** The saved goals' projected completion, to show what a change moved. */
   was: string | null | undefined
   now: Date
-  onPick: (col: number, enter: boolean, extend: boolean) => void
+  /** Standard mode's tick box: whether it is ticked; null in Vim mode. */
+  ticked: boolean | null
+  onTick: (shift: boolean) => void
+  onPick: (col: number, click: Click) => void
 }) {
   const marker = problem
     ? '!'
@@ -1624,10 +2373,13 @@ function GoalLine({
     <div
       role="row"
       aria-rowindex={index + 1}
+      data-row-id={row.id}
       className={cn(
         'absolute inset-x-0 grid border-b border-rule/60 text-sm leading-normal',
         row.deleted && 'text-muted-foreground line-through',
         closed && !row.deleted && 'text-muted-foreground',
+        ticked && 'bg-kraft/15',
+        ticked !== null && 'cursor-text',
       )}
       style={{
         top: index * ROW_HEIGHT,
@@ -1640,19 +2392,47 @@ function GoalLine({
         )
         if (!target) return
         e.preventDefault()
-        onPick(Number(target.dataset.col), e.detail === 2, e.shiftKey)
+        // Right clicks are the context menu's.
+        if (e.button !== 0) return
+        onPick(Number(target.dataset.col), {
+          enter: e.detail === 2,
+          extend: e.shiftKey,
+          toggle: e.ctrlKey || e.metaKey,
+          x: e.clientX,
+          y: e.clientY,
+        })
       }}
     >
       <span
+        // The whole gutter ticks the line, not only its small box.
+        onMouseDown={
+          ticked === null
+            ? undefined
+            : (e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                if (e.button === 0) onTick(e.shiftKey)
+              }
+        }
         className={cn(
-          'flex items-center justify-center font-mono text-xs',
+          'flex items-center justify-center gap-1.5 font-mono text-xs',
           problem || state === 'deleted' ? 'text-destructive' : 'text-kraft',
+          ticked !== null && 'cursor-pointer',
         )}
         title={
           problem?.message ??
           (state === 'moved' ? '優先序變了（:w 儲存）' : undefined)
         }
       >
+        {ticked !== null && (
+          <Checkbox
+            aria-label="勾選"
+            checked={ticked}
+            onClick={(e) => e.preventDefault()}
+            onKeyDown={(e) => e.preventDefault()}
+            tabIndex={-1}
+          />
+        )}
         {marker}
       </span>
       {goalColumns.map((c, col) => content(c, col))}

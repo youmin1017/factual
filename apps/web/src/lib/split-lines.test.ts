@@ -6,21 +6,25 @@ import {
   choiceText,
   hasLines,
   needsLines,
+  splitCells,
   splitFooter,
   splitLineLocked,
   splitLinePatch,
   splitLineText,
   splitLineToggles,
   splitLines,
+  splitsFromCells,
 } from './split-lines.ts'
 import {
   effectOf,
+  newSplitRow,
   sharesOf,
   sumPatch,
   toSplitInput,
   totalOf,
   validateSplit,
 } from './split.ts'
+import type { Context } from './register.ts'
 import type { People, SplitRow } from './split.ts'
 
 const group: People = {
@@ -405,6 +409,135 @@ assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
   // Nothing adds up per member: no 合計; with a friend never.
   assert.equal(splitFooter(line(), group, 0), null)
   assert.equal(splitFooter(exact, pair, 0), null)
+}
+
+// ---------- copied as spreadsheet cells, with a header, and pasted back (ADR-155)
+{
+  const full: Context = {
+    accounts: new Map([
+      ['bank', { id: 'bank', name: '台新', onBudget: true, closed: false }],
+      ['cash', { id: 'cash', name: '現金', onBudget: true, closed: false }],
+    ]),
+    categories: new Map([
+      [
+        'food',
+        {
+          id: 'food',
+          path: '飲食',
+          name: '飲食',
+          kind: 'expense',
+          archived: false,
+          isSystem: false,
+        },
+      ],
+    ]),
+    minorUnits: 0,
+  }
+  const today = new Date(2026, 10, 20)
+  const dinner = line({
+    accountId: 'bank',
+    categoryId: 'food',
+    note: '生日',
+  })
+  // 小明 paid it all, I paid nothing: no account to say.
+  const taxi = line({
+    description: '計程車',
+    total: 300,
+    payer: 'ming',
+    among: ['me', 'ming'],
+    categoryId: 'food',
+    accountId: 'bank',
+  })
+  const cells = splitCells([dinner, taxi], group, full)
+  assert.deepEqual(cells[0], [
+    '日期',
+    '項目',
+    '金額',
+    '誰付・怎麼分',
+    '類別',
+    '帳戶',
+    '備註',
+  ])
+  assert.deepEqual(cells[1], [
+    '2026-11-05',
+    '晚餐',
+    '900',
+    '我付・平分',
+    '飲食',
+    '台新',
+    '生日',
+  ])
+  assert.deepEqual(cells[2].slice(3), ['小明付・2 人平分', '飲食', '', ''])
+  // A group's 指定金額 with no total shows its parts' sum.
+  let parts = line({ total: null })
+  parts = apply(parts, choicePatch(parts, group, '指定金額'))
+  parts = apply(parts, splitLinePatch(parts, group, 'me', 'part', '400', 0))
+  parts = apply(parts, splitLinePatch(parts, group, 'ming', 'part', '200', 0))
+  assert.equal(splitCells([parts], group, full)[1][2], '600')
+
+  let n = 0
+  const fresh = () => newSplitRow(`p${++n}`, '2026-11-20', 'cash', null, group)
+  const round = splitsFromCells(cells.slice(0, 2), group, full, today, fresh)
+  assert.deepEqual(round.problems, [])
+  const [copy] = round.rows
+  assert.equal(copy.id, 'p1')
+  for (const k of [
+    'date',
+    'description',
+    'total',
+    'payer',
+    'method',
+    'among',
+    'categoryId',
+    'accountId',
+    'note',
+  ] as const)
+    assert.deepEqual(copy[k], dinner[k], k)
+
+  // With a friend: who paid and 全算 read back.
+  const lunch = line({
+    among: ['me', 'ming'],
+    total: 500,
+    categoryId: 'food',
+    accountId: 'bank',
+  })
+  const all = apply(lunch, choicePatch(lunch, pair, '我付・全算小明'))
+  const pairBack = splitsFromCells(
+    splitCells([all], pair, full),
+    pair,
+    full,
+    today,
+    () => newSplitRow('q', '2026-11-20', 'cash', null, pair),
+  )
+  assert.deepEqual(pairBack.problems, [])
+  assert.equal(choiceText(pairBack.rows[0], pair), '我付・全算小明')
+  assert.equal(pairBack.rows[0].total, 500)
+  // I bear nothing of it: the category is passed over, not read.
+  assert.equal(pairBack.rows[0].categoryId, null)
+
+  // No header: the typed columns in order; a cell that cannot be read
+  // leaves its line out, named by its number.
+  const loose = splitsFromCells(
+    [
+      ['11/3', '早餐', '120', '小華付・平分'],
+      ['11/4', '午餐', '兩百'],
+      ['11/4', '飲料', '90', '我付', '飲食'],
+    ],
+    group,
+    full,
+    today,
+    fresh,
+  )
+  assert.equal(loose.rows.length, 1)
+  assert.equal(loose.rows[0].date, '2026-11-03')
+  assert.equal(loose.rows[0].payer, 'hua')
+  assert.equal(loose.rows[0].total, 120)
+  assert.deepEqual(
+    loose.problems.map((x) => x.line),
+    [2, 3],
+  )
+  assert.match(loose.problems[0].message, /^金額：/)
+  assert.match(loose.problems[1].message, /^誰付・怎麼分：/)
 }
 
 console.log('split-lines: ok')

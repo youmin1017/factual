@@ -287,17 +287,16 @@ export const scheduleKeys: Array<KeyGroup> = [
     ],
   },
   {
-    title: '週期編輯器',
+    title: '週期的設定行',
     entries: [
-      ['j k', '下一個、上一個欄位（Tab 也可以）'],
-      ['h l', '選項：換一個；數字和日期：左右移動游標；星期：左右移動'],
-      ['Ctrl-a Ctrl-x', '加一、減一；日期改游標所在的年、月或日'],
-      ['0-9', '打在游標的位置（還沒移動游標時整個換掉）；選項用數字挑第幾個'],
-      ['x Backspace', '刪除游標後、游標前的字；^ $ 到開頭、結尾'],
-      ['1-7 x', '星期：切換週一到週日、切換游標上的那天'],
-      ['i Enter', '在週期欄打開週期編輯器（新的排程直接打開）；c 從每月重來'],
-      ['Enter Esc', '完成，週期欄顯示成「每月 5 日」這種說法'],
-      ['Ctrl-c', '取消'],
+      ['za zo zc', '展開、收合排程底下週期的設定行（點週期欄的箭頭也可以）'],
+      ['i Enter', '在週期欄：展開並修改第一行（新的排程直接打開）'],
+      ['j k', '在設定行之間移動，和一般的列一樣'],
+      ['i a', '修改這一行：選項從清單選（Ctrl-n Ctrl-p），數字和日期直接打'],
+      ['一、三、五', '星期幾直接打，或從清單選週一到週五、週末'],
+      ['Tab Shift-Tab', '存好這一行，改下一行、上一行'],
+      ['Enter Esc', '存好這一行，週期欄顯示成「每月 5 日」這種說法'],
+      ['Ctrl-c', '放棄這一行'],
     ],
   },
   {
@@ -711,6 +710,132 @@ export const providerKeys: Array<KeyGroup> = [
   },
 ]
 
+// ---------- standard mode (ADR-155): the clicks and ordinary keys, the
+// same on every grid, and what each page adds
+
+/** Standard mode's clicks and keys, the same on every grid. */
+const standardBasics: Array<KeyGroup> = [
+  {
+    title: '滑鼠',
+    entries: [
+      ['點一下格子', '直接編輯，游標在點的位置'],
+      ['點清單的選項', '選它，馬上存'],
+      ['點最左邊', '勾選這一列'],
+      ['Shift-點', '勾選從上次勾的到這一列'],
+      ['Ctrl-點', '加勾或取消這一列'],
+      ['右鍵', '這一列（或勾選的列）能做的事'],
+      ['點旁邊空白處', '存好正在編輯的格子'],
+    ],
+  },
+  {
+    title: '移動',
+    entries: [
+      ['↑ ↓ ← →', '移動格子'],
+      ['Shift-↑ / Shift-↓', '一邊移動一邊勾選'],
+      ['Tab / Shift-Tab', '下一格 / 上一格'],
+      ['Home / End', '這一列的第一格 / 最後一格'],
+      ['Ctrl-Home / Ctrl-End', '第一列 / 最後一列'],
+      ['PageUp / PageDown', '捲一頁'],
+    ],
+  },
+  {
+    title: '編輯',
+    entries: [
+      ['直接打字', '從游標所在的格子開始編輯'],
+      ['Enter / F2', '編輯這一格'],
+      ['編輯中 Enter', '存這一格，到下一列'],
+      ['編輯中 Tab', '存這一格，到下一格'],
+      ['編輯中 ↑ ↓', '在清單裡選；沒有清單就存好到上一列 / 下一列'],
+      ['編輯中 Esc', '放棄這一格改的'],
+      ['空白鍵', '勾選或取消這一列'],
+      ['Esc', '取消所有勾選'],
+    ],
+  },
+  {
+    title: '其他',
+    entries: [
+      ['Ctrl-Z / Ctrl-Y', '復原 / 重做（存了也可以）'],
+      ['Ctrl-C / Ctrl-V', '複製 / 貼上勾選的列，可以和 Excel 互貼'],
+      ['Ctrl-A', '全部勾選'],
+      ['Ctrl-S', '馬上儲存（平常改完一格就會自動儲存）'],
+      [':', '打開指令列，指令列在下面「指令」'],
+    ],
+  },
+]
+
+/** What the register adds in standard mode. */
+export const registerStandard: Array<Entry> = [
+  ['Delete', '刪除勾選的交易（或游標那一筆）'],
+  ['Ctrl-D', '複製成新交易'],
+  ['點「核對」欄', '核對或取消核對'],
+]
+
+/** What the budget page adds in standard mode. */
+export const budgetStandard: Array<Entry> = [
+  ['點分配', '改游標那個月的分配'],
+  ['點類別名稱', '改名'],
+  ['Delete', '清除勾選的預算（或游標那一行）這個月的分配'],
+  ['Ctrl-V', '依類別名稱貼到游標所在的月份'],
+  ['右鍵', '新增、移動、共用預算、封存、刪除類別'],
+]
+
+/** What the schedules page adds in standard mode. */
+export const scheduleStandard: Array<Entry> = [
+  ['Delete', '刪除勾選的排程（已入帳的交易會保留）'],
+  ['Ctrl-D', '複製成新排程（從下一期開始）'],
+  ['點「週期」', '展開或收合週期的設定行；點設定的值就能改'],
+  ['點「預估」', '切換是不是預估金額'],
+  ['右鍵', '暫停、略過下一期、打開帳戶'],
+]
+
+/** What the goals page adds in standard mode. */
+export const goalStandard: Array<Entry> = [
+  ['Delete', '刪除勾選的目標'],
+  ['Ctrl-D', '複製成新目標'],
+  ['Alt-↑ / Alt-↓', '調整優先序（上面的優先）'],
+  ['右鍵', '標記達成、封存、冷靜期、打開連結'],
+]
+
+/** What the 分帳 page adds in standard mode. */
+export const splittingStandard: Array<Entry> = [
+  ['Delete', '刪除勾選的朋友或群組'],
+  ['Ctrl-D', '複製成新群組（成員相同）'],
+  ['右鍵', '邀請、分享、設定為、封存'],
+]
+
+/** What a friend's or group's page adds in standard mode. */
+export const friendStandard: Array<Entry> = [
+  ['Delete', '刪除勾選的分帳'],
+  ['Ctrl-D', '複製成新分帳'],
+  ['點「誰付・怎麼分」', '從清單選分法'],
+  ['點項目前的箭頭', '展開或收合每個人的分攤'],
+]
+
+/** What the accounts page adds in standard mode. */
+export const accountStandard: Array<Entry> = [
+  ['Delete', '刪除勾選的帳戶'],
+  ['Ctrl-D', '複製成新帳戶'],
+  ['Alt-↑ / Alt-↓', '調整順序'],
+  ['點名稱前的箭頭', '展開或收合貸款、信用卡的設定'],
+  ['點「預算內」', '切換在預算內或預算外'],
+]
+
+/** What the users page adds in standard mode. */
+export const userStandard: Array<Entry> = [
+  ['Delete', '作廢勾選的連結、移除核准的 email'],
+  ['點「啟用」', '停用或啟用使用者'],
+  ['點「密碼」前的箭頭', '展開密碼和第三方帳號'],
+  ['右鍵', '邀請、重設密碼的連結、核准 email'],
+]
+
+/** What the identity providers page adds in standard mode. */
+export const providerStandard: Array<Entry> = [
+  ['Delete', '刪除勾選的登入方式'],
+  ['Alt-↑ / Alt-↓', '調整順序'],
+  ['點名稱前的箭頭', '展開或收合 Client ID 等設定'],
+  ['點「啟用」', '啟用或停用'],
+]
+
 const modeNames: Record<KeymapMode, string> = {
   normal: '一般',
   visual: '選取',
@@ -741,12 +866,31 @@ export function KeyHelp({
   onClose,
   keymap,
   groups = registerKeys,
+  standard = false,
+  extra = [],
 }: {
   open: boolean
   onClose: () => void
   keymap: Keymap
+  /** The page's Vim keys; their `:` commands are listed in standard mode too. */
   groups?: Array<KeyGroup>
+  /** Standard mode (ADR-155): its clicks and keys instead of Vim's. */
+  standard?: boolean
+  /** What the page adds in standard mode. */
+  extra?: Array<Entry>
 }) {
+  // The page's commands, typed the same in both modes (ADR-155 (7)).
+  const commands = groups
+    .flatMap((g) => g.entries)
+    // `:` alone is how visual mode opens it, not a command.
+    .filter(([keys]) => keys.startsWith(':') && keys.length > 1)
+  const shown: Array<KeyGroup> = standard
+    ? [
+        ...(extra.length > 0 ? [{ title: '這一頁', entries: extra }] : []),
+        ...standardBasics,
+        ...(commands.length > 0 ? [{ title: '指令', entries: commands }] : []),
+      ]
+    : groups
   const mappings = (Object.keys(modeNames) as Array<KeymapMode>).flatMap(
     (mode) =>
       keymap[mode].map((m) => ({
@@ -772,11 +916,13 @@ export function KeyHelp({
         <DialogHeader>
           <DialogTitle>快捷鍵</DialogTitle>
           <DialogDescription>
-            和 Vim 一樣，數字可以放在動作前面。按 ? 或 Esc 關閉。
+            {standard
+              ? '一般模式的滑鼠和按鍵；改完一格就自動儲存。按 Esc 關閉。'
+              : '和 Vim 一樣，數字可以放在動作前面。按 ? 或 Esc 關閉。'}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-x-8 gap-y-5 sm:grid-cols-2">
-          {groups.map((g) => (
+          {shown.map((g) => (
             <section key={g.title}>
               <h3 className="mb-1.5 text-sm font-semibold">{g.title}</h3>
               <dl className="grid grid-cols-[minmax(7rem,auto)_1fr] gap-x-3 gap-y-1 text-sm">
@@ -789,39 +935,53 @@ export function KeyHelp({
               </dl>
             </section>
           ))}
-          <section className="sm:col-span-2">
-            <h3 className="mb-1.5 text-sm font-semibold">你的自訂快捷鍵</h3>
-            {mappings.length > 0 ? (
-              <div className="grid grid-cols-[auto_minmax(7rem,auto)_1fr] gap-x-3 gap-y-1 text-sm">
-                {mappings.map((m) => (
-                  <div
-                    key={`${m.mode}:${m.pane ?? ''}:${m.lhs}`}
-                    className="contents"
-                  >
-                    <span className="text-muted-foreground">
-                      {modeNames[m.mode]}
-                      {m.pane && `（${paneNames[m.pane]}）`}
-                    </span>
-                    <span className="font-mono text-kraft">{m.lhs}</span>
-                    <span className="font-mono text-muted-foreground">
-                      {m.rhs}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            ) : (
+          {standard ? (
+            <section className="sm:col-span-2">
               <p className="text-sm text-muted-foreground">
-                還沒有設定。可以在「設定 → 編輯器」用 vimrc 的寫法加上，例如{' '}
-                <code className="font-mono">inoremap jk &lt;Esc&gt;</code>。
+                自訂快捷鍵是 Vim 模式的設定，一般模式不會用到。
               </p>
-            )}
-            <Link
-              to="/settings/editor"
-              className="mt-2 inline-block text-sm text-kraft underline-offset-4 hover:underline"
-            >
-              編輯自訂快捷鍵
-            </Link>
-          </section>
+              <Link
+                to="/settings/editor"
+                className="mt-2 inline-block text-sm text-kraft underline-offset-4 hover:underline"
+              >
+                換編輯方式（Vim／一般）
+              </Link>
+            </section>
+          ) : (
+            <section className="sm:col-span-2">
+              <h3 className="mb-1.5 text-sm font-semibold">你的自訂快捷鍵</h3>
+              {mappings.length > 0 ? (
+                <div className="grid grid-cols-[auto_minmax(7rem,auto)_1fr] gap-x-3 gap-y-1 text-sm">
+                  {mappings.map((m) => (
+                    <div
+                      key={`${m.mode}:${m.pane ?? ''}:${m.lhs}`}
+                      className="contents"
+                    >
+                      <span className="text-muted-foreground">
+                        {modeNames[m.mode]}
+                        {m.pane && `（${paneNames[m.pane]}）`}
+                      </span>
+                      <span className="font-mono text-kraft">{m.lhs}</span>
+                      <span className="font-mono text-muted-foreground">
+                        {m.rhs}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  還沒有設定。可以在「設定 → 編輯器」用 vimrc 的寫法加上，例如{' '}
+                  <code className="font-mono">inoremap jk &lt;Esc&gt;</code>。
+                </p>
+              )}
+              <Link
+                to="/settings/editor"
+                className="mt-2 inline-block text-sm text-kraft underline-offset-4 hover:underline"
+              >
+                編輯自訂快捷鍵
+              </Link>
+            </section>
+          )}
         </div>
       </DialogContent>
     </Dialog>

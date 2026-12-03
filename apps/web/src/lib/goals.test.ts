@@ -4,9 +4,11 @@ import {
   envelopeMap,
   etaText,
   goalCellText,
+  goalCells,
   goalFigures,
   goalPatch,
   goalStatus,
+  goalsFromCells,
   newGoalRow,
   parseKind,
   rowFromGoal,
@@ -290,5 +292,55 @@ assert.equal(none.get('a')?.eta, 'never')
 assert.equal(none.get('m')?.eta, null)
 assert.equal(etaText('never'), '十年以上')
 assert.equal(etaText('2027-03'), '2027/03')
+
+// Copied as spreadsheet cells, with a header, and pasted back as new goals.
+{
+  const cells = goalCells([racket, fund], ctx)
+  assert.deepEqual(cells[0], [
+    '名稱',
+    '類別',
+    '類型',
+    '目標',
+    '期限',
+    '每月',
+    '考慮到',
+    '連結',
+    '備註',
+  ])
+  let n = 0
+  const fresh = () => newGoalRow(`p${++n}`, null)
+  const back = goalsFromCells(cells, ctx, envelopes, today, fresh)
+  assert.deepEqual(back.problems, [])
+  assert.equal(back.rows.length, 2)
+  for (const [copy, from] of [
+    [back.rows[0], racket],
+    [back.rows[1], fund],
+  ] as const)
+    for (const k of [
+      'name',
+      'categoryId',
+      'kind',
+      'targetAmount',
+      'maintainMonths',
+      'waitUntil',
+      'url',
+    ] as const)
+      assert.deepEqual(copy[k], from[k], k)
+  // No header: the typed columns in order; a cell that cannot be read leaves its line out.
+  const loose = goalsFromCells(
+    [
+      ['相機', '興趣/羽球', '', '20000'],
+      ['旅行', '居住'],
+    ],
+    ctx,
+    envelopes,
+    today,
+    fresh,
+  )
+  assert.equal(loose.rows.length, 1)
+  assert.equal(loose.rows[0].targetAmount, 20000)
+  assert.equal(loose.problems[0].line, 2)
+  assert.match(loose.problems[0].message, /^類別：/)
+}
 
 console.log('goals: ok')

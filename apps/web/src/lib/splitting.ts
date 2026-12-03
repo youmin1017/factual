@@ -548,9 +548,21 @@ export function becomesPatch(
 
 /** The settings :w would save, in words, for the confirmation (`小明 → @ming`). */
 export function pendingMerges(rows: Array<PartyRow>): Array<string> {
+  return mergesOf(rows).map((m) => m.text)
+}
+
+/** The settings saving would send, by line, in words (`小明 → @ming`). */
+export function mergesOf(
+  rows: Array<PartyRow>,
+): Array<{ id: string; text: string }> {
   return rows
     .filter((r) => !r.deleted && r.becomes !== null && becomesChanged(r))
-    .map((r) => `${r.name} → ${becomesText(r, rows)}`)
+    .map((r) => ({ id: r.id, text: `${r.name} → ${becomesText(r, rows)}` }))
+}
+
+/** The 設定為 a line has saved (to take back a setting not confirmed). */
+export function savedBecomes(row: PartyRow): Becomes | null {
+  return becomesOf(friendOf(row)?.becomes)
 }
 
 // ---------- who may change expenses (ADR-128)
@@ -1239,4 +1251,219 @@ export function partyProblemMessage(
       return `有分帳同時列了這兩位（${which}），先修改或刪除那些分帳再設定`
   }
   return known
+}
+
+// ---------- standard mode (ADR-155): saving line by line, copy and paste
+
+/**
+ * The lines held back from a save with those of `held`: a group naming a
+ * held new friend as a member (the friend would not exist yet), and a
+ * deleted friend a held group still has (the group would still have them).
+ */
+export function heldWith(
+  rows: Array<PartyRow>,
+  held: ReadonlySet<string>,
+): Set<string> {
+  const out = new Set(held)
+  for (;;) {
+    const before = out.size
+    for (const r of rows) {
+      if (out.has(r.id) || r.deleted || r.kind !== 'group') continue
+      const newFriend = r.members.some((id) => {
+        const f = rows.find((x) => x.id === id)
+        return out.has(id) && f !== undefined && !f.base
+      })
+      if (newFriend) out.add(r.id)
+    }
+    for (const r of rows) {
+      if (out.has(r.id) || !r.deleted || r.kind !== 'friend') continue
+      const inHeld = rows.some(
+        (g) =>
+          g.kind === 'group' &&
+          out.has(g.id) &&
+          (g.members.includes(r.id) ||
+            (groupOf(g)?.members.some((m) => m.userId === r.id) ?? false)),
+      )
+      if (inHeld) out.add(r.id)
+    }
+    if (out.size === before) return out
+  }
+}
+
+const kindRank: Record<PartyKind, number> = { group: 0, friend: 1, request: 2 }
+
+/**
+ * The lines in the order the page had them (`order`, line ids), each kind
+ * kept together; lines the page did not have go last in their kind.
+ */
+export function keepOrder(
+  rows: Array<PartyRow>,
+  order: Array<string>,
+): Array<PartyRow> {
+  const place = new Map(order.map((id, i) => [id, i]))
+  const last = order.length
+  return rows.toSorted(
+    (a, b) =>
+      kindRank[a.kind] - kindRank[b.kind] ||
+      (place.get(a.id) ?? last) - (place.get(b.id) ?? last),
+  )
+}
+
+/**
+ * A line changed while its save was out: the saved line (`saved`, as the
+ * server has it now) with what was changed since `sent`; null when the line
+ * is gone from the server.
+ */
+export function changedSince(
+  sent: PartyRow,
+  now: PartyRow,
+  saved: PartyRow | undefined,
+): PartyRow | null {
+  if (!saved) return null
+  const out: PartyRow = { ...saved }
+  for (const k of Object.keys(now) as Array<keyof PartyRow>) {
+    if (k === 'id' || k === 'base') continue
+    if (JSON.stringify(sent[k]) !== JSON.stringify(now[k]))
+      Object.assign(out, { [k]: now[k] })
+  }
+  return out
+}
+
+/** A name not taken yet for a copy: `花蓮（複製）`, `花蓮（複製 2）`… */
+export function copyName(name: string, rows: Array<PartyRow>): string {
+  const taken = new Set(rows.filter((r) => !r.deleted).map((r) => r.name))
+  for (let n = 1; ; n++) {
+    const tail = n === 1 ? '（複製）' : `（複製 ${n}）`
+    const head = [...name.trim()].slice(0, 64 - [...tail].length).join('')
+    if (!taken.has(head + tail)) return head + tail
+  }
+}
+
+/** A new group with a group's members, its rule and its budget (pasting it, duplicating it). */
+export function copyGroup(
+  row: PartyRow,
+  rows: Array<PartyRow>,
+  id: string,
+): PartyRow {
+  const friends = new Set(memberChoices(rows).map((r) => r.id))
+  return {
+    ...newPartyRow(id, 'group'),
+    name: copyName(row.name, rows),
+    members: row.members.filter((m) => friends.has(m)),
+    budgetId: row.budgetId,
+    editPolicy: row.editPolicy,
+  }
+}
+
+/** The columns copied, as the grid shows them. */
+const copyColumns: Array<PartyColumn> = [
+  'name',
+  'kind',
+  'members',
+  'budget',
+  'count',
+  'balance',
+]
+
+/** The columns a pasted line is read from (the others are shown, not typed). */
+const pasteColumns: Array<PartyColumn> = ['name', 'kind', 'members', 'budget']
+
+/**
+ * Lines as spreadsheet cells (ADR-155): a header row of the grid's labels,
+ * then each line as the grid shows it (members by name, the budget's name,
+ * the number of expenses and the balance), so they paste into Excel.
+ */
+export function partyCells(
+  picked: Array<PartyRow>,
+  rows: Array<PartyRow>,
+  budgets: Array<BudgetChoice>,
+  minorUnits: number,
+): Array<Array<string>> {
+  return [
+    copyColumns.map((c) => partyLabels[c]),
+    ...picked.map((r) => [
+      r.name,
+      kindLabels[r.kind],
+      membersText(r, rows),
+      budgetText(r, budgets).replace(/^—$/, ''),
+      r.base && r.kind !== 'request' ? String(expenseCount(r)) : '',
+      r.base ? partyBalanceText(r, minorUnits) : '',
+    ]),
+  ]
+}
+
+/**
+ * Spreadsheet lines as new friends and groups (ADR-155): columns by a header
+ * row of the grid's labels, else 名稱, 類型, 成員, 帳本 in order. A line is a
+ * friend unless its 類型 says 群組 (or it lists members); members are found
+ * among the friends by name, those pasted before included; the budget by
+ * name. A line that cannot be read is left out and named in `problems`
+ * (1-based, counting the lines pasted).
+ */
+export function partiesFromCells(
+  lines: Array<Array<string>>,
+  rows: Array<PartyRow>,
+  budgets: Array<BudgetChoice>,
+  fresh: (kind: PartyKind) => PartyRow,
+): {
+  rows: Array<PartyRow>
+  problems: Array<{ line: number; message: string }>
+} {
+  const labels = new Map(partyColumns.map((c) => [partyLabels[c], c] as const))
+  const head = lines[0] ?? []
+  const named = head.length > 0 && head.every((t) => labels.has(t.trim()))
+  const columns: Array<PartyColumn | undefined> = named
+    ? head.map((t) => labels.get(t.trim()))
+    : pasteColumns
+  const made: Array<PartyRow> = []
+  const problems: Array<{ line: number; message: string }> = []
+  ;(named ? lines.slice(1) : lines).forEach((cells, i) => {
+    const values = new Map<PartyColumn, string>()
+    cells.forEach((text, k) => {
+      const c = columns[k]
+      if (c && pasteColumns.includes(c) && text.trim() !== '')
+        values.set(c, text.trim())
+    })
+    const fail = (c: PartyColumn, message: string) => {
+      problems.push({ line: i + 1, message: `${partyLabels[c]}：${message}` })
+    }
+    let kind: PartyKind = values.has('members') ? 'group' : 'friend'
+    const kindText = values.get('kind')
+    if (kindText !== undefined) {
+      const p = partyPatch('kind', kindText)
+      if (typeof p === 'string') return fail('kind', p)
+      kind = p.kind ?? kind
+    }
+    const name = partyPatch('name', values.get('name') ?? '')
+    if (typeof name === 'string') return fail('name', name)
+    const all = [...rows, ...made]
+    if (all.some((r) => !r.deleted && r.name.trim() === name.name))
+      return fail('name', `已經有叫「${name.name}」的朋友或群組`)
+    let row: PartyRow = { ...fresh(kind), ...name }
+    const members = values.get('members')
+    if (kind === 'group' && members !== undefined) {
+      const friends = memberChoices(all)
+      const ids: Array<string> = []
+      for (const part of members.split(/[、,，]/)) {
+        const who = part.replace(/（邀請中）$/, '').trim()
+        if (!who) continue
+        const f = friends.find((r) => r.name.trim() === who)
+        if (!f) return fail('members', `沒有叫「${who}」的朋友`)
+        if (!ids.includes(f.id)) ids.push(f.id)
+      }
+      row = { ...row, members: ids }
+    }
+    const budget = values.get('budget')
+    if (budget !== undefined && askedUsername(row) === null) {
+      const p = budgetPatch(row, budget, budgets)
+      if (typeof p === 'string') return fail('budget', p)
+      const chosen = budgets.find((b) => b.id === p.budgetId)
+      row = {
+        ...row,
+        budgetId: chosen?.isDefault ? null : (p.budgetId ?? null),
+      }
+    }
+    made.push(row)
+  })
+  return { rows: made, problems }
 }

@@ -14,7 +14,7 @@ import {
   summaryQuery,
 } from '#/lib/budget'
 import { checkGap } from '#/lib/loan'
-import { useKeymap } from '#/lib/preferences'
+import { useKeymap, useStandardMode } from '#/lib/preferences'
 import type { Account, Budget } from '#/lib/budget'
 import type { LoanDetails } from '#/lib/loan'
 
@@ -33,6 +33,7 @@ function AccountsPage() {
   const categories = useQuery(categoriesQuery(budget.id))
   const queryClient = useQueryClient()
   const keymap = useKeymap()
+  const standard = useStandardMode()
   /** A loan whose saved terms disagree with what its account owes. */
   const [align, setAlign] = useState<{
     account: Account
@@ -90,8 +91,9 @@ function AccountsPage() {
             title="帳戶"
             hint={
               <>
-                o 新增、i 改名或設定、za 展開貸款條件、ddp 調整順序、x 關閉，:w
-                儲存。
+                {standard
+                  ? '點格子改名或設定、點名稱前的箭頭展開貸款條件和卡片設定、Alt-↑↓ 調整順序，右鍵關閉或刪除；改完就自動儲存。'
+                  : 'o 新增、i 改名或設定、za 展開貸款條件、ddp 調整順序、x 關閉，:w 儲存。'}
                 {friends > 0 &&
                   ` 另有 ${friends} 個和朋友的往來帳戶，在分帳頁記錄。`}
               </>

@@ -13,6 +13,7 @@ import {
   ownLines,
   passwordProblem,
   profileChange,
+  rebaseUserLines,
   rowFromEmail,
   settingCommand,
   settingsText,
@@ -291,6 +292,54 @@ const users = [
   assert.equal(
     passwordProblem({ ...p, again: 'different' }, false)?.field,
     'again',
+  )
+}
+
+// Standard mode (ADR-155): a new line says it is saved by itself, and an
+// undo laid over what was saved gives a link revoked since a new id.
+{
+  assert.equal(whenText(newJoinRow('n')), ':w 儲存後產生')
+  assert.equal(whenText(newJoinRow('n'), true), '儲存後產生')
+  const email = rowFromEmail({
+    id: 'e',
+    email: 'a@b.c',
+    note: '',
+    createdBy: 'ADMIN',
+    createdAt: '2026-11-01T00:00:00Z',
+  })
+  assert.match(whenText(email, true), /核准$/)
+
+  const before = userRows(users, [link('old')])
+  // The link was revoked and saved: the page now has no such line.
+  const now = userRows(users, [])
+  let n = 0
+  const back = rebaseUserLines(before, now, () => `fresh${++n}`)
+  assert.deepEqual(
+    back.map((r) => [r.id, r.base === null]),
+    [
+      ['me', false],
+      ['ming', false],
+      ['fresh1', true],
+    ],
+  )
+  // A role changed and saved since, undone: the saved copy is the base.
+  const promoted = userRows(
+    [users[0], { ...users[1], role: 'admin' as const }],
+    [],
+  )
+  const undone = rebaseUserLines(userRows(users, []), promoted, () => 'x')
+  assert.equal(undone[1].role, 'member')
+  assert.equal(userStatus(undone[1]), 'changed')
+  // A link added and saved since, undone: it is marked to be revoked.
+  const added = userRows(users, [link('new')])
+  const gone = rebaseUserLines(userRows(users, []), added, () => 'x')
+  assert.deepEqual(
+    gone.map((r) => [r.id, r.deleted]),
+    [
+      ['me', false],
+      ['ming', false],
+      ['new', true],
+    ],
   )
 }
 

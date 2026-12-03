@@ -3,7 +3,11 @@ import { useEffect, useRef, useState } from 'react'
 import { Amount } from '#/components/amount'
 import { CommandLine } from '#/components/command-line'
 import { CellEditor, eraseBeforeCaret } from '#/components/register/cell-editor'
-import { KeyHelp, budgetKeys } from '#/components/register/key-help'
+import {
+  KeyHelp,
+  budgetKeys,
+  budgetStandard,
+} from '#/components/register/key-help'
 import { useKeyFeed } from '#/components/register/use-key-feed'
 import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
@@ -2165,6 +2169,7 @@ export function BudgetGrid({
     <div className="flex min-h-0 flex-1 flex-col">
       {standard && (
         <StandardBar
+          onHelp={() => setHelp(true)}
           addLabel="新增類別"
           onAdd={() => {
             if (!leaveInsert()) return
@@ -2399,6 +2404,8 @@ export function BudgetGrid({
       </div>
 
       <KeyHelp
+        standard={standard}
+        extra={budgetStandard}
         open={help}
         onClose={() => setHelp(false)}
         keymap={keymap}

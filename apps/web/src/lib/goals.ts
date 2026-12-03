@@ -654,3 +654,80 @@ export function etaText(eta: string | null): string {
 export function amountText(n: number | null, minorUnits: number): string {
   return n ? formatAmount(n, minorUnits) : ''
 }
+
+/** The columns typed in a goal, in the grid's order (copied and pasted). */
+export const typedColumns: Array<GoalColumn> = goalColumns.filter(
+  (c) => !derivedColumns.has(c),
+)
+
+/** The order pasted cells are applied in: the kind first, which says what the rest mean. */
+const pasteOrder: Array<GoalColumn> = [
+  'kind',
+  ...typedColumns.filter((c) => c !== 'kind'),
+]
+
+/**
+ * Goals as spreadsheet cells (ADR-155): a header row of the typed columns,
+ * then each goal as it is typed, so they paste into Excel and back. What is
+ * derived (saved, this month, completion, status) is left out.
+ */
+export function goalCells(
+  rows: Array<GoalRow>,
+  ctx: Context,
+): Array<Array<string>> {
+  return [
+    typedColumns.map((c) => goalLabels[c]),
+    ...rows.map((row) =>
+      typedColumns.map((c) =>
+        usesColumn(row.kind, c) ? goalCellText(row, c, ctx) : '',
+      ),
+    ),
+  ]
+}
+
+/**
+ * Spreadsheet lines as new goals (ADR-155): columns by a header row of the
+ * grid's labels, else the typed columns in order; each value read as typing
+ * it in its cell would be, derived and unused columns passed over. A line
+ * with a value that cannot be read is left out and named in `problems`
+ * (1-based, counting the lines pasted).
+ */
+export function goalsFromCells(
+  lines: Array<Array<string>>,
+  ctx: Context,
+  envelopes: Map<string, string>,
+  today: string,
+  fresh: () => GoalRow,
+): {
+  rows: Array<GoalRow>
+  problems: Array<{ line: number; message: string }>
+} {
+  const labels = new Map(goalColumns.map((c) => [goalLabels[c], c] as const))
+  const head = lines[0] ?? []
+  const named = head.length > 0 && head.every((t) => labels.has(t.trim()))
+  const columns: Array<GoalColumn | undefined> = named
+    ? head.map((t) => labels.get(t.trim()))
+    : typedColumns
+  const rows: Array<GoalRow> = []
+  const problems: Array<{ line: number; message: string }> = []
+  ;(named ? lines.slice(1) : lines).forEach((cells, i) => {
+    let row = fresh()
+    const values = new Map<GoalColumn, string>()
+    cells.forEach((text, k) => {
+      const c = columns[k]
+      if (c && !derivedColumns.has(c) && text.trim() !== '') values.set(c, text)
+    })
+    for (const c of pasteOrder) {
+      const text = values.get(c)
+      if (text === undefined || !usesColumn(row.kind, c)) continue
+      const patch = goalPatch(row, c, text, ctx, envelopes, today)
+      if (typeof patch === 'string') {
+        problems.push({ line: i + 1, message: `${goalLabels[c]}：${patch}` })
+        return
+      }
+      row = { ...row, ...patch }
+    }
+    rows.push(row)
+  })
+  return { rows, problems }
+}

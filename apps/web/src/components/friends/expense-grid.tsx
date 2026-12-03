@@ -1,18 +1,31 @@
 import { ChevronDownIcon, ChevronRightIcon, LockIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
+import { StandardBar } from '#/components/standard-bar'
+import { Checkbox } from '#/components/ui/checkbox'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuShortcut,
+  ContextMenuTrigger,
+} from '#/components/ui/context-menu'
 import { api } from '#/lib/api'
 import { errorCodeMessage } from '#/lib/apiError'
 import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
 import { amountInputValue, formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
+import { useStandardMode } from '#/lib/preferences'
 import {
   findCategory,
   formatDate,
   isoDate,
   parseDate,
+  parseTsv,
   rankCell,
+  toTsv,
 } from '#/lib/register'
 import {
   balanceText,
@@ -49,16 +62,19 @@ import {
   choiceText,
   hasLines,
   needsLines,
+  splitCells,
   splitFooter,
   splitLineLocked,
   splitLinePatch,
   splitLineText,
   splitLineToggles,
   splitLines,
+  splitsFromCells,
 } from '#/lib/split-lines'
+import { plainWords, rebaseLines } from '#/lib/standard'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
-import { KeyHelp, friendKeys } from '../register/key-help'
+import { KeyHelp, friendKeys, friendStandard } from '../register/key-help'
 import { useKeyFeed } from '../register/use-key-feed'
 import type { Key, Keymap } from '#/lib/keymap'
 import type { Context } from '#/lib/register'
@@ -85,6 +101,8 @@ import type { Suggestion } from '../register/cell-editor'
 
 const ROW_HEIGHT = 32
 const GUTTER = 28
+/** Standard mode's gutter: a tick box beside the marker (ADR-155). */
+const STANDARD_GUTTER = 52
 const widths: Record<SplitColumn, number> = {
   date: 72,
   description: 140,
@@ -114,12 +132,12 @@ interface Layout {
   width: number
 }
 
-function layoutOf(room: number): Layout {
-  const least = splitColumns.reduce((sum, c) => sum + widths[c], GUTTER)
+function layoutOf(room: number, gutter: number): Layout {
+  const least = splitColumns.reduce((sum, c) => sum + widths[c], gutter)
   const extra = Math.max(0, room - least)
   const lefts = {} as Record<SplitColumn, number>
   const sized = {} as Record<SplitColumn, number>
-  let x = GUTTER
+  let x = gutter
   for (const c of splitColumns) {
     sized[c] = widths[c] + Math.floor(extra * (stretch[c] ?? 0))
     lefts[c] = x
@@ -128,7 +146,7 @@ function layoutOf(room: number): Layout {
   return {
     lefts,
     widths: sized,
-    template: `${GUTTER}px ${splitColumns.map((c) => `${sized[c]}px`).join(' ')}`,
+    template: `${gutter}px ${splitColumns.map((c) => `${sized[c]}px`).join(' ')}`,
     width: x,
   }
 }
@@ -143,6 +161,18 @@ interface Message {
 interface Range {
   from: number
   to: number
+}
+
+/** A left click on a cell, and the keys held. */
+interface Click {
+  /** A double click. */
+  enter: boolean
+  /** Shift held. */
+  extend: boolean
+  /** Ctrl or ⌘ held. */
+  toggle: boolean
+  x: number
+  y: number
 }
 
 /** Whose expenses the grid edits. */
@@ -225,12 +255,13 @@ function initialRows(
   const at = new Map(saved.map((r, i) => [r.id, i]))
   const fresh: Array<SplitRow> = []
   for (const d of draft.rows) {
-    if (!d.base) {
-      fresh.push(d)
+    const i = at.get(d.id)
+    // A new line is laid over its saved self once it has one (standard
+    // mode saves as it goes, ADR-155, and it may have changed meanwhile).
+    if (i === undefined) {
+      if (!d.base) fresh.push(d)
       continue
     }
-    const i = at.get(d.id)
-    if (i === undefined) continue
     saved[i] = { ...d, base: saved[i].base }
   }
   const place = new Map(draft.order.map((id, i) => [id, i]))
@@ -261,7 +292,12 @@ export function ExpenseGrid({
       ? '群組已封存，取消封存後才能修改'
       : null
   const [room, setRoom] = useState(0)
-  const layout = layoutOf(room)
+  /**
+   * Standard mode (ADR-155): a click edits, lines are ticked, a context
+   * menu acts on them, and each change is saved as it is made.
+   */
+  const standard = useStandardMode()
+  const layout = layoutOf(room, standard ? STANDARD_GUTTER : GUTTER)
   const columns = splitColumns
   const [rows, setRows] = useState<Array<SplitRow>>(() =>
     initialRows(expenses, readDraft(key), people),
@@ -287,6 +323,15 @@ export function ExpenseGrid({
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
   /** The member line under the cursor's expense, or null on the expense itself. */
   const [sub, setSub] = useState<number | null>(null)
+  /** The ticked lines, by id (standard mode). */
+  const [ticked, setTicked] = useState<Set<string>>(new Set())
+  /** Where a click opened the cell editor, for its caret. */
+  const [caretPoint, setCaretPoint] = useState<{
+    x: number
+    y: number
+  } | null>(null)
+  /** Standard mode: when the changes were last saved by themselves. */
+  const [savedAt, setSavedAt] = useState<number | null>(null)
 
   const gridRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -300,6 +345,18 @@ export function ExpenseGrid({
   const lastChange = useRef<{ op: 'd' | 'p' | 'P'; lines: number } | null>(null)
   const lastVisual = useRef<{ anchor: number; row: number } | null>(null)
   const opened = useRef<{ id: string; from: typeof cursor } | null>(null)
+  /** The lines a command typed on ticked lines, or from the menu, acts on. */
+  const commandIds = useRef<Array<string> | null>(null)
+  /** The line a Shift-click ticks from. */
+  const tickFrom = useRef(0)
+  /** The changes the last automatic save tried, not tried again unchanged. */
+  const tried = useRef('')
+  /** The text the last copy put on the clipboard, to paste the lines themselves. */
+  const copiedText = useRef('')
+  /** The rows as they are now, for a save that ends later. */
+  const latest = useRef(rows)
+  /** Expenses deleted on the server, whose ids cannot be saved again. */
+  const gone = useRef(new Set<string>())
 
   const now = new Date()
   const today = isoDate(now)
@@ -318,8 +375,8 @@ export function ExpenseGrid({
       : null
 
   useEffect(() => {
-    setEditorStatus({ mode, dirty })
-  }, [mode, dirty])
+    setEditorStatus({ mode, dirty, standard })
+  }, [mode, dirty, standard])
   useEffect(() => () => setEditorStatus(null), [])
   useEffect(() => {
     const unsaved = rows.some((r) => splitStatus(r, people) !== 'clean')
@@ -336,6 +393,9 @@ export function ExpenseGrid({
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
+  useEffect(() => {
+    latest.current = rows
+  }, [rows])
   const memberCount = people.members.length
   /** Whether an expense's member lines are shown: opened, and it has them. */
   const linesOpen = (row: SplitRow) =>
@@ -348,8 +408,6 @@ export function ExpenseGrid({
     sub !== null && current && linesOpen(current) && sub < subCount(current)
       ? sub
       : null
-  /** The cursor is on the 合計 line. */
-  const onFooter = subLine === memberCount
   /** Where each line starts, the open ones' member lines below them. */
   const tops: Array<number> = []
   let bottom = 0
@@ -369,6 +427,22 @@ export function ExpenseGrid({
     else if (top + ROW_HEIGHT > el.scrollTop + el.clientHeight)
       el.scrollTop = top + ROW_HEIGHT - el.clientHeight
   }, [cursorTop])
+
+  // Standard mode saves as it goes (ADR-155): a change is saved as soon as
+  // no cell is being typed in (the expense being typed in, its member lines
+  // included, waits). The same changes are not tried twice.
+  useEffect(() => {
+    if (!standard || saving || mode === 'command' || readOnly) return
+    const except = mode === 'insert' ? (current?.id ?? null) : null
+    const waiting = rows.filter(
+      (r, i) => states[i] !== 'clean' && r.id !== except,
+    )
+    if (waiting.length === 0) return
+    const signature = JSON.stringify([waiting, rows.map((r) => r.id)])
+    if (signature === tried.current) return
+    tried.current = signature
+    void save(except)
+  })
 
   // ---------- buffer changes
 
@@ -409,24 +483,44 @@ export function ExpenseGrid({
     return changed.length
   }
 
+  /**
+   * An undo or redo step laid over what is saved now (standard mode saved
+   * as it went, rebaseLines). An expense deleted and saved since comes back
+   * under a new id: the server keeps the deleted one's.
+   */
+  function rebase(step: Array<SplitRow>): Array<SplitRow> {
+    return rebaseLines(step, rows).map((r) =>
+      !r.base && gone.current.has(r.id) ? { ...r, id: crypto.randomUUID() } : r,
+    )
+  }
+
   function undo() {
     const prev = history.current.undo.pop()
     if (!prev) return say('已經是最早的狀態')
     history.current.redo.push(rows)
-    setRows(prev)
-    setCursor((c) => ({ ...c, row: clamp(c.row, prev.length) }))
+    const back = standard ? rebase(prev) : prev
+    if (standard) say('已復原')
+    setRows(back)
+    setCursor((c) => ({ ...c, row: clamp(c.row, back.length) }))
   }
 
   function redo() {
     const next = history.current.redo.pop()
     if (!next) return say('已經是最新的狀態')
     history.current.undo.push(rows)
-    setRows(next)
-    setCursor((c) => ({ ...c, row: clamp(c.row, next.length) }))
+    const forth = standard ? rebase(next) : next
+    if (standard) say('已重做')
+    setRows(forth)
+    setCursor((c) => ({ ...c, row: clamp(c.row, forth.length) }))
   }
 
   function say(text: string, tone: Message['tone'] = 'info') {
-    setMessage({ text, tone })
+    setMessage({ text: standard ? plainWords(text) : text, tone })
+  }
+
+  /** The Vim wording of a message, or standard mode's (ADR-155). */
+  function tell(vim: string, plain: string, tone: Message['tone'] = 'info') {
+    setMessage({ text: standard ? plain : vim, tone })
   }
 
   /** Says why the lines cannot change, when they cannot. */
@@ -463,6 +557,23 @@ export function ExpenseGrid({
     return rows.slice(from, to + 1).map((r) => r.id)
   }
 
+  /** The lines of `ids`, in the grid's order. */
+  function linesOf(ids: Array<string>): Array<SplitRow> {
+    const set = new Set(ids)
+    return rows.filter((r) => set.has(r.id))
+  }
+
+  /**
+   * What an action acts on (ADR-154): the ticked lines (standard mode),
+   * else the visual selection, else the cursor's line.
+   */
+  function targetIds(): Array<string> {
+    if (standard && ticked.size > 0)
+      return rows.filter((r) => ticked.has(r.id)).map((r) => r.id)
+    if (selection) return idsIn(selection)
+    return current ? [current.id] : []
+  }
+
   // ---------- line commands
 
   /** The account a new line pays from: the cursor line's, or the first one on the budget. */
@@ -488,6 +599,7 @@ export function ExpenseGrid({
     setPick(0)
     setNavigated(false)
     setBulk(false)
+    setCaretPoint(null)
     setMode('insert')
     say(hint)
   }
@@ -509,35 +621,52 @@ export function ExpenseGrid({
     )
   }
 
-  /**
-   * `:settle`: settlements for what is owed now: with a friend one for the
-   * balance, in a group the transfers settleUp suggests.
-   */
   /** i or Enter on the 合計 line: nothing to type; where to fix the total (ADR-147). */
   function footerAction(index: number) {
     const row = rows.at(index)
     const footer = row && splitFooter(row, people, ctx.minorUnits)
-    say(
-      footer?.fix != null
-        ? `合計是算出來的；要把金額改成 ${formatAmount(footer.fix, ctx.minorUnits)}，在這一筆的金額按 i 從清單選（或 :sum）`
-        : '合計是算出來的',
+    if (footer?.fix == null) return say('合計是算出來的')
+    const fix = formatAmount(footer.fix, ctx.minorUnits)
+    tell(
+      `合計是算出來的；要把金額改成 ${fix}，在這一筆的金額按 i 從清單選（或 :sum）`,
+      `合計是算出來的；要把金額改成 ${fix}，點這一筆的金額從清單選（或 :sum）`,
     )
   }
 
-  /** :sum: the cursor's expense's total set to what its parts add up to (ADR-146). */
-  function sumTotal() {
-    if (locked() || !current) return
-    if (linesLocked([current])) return
-    const patch = sumPatch(current, people)
-    if (typeof patch === 'string') return say(patch, 'error')
-    if (patch.total === current.total) return say('金額已經是每個人填的總和')
-    change(rows.with(cursor.row, { ...current, ...patch }))
-    clearProblems([current.id])
-    say(
-      `金額改成 ${formatAmount(patch.total ?? 0, ctx.minorUnits)}（u 可以復原）`,
+  /** :sum: each expense's total set to what its parts add up to (ADR-146). */
+  function sumLines(ids: Array<string>) {
+    const lines = linesOf(ids).filter((r) => !r.deleted)
+    if (locked() || lines.length === 0) return
+    if (linesLocked(lines)) return
+    if (lines.length === 1) {
+      const [row] = lines
+      const patch = sumPatch(row, people)
+      if (typeof patch === 'string') return say(patch, 'error')
+      if (patch.total === row.total) return say('金額已經是每個人填的總和')
+      patchRows([row.id], () => patch)
+      return say(
+        `金額改成 ${formatAmount(patch.total ?? 0, ctx.minorUnits)}（u 可以復原）`,
+      )
+    }
+    let error = ''
+    const n = patchRows(
+      lines.map((r) => r.id),
+      (row) => {
+        const patch = sumPatch(row, people)
+        if (typeof patch !== 'string') return patch
+        error ||= patch
+        return null
+      },
     )
+    if (n === 0)
+      return say(error || '金額已經是每個人填的總和', error ? 'error' : 'info')
+    say(`${n} 筆分帳的金額改成每個人填的總和（u 可以復原）`)
   }
 
+  /**
+   * `:settle`: settlements for what is owed now: with a friend one for the
+   * balance, in a group the transfers settleUp suggests.
+   */
   function settle() {
     if (locked()) return
     const transfers = settleUp(memberBalances(rows, people), people)
@@ -565,13 +694,15 @@ export function ExpenseGrid({
       row: index + Math.max(0, mine),
       col: columns.indexOf(mine >= 0 ? 'account' : 'date'),
     })
-    say(
-      `${transfers
-        .map(
-          (t) =>
-            `${nameOf(people, t.from)}還${nameOf(people, t.to)} ${money(t.amount)}`,
-        )
-        .join('、')}：確認帳戶和日期後 :w 儲存`,
+    const said = transfers
+      .map(
+        (t) =>
+          `${nameOf(people, t.from)}還${nameOf(people, t.to)} ${money(t.amount)}`,
+      )
+      .join('、')
+    tell(
+      `${said}：確認帳戶和日期後 :w 儲存`,
+      `已加入還款：${said}（帳戶和日期可以再改）`,
     )
   }
 
@@ -590,47 +721,143 @@ export function ExpenseGrid({
     return true
   }
 
+  // ---------- operations on lines by id (ADR-154): the Vim keys and the
+  // standard layer both call these
+
   /**
    * `dd`: saved lines are marked deleted until :w and kept for `p`; unsaved
-   * lines are removed. `dd` on lines already marked takes the mark off.
+   * lines are removed. Lines already marked have the mark taken off. False
+   * when nothing was done.
    */
-  function deleteRange({ from, to }: Range) {
-    if (locked() || linesLocked(rows.slice(from, to + 1))) return
-    const targets = rows.slice(from, to + 1)
-    if (targets.length === 0) return
+  function deleteLines(ids: Array<string>): boolean {
+    const targets = linesOf(ids)
+    if (locked() || linesLocked(targets)) return false
+    if (targets.length === 0) return false
     const restore = targets.every((t) => t.deleted)
-    const ids = new Set(targets.map((t) => t.id))
-    lastChange.current = { op: 'd', lines: to - from + 1 }
+    const chosen = new Set(targets.map((t) => t.id))
+    setTicked(new Set())
     if (restore) {
-      change(rows.map((r) => (ids.has(r.id) ? { ...r, deleted: false } : r)))
-      return say(`已取消 ${ids.size} 筆分帳的刪除標記`)
+      change(rows.map((r) => (chosen.has(r.id) ? { ...r, deleted: false } : r)))
+      say(`已取消 ${chosen.size} 筆分帳的刪除標記`)
+      return true
     }
     yanked.current = targets.map((r) => ({ ...r, deleted: false, base: null }))
+    const first = rows.findIndex((r) => chosen.has(r.id))
     const next = rows.flatMap((r) =>
-      !ids.has(r.id) ? [r] : r.base ? [{ ...r, deleted: true }] : [],
+      !chosen.has(r.id) ? [r] : r.base ? [{ ...r, deleted: true }] : [],
     )
     change(next)
-    setCursor((c) => ({ ...c, row: clamp(from, next.length) }))
+    setCursor((c) => ({ ...c, row: clamp(first, next.length) }))
     const marked = targets.filter((t) => t.base).length
-    say(
+    tell(
       marked > 0
         ? `已標記刪除 ${marked} 筆分帳（:w 儲存後才會刪除，帳本裡的交易也會一起刪掉），u 可以復原`
         : `已移除 ${targets.length} 筆未儲存的分帳，u 可以復原，p 可以貼上`,
+      `已刪除 ${targets.length} 筆分帳（帳本裡的交易也會一起刪掉），Ctrl-Z 可以復原`,
     )
+    return true
+  }
+
+  function deleteRange(range: Range) {
+    if (deleteLines(idsIn(range)))
+      lastChange.current = { op: 'd', lines: range.to - range.from + 1 }
+  }
+
+  /** Keeps copies of the lines for `p` (new expenses when pasted). */
+  function yankLines(ids: Array<string>): Array<SplitRow> {
+    const picked = linesOf(ids)
+    if (picked.length === 0) return []
+    yanked.current = picked.map((r) => ({ ...r, deleted: false, base: null }))
+    say(`已複製 ${picked.length} 筆分帳（p 貼上）`)
+    return picked
   }
 
   function yank(range: Range) {
-    const picked = rows.slice(range.from, range.to + 1)
+    if (yankLines(idsIn(range)).length > 0)
+      setCursor((c) => ({ ...c, row: range.from }))
+  }
+
+  /** Copies the lines to the clipboard as spreadsheet text, and keeps them. */
+  function copyLines(ids: Array<string>, clipboard?: DataTransfer) {
+    const picked = yankLines(ids)
     if (picked.length === 0) return
-    yanked.current = picked.map((r) => ({ ...r, deleted: false, base: null }))
-    setCursor((c) => ({ ...c, row: range.from }))
-    say(`已複製 ${picked.length} 筆分帳（p 貼上）`)
+    const text = toTsv(splitCells(picked, people, ctx))
+    copiedText.current = text
+    if (clipboard) clipboard.setData('text/plain', text)
+    else
+      navigator.clipboard
+        .writeText(text)
+        .catch(() => say('無法寫入剪貼簿', 'error'))
+  }
+
+  /** Puts copies of the lines right after the last of them (Ctrl-D). */
+  function duplicateLines(ids: Array<string>) {
+    if (locked()) return
+    const picked = linesOf(ids).filter((r) => !r.deleted)
+    if (picked.length === 0) return say('沒有可以複製的分帳')
+    const copies = picked.map((r) => ({
+      ...r,
+      id: crypto.randomUUID(),
+      base: null,
+    }))
+    const last = rows.indexOf(picked[picked.length - 1])
+    change(rows.toSpliced(last + 1, 0, ...copies))
+    setCursor((c) => ({ ...c, row: last + 1 }))
+    setSub(null)
+    setTicked(new Set())
+    say(`已複製成 ${copies.length} 筆新的分帳（u 可以復原）`)
+  }
+
+  /**
+   * Pastes spreadsheet lines as new expenses after the cursor's line
+   * (`splitsFromCells`); the page's own copy pastes the lines themselves.
+   */
+  function pasteText(text: string) {
+    if (text === copiedText.current && yanked.current.length > 0)
+      return paste(true)
+    if (locked()) return
+    const { rows: made, problems: bad } = splitsFromCells(
+      parseTsv(text),
+      people,
+      ctx,
+      now,
+      () =>
+        newSplitRow(crypto.randomUUID(), today, defaultAccount(), null, people),
+    )
+    const note = bad.length
+      ? `；第 ${bad.map((b) => b.line).join('、')} 行沒有貼上（${bad[0].message}）`
+      : ''
+    if (made.length === 0)
+      return say(
+        bad.length ? `沒有貼上${note.slice(1)}` : '剪貼簿裡沒有分帳',
+        'error',
+      )
+    const index = rows.length === 0 ? 0 : cursor.row + 1
+    change(rows.toSpliced(index, 0, ...made))
+    setCursor((c) => ({ ...c, row: index }))
+    setSub(null)
+    say(
+      `已貼上 ${made.length} 筆分帳${note}（u 可以復原）`,
+      bad.length ? 'error' : 'info',
+    )
+  }
+
+  /** 貼上 from the menu: the clipboard when it may be read, else the lines copied here. */
+  async function pasteFromMenu() {
+    try {
+      pasteText(await navigator.clipboard.readText())
+    } catch {
+      paste(true)
+    }
   }
 
   function paste(after: boolean) {
     if (locked()) return
     if (yanked.current.length === 0) {
-      return say('還沒有複製任何分帳（yy，或 V 選取後按 y）')
+      return tell(
+        '還沒有複製任何分帳（yy，或 V 選取後按 y）',
+        '還沒有複製任何分帳：先勾選或在一行上按右鍵複製',
+      )
     }
     const lines = yanked.current.map((r) => ({
       ...r,
@@ -730,7 +957,10 @@ export function ExpenseGrid({
   // ---------- cells
 
   function editable(row: SplitRow, col: SplitColumn): string | null {
-    if (row.deleted) return '這筆分帳已標記刪除，按 u 復原或 dd 取消'
+    if (row.deleted)
+      return standard
+        ? '這筆分帳已刪除，按 Ctrl-Z 復原'
+        : '這筆分帳已標記刪除，按 u 復原或 dd 取消'
     if (col === 'mine') return '我的份是從金額和怎麼分算出來的'
     if (col === 'balance')
       return friendName
@@ -746,14 +976,23 @@ export function ExpenseGrid({
     return null
   }
 
-  function startInsertAt(index: number, colIndex: number, clear = false) {
+  /**
+   * Starts editing a cell: the line's own, or under it its member line
+   * `member` (memberCount: the 合計 line); the cursor's by default.
+   */
+  function startInsertAt(
+    index: number,
+    colIndex: number,
+    clear = false,
+    member: number | null = index === cursor.row ? subLine : null,
+  ) {
     if (locked() || linesLocked(rows.slice(index, index + 1))) return
     const row = rows.at(index)
     const col = columns[colIndex]
-    if (!row) return say('還沒有分帳，按 o 新增一筆')
-    if (index === cursor.row && onFooter) return footerAction(index)
-    if (index === cursor.row && subLine !== null)
-      return startLineEdit(row, subLine, col, clear)
+    if (!row)
+      return tell('還沒有分帳，按 o 新增一筆', '還沒有分帳，按「新增分帳」')
+    if (member === memberCount) return footerAction(index)
+    if (member !== null) return startLineEdit(row, member, col, clear)
     const reason = editable(row, col)
     if (reason) return say(reason, 'error')
     setEdit(clear ? '' : cellText(row, col))
@@ -784,6 +1023,13 @@ export function ExpenseGrid({
 
   /** j / k through the lines and the open member lines. */
   function stepLine(n: number) {
+    const { row, sub: k } = lineAfter(n)
+    setCursor((c) => ({ ...c, row }))
+    setSub(k)
+  }
+
+  /** Where `n` lines down (up when negative) is, member lines counted. */
+  function lineAfter(n: number): { row: number; sub: number | null } {
     let r = cursor.row
     let k = subLine
     const isOpen = (index: number) => {
@@ -806,8 +1052,7 @@ export function ExpenseGrid({
         k = isOpen(r) ? last(r) : null
       }
     }
-    setCursor((c) => ({ ...c, row: r }))
-    setSub(k)
+    return { row: r, sub: k }
   }
 
   /** The member line's field under a column: 金額 is what they paid (several paid, or a friend's parts), 誰付・怎麼分 their part. */
@@ -836,8 +1081,7 @@ export function ExpenseGrid({
     if (splitLineToggles(row, field)) {
       const patch = splitLinePatch(row, people, id, field, '', ctx.minorUnits)
       if (typeof patch === 'string') return say(patch, 'error')
-      change(rows.with(cursor.row, { ...row, ...patch }))
-      clearProblems([row.id])
+      patchRows([row.id], () => patch)
       return
     }
     setEdit(clear ? '' : splitLineText(row, people, id, field, ctx.minorUnits))
@@ -965,31 +1209,37 @@ export function ExpenseGrid({
     // A split to fill in per member opens its member lines.
     if (subLine === null && column === 'split' && needsLines(next, people)) {
       setOpen(next, true)
-      say('在底下每個人的那一列填上金額（za 收合）')
+      tell(
+        '在底下每個人的那一列填上金額（za 收合）',
+        '在底下每個人的那一列填上金額（點箭頭收合）',
+      )
     }
     return next
   }
 
-  function finishCell(move: 'stay' | 'next' | 'prev'): void {
+  /** Keeps the cell and goes on; false when what was typed cannot be kept. */
+  function finishCell(move: 'stay' | 'next' | 'prev'): boolean {
     const row = commitCell(chosenText())
-    if (!row) return
+    if (!row) return false
     if (move === 'stay' || bulk || subLine !== null) {
       setMode('normal')
-      return
+      return true
     }
     let col = cursor.col
     for (;;) {
       col += move === 'next' ? 1 : -1
       if (col < 0 || col >= columns.length) {
         setMode('normal')
-        return
+        return true
       }
       if (!editable(row, columns[col])) break
     }
     setCursor((c) => ({ ...c, col }))
     setEdit(cellText(row, columns[col]))
+    setCaretPoint(null)
     setPick(0)
     setNavigated(false)
+    return true
   }
 
   // ---------- saving
@@ -1000,22 +1250,49 @@ export function ExpenseGrid({
     return known === '發生未知錯誤' ? fallback : known
   }
 
-  async function save(): Promise<boolean> {
-    const found = new Map<string, SplitProblem>()
+  /**
+   * Saves the buffer (:w). Standard mode saves as it goes (ADR-155): it
+   * leaves out `except`, the expense being typed in, and expenses with
+   * problems (`held`: those the server reported last time), which wait
+   * until they are fixed, as does anything changed meanwhile. The batch is
+   * all or nothing, so expenses the server finds problems with are held
+   * and the rest sent again, once.
+   */
+  async function save(
+    except: string | null = null,
+    held: Map<string, SplitProblem> = new Map(),
+  ): Promise<boolean> {
+    const found = new Map<string, SplitProblem>(held)
     for (const [i, row] of rows.entries()) {
+      if (row.id === except || found.has(row.id)) continue
       if (states[i] === 'clean') continue
       const p = validateSplit(row, ctx, people)
       if (p) found.set(row.id, p)
     }
-    if (found.size > 0) return reportProblems(found)
+    if (found.size > 0) {
+      reportProblems(found)
+      if (!standard) return false
+    }
+    const waits = (r: SplitRow) => r.id === except || found.has(r.id)
     const upserts = rows
-      .filter((_, i) => states[i] === 'new' || states[i] === 'changed')
+      .filter(
+        (r, i) => !waits(r) && (states[i] === 'new' || states[i] === 'changed'),
+      )
       .map((r) => toSplitInput(r, people))
-    const deletes = rows.filter((r) => r.deleted && r.base).map((r) => r.id)
+    const deletes = rows
+      .filter((r) => !waits(r) && r.deleted && r.base)
+      .map((r) => r.id)
     if (upserts.length === 0 && deletes.length === 0) {
-      say('沒有需要儲存的變更')
+      if (found.size > 0) return false
+      if (!standard) say('沒有需要儲存的變更')
       return true
     }
+    // What was sent, to tell it from what changed while it was out.
+    const sent = new Map(
+      rows
+        .filter((r, i) => !waits(r) && states[i] !== 'clean')
+        .map((r) => [r.id, JSON.stringify(r)]),
+    )
     setSaving(true)
     try {
       const body = { upserts, deletes }
@@ -1037,7 +1314,10 @@ export function ExpenseGrid({
             message: messageFor(p.code, p.message),
           })
         }
-        return reportProblems(fromServer)
+        // Standard mode: the others are sent again without them, once.
+        if (standard && held.size === 0 && fromServer.size > 0)
+          return await save(except, fromServer)
+        return reportProblems(new Map([...found, ...fromServer]))
       }
       if (!data) {
         const code = 'code' in error ? String(error.code) : ''
@@ -1047,7 +1327,37 @@ export function ExpenseGrid({
         )
         return false
       }
+      for (const id of deletes) gone.current.add(id)
       const fresh = await reload()
+      if (standard) {
+        // Expenses still unsaved (the one typed in, those with problems,
+        // and any changed meanwhile) are laid over what was saved, in the
+        // page's order; undo keeps working (rebase).
+        const lines = latest.current
+        const left = lines.filter(
+          (r) =>
+            splitStatus(r, people) !== 'clean' &&
+            sent.get(r.id) !== JSON.stringify(r),
+        )
+        const next = initialRows(
+          fresh,
+          {
+            version: DRAFT_VERSION,
+            rows: left,
+            order: lines.map((r) => r.id),
+          },
+          people,
+        )
+        setRows(next)
+        setProblems(found)
+        setCursor((c) => {
+          const at = lines[c.row]?.id
+          const i = next.findIndex((r) => r.id === at)
+          return { ...c, row: i >= 0 ? i : clamp(c.row, next.length) }
+        })
+        setSavedAt(Date.now())
+        return true
+      }
       const next = fresh.map((x) => rowFromExpense(x, people))
       writeDraft(key, null, people)
       history.current = { undo: [], redo: [] }
@@ -1068,6 +1378,15 @@ export function ExpenseGrid({
     setProblems(found)
     const first = rows.findIndex((r) => found.has(r.id))
     const p = found.get(rows[first]?.id ?? '')
+    // Standard mode saved by itself: the problem stays on its line, the
+    // cursor where the user went.
+    if (standard) {
+      say(
+        `${found.size} 筆分帳還沒儲存：${p?.message ?? ''}（改好就會儲存）`,
+        'error',
+      )
+      return false
+    }
     if (first >= 0) {
       const col = p?.field ? columns.indexOf(p.field) : -1
       setCursor({ row: first, col: col >= 0 ? col : cursor.col })
@@ -1088,6 +1407,8 @@ export function ExpenseGrid({
 
   async function runCommand(raw: string) {
     const cmd = raw.trim()
+    const ids = commandIds.current ?? (current ? [current.id] : [])
+    commandIds.current = null
     setMode('normal')
     setCommand('')
     if (cmd === 'w') {
@@ -1108,7 +1429,7 @@ export function ExpenseGrid({
     } else if (cmd === 'settle') {
       settle()
     } else if (cmd === 'sum') {
-      sumTotal()
+      sumLines(ids)
     } else if (/^winc(md)? [hjkl]$/.test(cmd)) {
       const dir = windowDirection(cmd.slice(-1))
       if (dir) movePane(dir, gridRef.current)
@@ -1351,11 +1672,13 @@ export function ExpenseGrid({
         return true
       case '<Esc>':
       case '<C-c>':
+        commandIds.current = null
         setMode('normal')
         setCommand('')
         return true
       case '<BS>':
         if (command !== '') return false
+        commandIds.current = null
         setMode('normal')
         return true
       default:
@@ -1365,6 +1688,393 @@ export function ExpenseGrid({
         }
         return false
     }
+  }
+
+  // ---------- standard mode (ADR-155): pointer and ordinary keys
+
+  function tickRange(from: number, to: number) {
+    const lo = clamp(Math.min(from, to))
+    const hi = clamp(Math.max(from, to))
+    setTicked(new Set(rows.slice(lo, hi + 1).map((r) => r.id)))
+  }
+
+  function toggleTick(index: number) {
+    const row = rows.at(index)
+    if (!row) return
+    const next = new Set(ticked)
+    if (next.has(row.id)) next.delete(row.id)
+    else next.add(row.id)
+    setTicked(next)
+    tickFrom.current = index
+  }
+
+  /** Keeps what is typed in the cell; false when it cannot be kept. */
+  function leaveCell(): boolean {
+    if (mode !== 'insert') return true
+    if (!commitCell(chosenText())) return false
+    setMode('normal')
+    return true
+  }
+
+  /** Why a line's own cell cannot be edited, or null. */
+  function cellLocked(row: SplitRow, col: SplitColumn): string | null {
+    return readOnly ?? lineLocked(row, people) ?? editable(row, col)
+  }
+
+  /** A click on an expense's own cell. */
+  function pickCell(index: number, col: number, click: Click) {
+    if (standard) {
+      if (!leaveCell()) return
+      setSub(null)
+      setCursor({ row: index, col })
+      if (click.extend) return tickRange(tickFrom.current, index)
+      if (click.toggle) return toggleTick(index)
+      tickFrom.current = index
+      // A click edits the cell at once, the caret where it was (the split
+      // opens its list); a cell that cannot change only says why.
+      const row = rows.at(index)
+      const reason = row ? cellLocked(row, columns[col]) : null
+      if (reason) return say(reason)
+      setCaretPoint({ x: click.x, y: click.y })
+      startInsertAt(index, col, false, null)
+      return
+    }
+    if (mode === 'insert' && !commitCell(edit)) return
+    if (click.extend) {
+      if (mode !== 'visual') setAnchor(cursor.row)
+      setMode('visual')
+      setCursor({ row: index, col })
+      gridRef.current?.focus({ preventScroll: true })
+      return
+    }
+    if (mode === 'visual') endVisual()
+    setMode('normal')
+    setSub(null)
+    setCursor({ row: index, col })
+    if (click.enter) startInsertAt(index, col, false, null)
+  }
+
+  /** A click on a member line's cell (k: the member; memberCount: 合計). */
+  function pickMember(index: number, k: number, col: number, click: Click) {
+    const row = rows.at(index)
+    if (!row) return
+    if (standard) {
+      if (!leaveCell()) return
+      setCursor({ row: index, col })
+      setSub(k)
+      // The 合計 line says where to fix the total; a member's name is shown only.
+      if (k === memberCount) return footerAction(index)
+      if (!lineField(columns[col])) return
+      setCaretPoint({ x: click.x, y: click.y })
+      startInsertAt(index, col, false, k)
+      return
+    }
+    if (mode === 'insert' && !commitCell(edit)) return
+    if (mode === 'visual') endVisual()
+    setMode('normal')
+    setCursor({ row: index, col })
+    setSub(k)
+    if (!click.enter) return
+    if (k === memberCount) footerAction(index)
+    else startLineEdit(row, k, columns[col], false)
+  }
+
+  /** Starts editing the cursor's cell from the keyboard. */
+  function editHere(first?: string) {
+    setCaretPoint(null)
+    startInsertAt(cursor.row, cursor.col, first !== undefined)
+    if (first !== undefined) setEdit(first)
+  }
+
+  /** Delete on a member line: its cell emptied (a part or a payment). */
+  function clearMemberCell() {
+    const id = subLine === null ? null : people.members[subLine]?.id
+    const field = lineField(column)
+    if (!current || !id || !field || locked() || linesLocked([current])) return
+    if (splitLineToggles(current, field)) return
+    const patch = splitLinePatch(current, people, id, field, '', ctx.minorUnits)
+    if (typeof patch === 'string') return say(patch, 'error')
+    patchRows([current.id], () => patch)
+  }
+
+  /** Ordinary keys on the grid in standard mode; false leaves them to the browser. */
+  function standardKey(e: React.KeyboardEvent): boolean {
+    const ctrl = e.ctrlKey || e.metaKey
+    const page = Math.max(
+      1,
+      Math.floor((scrollRef.current?.clientHeight ?? 320) / ROW_HEIGHT),
+    )
+    /** ↑ and ↓ go through the member lines too; with Shift they tick. */
+    const step = (n: number) => {
+      const to = lineAfter(n)
+      if (e.shiftKey) tickRange(tickFrom.current, to.row)
+      else tickFrom.current = to.row
+      setCursor((c) => ({ ...c, row: to.row }))
+      setSub(to.sub)
+    }
+    if (ctrl) {
+      switch (e.key.toLowerCase()) {
+        case 'z':
+          if (e.shiftKey) redo()
+          else undo()
+          return true
+        case 'y':
+          redo()
+          return true
+        case 'a':
+          setTicked(new Set(rows.map((r) => r.id)))
+          return true
+        case 's':
+          tried.current = ''
+          void save()
+          return true
+        // Ctrl-C and Ctrl-V are the copy and paste events' (onCopy, onPaste).
+        case 'd':
+          duplicateLines(targetIds())
+          return true
+        case 'home':
+          moveTo(0, cursor.col)
+          return true
+        case 'end':
+          moveTo(rows.length - 1, cursor.col)
+          return true
+        default:
+          return false
+      }
+    }
+    if (e.altKey) return false
+    switch (e.key) {
+      case 'ArrowDown':
+        step(1)
+        return true
+      case 'ArrowUp':
+        step(-1)
+        return true
+      case 'ArrowRight':
+        moveTo(cursor.row, cursor.col + 1)
+        return true
+      case 'ArrowLeft':
+        moveTo(cursor.row, cursor.col - 1)
+        return true
+      case 'Tab':
+        moveTo(cursor.row, cursor.col + (e.shiftKey ? -1 : 1))
+        return true
+      case 'Home':
+        moveTo(cursor.row, 0)
+        return true
+      case 'End':
+        moveTo(cursor.row, columns.length - 1)
+        return true
+      case 'PageDown':
+        moveTo(cursor.row + page, cursor.col)
+        return true
+      case 'PageUp':
+        moveTo(cursor.row - page, cursor.col)
+        return true
+      case 'Enter':
+      case 'F2':
+        editHere()
+        return true
+      case ' ':
+        toggleTick(cursor.row)
+        return true
+      case 'Delete':
+      case 'Backspace':
+        // On a member line its cell is emptied; elsewhere the lines go.
+        if (subLine !== null && ticked.size === 0) clearMemberCell()
+        else deleteLines(targetIds())
+        return true
+      case 'Escape':
+        setTicked(new Set())
+        setMessage(null)
+        return true
+      case ':':
+        // The command line stays in standard mode, on the ticked lines.
+        commandIds.current = ticked.size > 0 ? targetIds() : null
+        setCommand('')
+        setMode('command')
+        return true
+    }
+    // Typing a character edits the cell, starting with it.
+    if ([...e.key].length === 1) {
+      editHere(e.key)
+      return true
+    }
+    return false
+  }
+
+  /**
+   * After a cell is kept with Enter: the line below, the first member line
+   * when the expense's lines are open (or were just opened to be filled),
+   * past the 合計 line to the next expense.
+   */
+  function goBelow(row: SplitRow) {
+    if (subLine === null) {
+      const open =
+        linesOpen(row) || (column === 'split' && needsLines(row, people))
+      if (open && hasLines(row, people)) return setSub(0)
+    } else if (subLine + 1 < memberCount) return setSub(subLine + 1)
+    if (cursor.row + 1 < rows.length) moveTo(cursor.row + 1, cursor.col)
+  }
+
+  /** Keys in the cell editor in standard mode. */
+  function standardEditKey(e: React.KeyboardEvent): boolean {
+    const options = suggestions()
+    const ctrl = e.ctrlKey || e.metaKey
+    if (ctrl && e.key.toLowerCase() === 's') {
+      if (finishCell('stay')) {
+        tried.current = ''
+        void save()
+      }
+      return true
+    }
+    if (ctrl || e.altKey) return false
+    switch (e.key) {
+      case 'ArrowDown':
+      case 'ArrowUp': {
+        const down = e.key === 'ArrowDown'
+        // In a list: its options; otherwise the line below or above.
+        if (options.length > 0) return runInsert(down ? '<Down>' : '<Up>')
+        if (finishCell('stay')) stepLine(down ? 1 : -1)
+        return true
+      }
+      case 'Tab':
+        // On a member line Tab keeps the cell and goes to the next one.
+        if (subLine !== null) {
+          if (finishCell('stay'))
+            moveTo(cursor.row, cursor.col + (e.shiftKey ? -1 : 1))
+          return true
+        }
+        finishCell(e.shiftKey ? 'prev' : 'next')
+        return true
+      // Enter keeps the cell and goes to the line below, as a spreadsheet.
+      case 'Enter': {
+        if (bulk) {
+          finishCell('stay')
+          return true
+        }
+        const row = commitCell(chosenText())
+        if (!row) return true
+        setMode('normal')
+        goBelow(row)
+        return true
+      }
+      // Esc gives the cell up.
+      case 'Escape':
+        return runInsert('<C-c>')
+    }
+    return false
+  }
+
+  /** The context menu opens on a line: on the ticked ones if it is one of them. */
+  function onContextLine(e: React.MouseEvent) {
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-row-id]')
+    const index = el ? rows.findIndex((r) => r.id === el.dataset.rowId) : -1
+    if (index < 0) return
+    if (mode === 'insert' && !leaveCell()) return
+    if (standard) {
+      if (!ticked.has(rows[index].id)) setTicked(new Set())
+    } else if (mode === 'visual') {
+      // On the selection the menu acts on it; elsewhere on that line alone.
+      if (selection && index >= selection.from && index <= selection.to) return
+      endVisual()
+    }
+    const col = Number(
+      (e.target as HTMLElement).closest<HTMLElement>('[data-col]')?.dataset.col,
+    )
+    const member = el?.dataset.sub
+    setCursor((c) => ({ row: index, col: Number.isNaN(col) ? c.col : col }))
+    setSub(member === undefined ? null : Number(member))
+  }
+
+  /** A `:` command from the menu, on what the menu acts on. */
+  function menuCommand(name: string) {
+    commandIds.current = targetIds()
+    void runCommand(name)
+  }
+
+  /** The context menu's items, on what `targetIds()` names. */
+  function lineMenu() {
+    const ids = targetIds()
+    const chosen = linesOf(ids)
+    const n = chosen.length
+    const live = chosen.filter((r) => !r.deleted)
+    const one = n === 1 && !chosen[0].deleted ? chosen[0] : null
+    const folds = one !== null && hasLines(one, people)
+    const sums = live.some(
+      (r) => splitFooter(r, people, ctx.minorUnits)?.fix != null,
+    )
+    // A menu action ends a visual selection, as its key would.
+    const act = (run: () => unknown) => () => {
+      if (mode === 'visual') endVisual()
+      void run()
+    }
+    const keys = (vim: string, plain?: string) => {
+      const label = standard ? plain : vim
+      return label ? <ContextMenuShortcut>{label}</ContextMenuShortcut> : null
+    }
+    const count = n > 1 ? ` ${n} 筆` : ''
+    return (
+      <ContextMenuContent
+        className="w-60"
+        onCloseAutoFocus={(e) => {
+          e.preventDefault()
+          if (mode !== 'insert' && mode !== 'command')
+            gridRef.current?.focus({ preventScroll: true })
+        }}
+      >
+        <ContextMenuItem
+          disabled={n === 0}
+          onSelect={act(() => copyLines(ids))}
+        >
+          複製{count}
+          {keys('yy', 'Ctrl-C')}
+        </ContextMenuItem>
+        <ContextMenuItem onSelect={act(pasteFromMenu)}>
+          貼上{keys('p', 'Ctrl-V')}
+        </ContextMenuItem>
+        <ContextMenuItem
+          disabled={live.length === 0}
+          onSelect={act(() => duplicateLines(ids))}
+        >
+          複製成新分帳{keys('yyp', 'Ctrl-D')}
+        </ContextMenuItem>
+        <ContextMenuItem
+          onSelect={act(() => openRow(rows.length === 0 ? 0 : cursor.row + 1))}
+        >
+          新增分帳{keys('o')}
+        </ContextMenuItem>
+        {(folds || sums) && <ContextMenuSeparator />}
+        {folds && (
+          <ContextMenuItem onSelect={act(() => setOpen(one, 'toggle'))}>
+            {linesOpen(one) ? '收合每個人的分攤' : '展開每個人的分攤'}
+            {keys('za')}
+          </ContextMenuItem>
+        )}
+        {sums && (
+          <ContextMenuItem onSelect={act(() => menuCommand('sum'))}>
+            金額改成每個人填的總和{keys(':sum')}
+          </ContextMenuItem>
+        )}
+        <ContextMenuSeparator />
+        <ContextMenuItem onSelect={act(() => menuCommand('settle'))}>
+          加入結清的還款{keys(':settle')}
+        </ContextMenuItem>
+        {n > 0 && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem
+              variant={live.length === 0 ? 'default' : 'destructive'}
+              onSelect={act(() => deleteLines(ids))}
+            >
+              {live.length === 0 ? '取消刪除' : '刪除'}
+              {count}
+              {keys('dd', 'Delete')}
+            </ContextMenuItem>
+          </>
+        )}
+      </ContextMenuContent>
+    )
   }
 
   const feed = useKeyFeed(keymap, 'friends', (k) => {
@@ -1413,6 +2123,32 @@ export function ExpenseGrid({
           unsaved={dirty > 0}
         />
       )}
+      {standard && (
+        <StandardBar
+          onHelp={() => setHelp(true)}
+          addLabel="新增分帳"
+          onAdd={() => {
+            if (leaveCell()) openRow(rows.length === 0 ? 0 : cursor.row + 1)
+          }}
+          onUndo={undo}
+          onRedo={redo}
+          canUndo={history.current.undo.length > 0}
+          canRedo={history.current.redo.length > 0}
+          ticked={ticked.size}
+          unit="筆"
+          actions={[
+            { label: '複製', run: () => copyLines(targetIds()) },
+            { label: '複製成新分帳', run: () => duplicateLines(targetIds()) },
+            {
+              label: '刪除',
+              run: () => deleteLines(targetIds()),
+              destructive: true,
+            },
+          ]}
+          onUntick={() => setTicked(new Set())}
+          savedAt={savedAt}
+        />
+      )}
       <div
         ref={gridRef}
         tabIndex={0}
@@ -1423,221 +2159,289 @@ export function ExpenseGrid({
         data-editor
         onKeyDown={
           mode === 'normal'
-            ? feed.onNormalKeyDown
+            ? standard
+              ? (e) => {
+                  if (standardKey(e)) e.preventDefault()
+                }
+              : feed.onNormalKeyDown
             : mode === 'visual'
               ? feed.onVisualKeyDown
               : undefined
         }
+        onCopy={(e) => {
+          if (!standard || e.target !== e.currentTarget) return
+          e.preventDefault()
+          copyLines(targetIds(), e.clipboardData)
+        }}
+        onPaste={(e) => {
+          if (!standard || e.target !== e.currentTarget) return
+          e.preventDefault()
+          pasteText(e.clipboardData.getData('text/plain'))
+        }}
         className="group flex min-h-0 flex-1 flex-col rounded-md border border-rule outline-none"
       >
-        <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto">
-          <div style={{ width: layout.width }} className="relative">
+        <ContextMenu modal={false}>
+          <ContextMenuTrigger asChild>
             <div
-              role="row"
-              className="sticky top-0 z-20 grid border-b border-rule bg-card text-xs text-muted-foreground"
-              style={{
-                gridTemplateColumns: layout.template,
-                height: ROW_HEIGHT,
+              ref={scrollRef}
+              className="min-h-0 flex-1 overflow-auto"
+              onContextMenu={onContextLine}
+              onMouseDown={(e) => {
+                // Standard mode: a click beside the lines keeps what is typed.
+                const target = e.target as HTMLElement
+                if (
+                  !standard ||
+                  mode !== 'insert' ||
+                  e.button !== 0 ||
+                  target.closest('[data-row-id], [data-cell-editor]')
+                )
+                  return
+                e.preventDefault()
+                if (leaveCell()) gridRef.current?.focus({ preventScroll: true })
               }}
             >
-              <span />
-              {columns.map((c) => (
-                <span
-                  key={c}
-                  role="columnheader"
-                  className={cn(
-                    'flex items-center px-2',
-                    amountColumns.has(c) && 'justify-end',
-                  )}
-                >
-                  {splitLabels[c]}
-                </span>
-              ))}
-            </div>
-
-            {rows.length === 0 && (
-              <p className="px-4 py-6 text-sm text-muted-foreground">
-                {friendName
-                  ? `還沒有和 ${friendName} 的分帳。`
-                  : '這個群組還沒有分帳。'}
-                按 <kbd className="font-mono text-foreground">o</kbd>{' '}
-                新增一筆，例如：晚餐 2400，我付的，平分。
-              </p>
-            )}
-
-            <div style={{ height: bottom }} className="relative">
-              {selection && (
+              <div style={{ width: layout.width }} className="relative">
                 <div
-                  aria-hidden
-                  className="pointer-events-none absolute inset-x-0 border-l-2 border-kraft bg-kraft/15"
+                  role="row"
+                  className="sticky top-0 z-20 grid border-b border-rule bg-card text-xs text-muted-foreground"
                   style={{
-                    top: topOf(selection.from),
-                    height:
-                      (tops[selection.to + 1] ?? bottom) -
-                      topOf(selection.from),
+                    gridTemplateColumns: layout.template,
+                    height: ROW_HEIGHT,
                   }}
-                />
-              )}
-              {current && (
-                <>
-                  <div
-                    aria-hidden
-                    className="pointer-events-none absolute inset-x-0 bg-accent/50"
-                    style={{ top: cursorTop, height: ROW_HEIGHT }}
-                  />
-                  {mode !== 'insert' && (
+                >
+                  {standard ? (
+                    <span className="flex items-center pl-2">
+                      <Checkbox
+                        aria-label="全選"
+                        checked={
+                          rows.length > 0 && ticked.size === rows.length
+                            ? true
+                            : ticked.size > 0
+                              ? 'indeterminate'
+                              : false
+                        }
+                        onMouseDown={(e) => {
+                          e.preventDefault()
+                          if (e.button !== 0) return
+                          setTicked(
+                            ticked.size === rows.length
+                              ? new Set()
+                              : new Set(rows.map((r) => r.id)),
+                          )
+                        }}
+                        onClick={(e) => e.preventDefault()}
+                        onKeyDown={(e) => e.preventDefault()}
+                        tabIndex={-1}
+                      />
+                    </span>
+                  ) : (
+                    <span />
+                  )}
+                  {columns.map((c) => (
+                    <span
+                      key={c}
+                      role="columnheader"
+                      className={cn(
+                        'flex items-center px-2',
+                        amountColumns.has(c) && 'justify-end',
+                      )}
+                    >
+                      {splitLabels[c]}
+                    </span>
+                  ))}
+                </div>
+
+                {rows.length === 0 && (
+                  <p className="px-4 py-6 text-sm text-muted-foreground">
+                    {friendName
+                      ? `還沒有和 ${friendName} 的分帳。`
+                      : '這個群組還沒有分帳。'}
+                    {standard ? (
+                      '按「新增分帳」新增一筆'
+                    ) : (
+                      <>
+                        按 <kbd className="font-mono text-foreground">o</kbd>{' '}
+                        新增一筆
+                      </>
+                    )}
+                    ，例如：晚餐 2400，我付的，平分。
+                  </p>
+                )}
+
+                <div style={{ height: bottom }} className="relative">
+                  {selection && (
                     <div
                       aria-hidden
-                      className="pointer-events-none absolute z-10 border-2 border-kraft/40 group-focus:border-kraft"
+                      className="pointer-events-none absolute inset-x-0 border-l-2 border-kraft bg-kraft/15"
+                      style={{
+                        top: topOf(selection.from),
+                        height:
+                          (tops[selection.to + 1] ?? bottom) -
+                          topOf(selection.from),
+                      }}
+                    />
+                  )}
+                  {current && (
+                    <>
+                      <div
+                        aria-hidden
+                        className="pointer-events-none absolute inset-x-0 bg-accent/50"
+                        style={{ top: cursorTop, height: ROW_HEIGHT }}
+                      />
+                      {mode !== 'insert' && (
+                        <div
+                          aria-hidden
+                          className="pointer-events-none absolute z-10 border-2 border-kraft/40 group-focus:border-kraft"
+                          style={{
+                            top: cursorTop,
+                            left: layout.lefts[column],
+                            width: layout.widths[column],
+                            height: ROW_HEIGHT,
+                          }}
+                        />
+                      )}
+                    </>
+                  )}
+
+                  {rows.map((row, index) =>
+                    linesOpen(row)
+                      ? splitLines(row, people, ctx.minorUnits).map((l, k) => (
+                          <MemberLine
+                            key={`${row.id}:${l.member}`}
+                            rowId={row.id}
+                            sub={k}
+                            view={l}
+                            top={topOf(index) + (k + 1) * ROW_HEIGHT}
+                            layout={layout}
+                            standard={standard}
+                            onPick={(col, click) =>
+                              pickMember(index, k, col, click)
+                            }
+                          />
+                        ))
+                      : null,
+                  )}
+
+                  {rows.map((row, index) => {
+                    const footer = linesOpen(row)
+                      ? splitFooter(row, people, ctx.minorUnits)
+                      : null
+                    return footer ? (
+                      <FooterLine
+                        key={`${row.id}:footer`}
+                        rowId={row.id}
+                        sub={memberCount}
+                        view={footer}
+                        top={topOf(index) + (memberCount + 1) * ROW_HEIGHT}
+                        layout={layout}
+                        onPick={(col, click) =>
+                          pickMember(index, memberCount, col, click)
+                        }
+                      />
+                    ) : null
+                  })}
+
+                  {rows.map((row, index) => (
+                    <ExpenseLine
+                      key={row.id}
+                      row={row}
+                      index={index}
+                      top={topOf(index)}
+                      open={linesOpen(row)}
+                      onToggle={() => {
+                        if (!standard || leaveCell()) setOpen(row, 'toggle')
+                      }}
+                      layout={layout}
+                      state={states[index]}
+                      problem={problems.get(row.id)}
+                      ctx={ctx}
+                      people={people}
+                      balance={balances[index]}
+                      now={now}
+                      ticked={standard ? ticked.has(row.id) : null}
+                      onTick={(shift) => {
+                        if (!leaveCell()) return
+                        if (shift) tickRange(tickFrom.current, index)
+                        else toggleTick(index)
+                      }}
+                      onPick={(col, click) => pickCell(index, col, click)}
+                    />
+                  ))}
+
+                  {mode === 'insert' && current && (
+                    <div
+                      data-cell-editor
+                      className="absolute z-30"
                       style={{
                         top: cursorTop,
                         left: layout.lefts[column],
                         width: layout.widths[column],
-                        height: ROW_HEIGHT,
                       }}
-                    />
-                  )}
-                </>
-              )}
-
-              {rows.map((row, index) =>
-                linesOpen(row)
-                  ? splitLines(row, people, ctx.minorUnits).map((l, k) => (
-                      <MemberLine
-                        key={`${row.id}:${l.member}`}
-                        view={l}
-                        top={topOf(index) + (k + 1) * ROW_HEIGHT}
-                        layout={layout}
-                        onPick={(col, enter) => {
-                          if (mode === 'insert' && !commitCell(edit)) return
-                          if (mode === 'visual') endVisual()
-                          setMode('normal')
-                          setCursor({ row: index, col })
-                          setSub(k)
-                          if (enter) startLineEdit(row, k, columns[col], false)
+                    >
+                      <CellEditor
+                        inputRef={inputRef}
+                        value={edit}
+                        label={
+                          bulk && selection
+                            ? `${splitLabels[column]}（選取的分帳）`
+                            : splitLabels[column]
+                        }
+                        numeric={
+                          column === 'date'
+                            ? 'date'
+                            : column === 'amount'
+                              ? 'amount'
+                              : undefined
+                        }
+                        width={layout.widths[column]}
+                        options={feed.waiting ? [] : options}
+                        pick={takenIndex(options)}
+                        caretPoint={caretPoint}
+                        onChange={(value) => {
+                          setEdit(value)
+                          setPick(0)
+                          setNavigated(false)
+                        }}
+                        calendar={
+                          column === 'date' && !bulk
+                            ? {
+                                value: parseDate(edit, now) ?? '',
+                                onPick: (iso) => {
+                                  opened.current = null
+                                  if (commitCell(iso)) setMode('normal')
+                                },
+                              }
+                            : undefined
+                        }
+                        onKeyDown={(e) => {
+                          if (!standard)
+                            return feed.onInsertKeyDown(e, (n) =>
+                              setEdit(
+                                eraseBeforeCaret(inputRef.current, edit, n),
+                              ),
+                            )
+                          if (e.nativeEvent.isComposing) return
+                          if (standardEditKey(e)) e.preventDefault()
+                        }}
+                        onChoose={(i) => {
+                          opened.current = null
+                          // A clicked suggestion is taken, as Enter takes it.
+                          if (commitCell(options[i].value)) setMode('normal')
                         }}
                       />
-                    ))
-                  : null,
-              )}
-
-              {rows.map((row, index) => {
-                const footer = linesOpen(row)
-                  ? splitFooter(row, people, ctx.minorUnits)
-                  : null
-                return footer ? (
-                  <FooterLine
-                    key={`${row.id}:footer`}
-                    view={footer}
-                    top={topOf(index) + (memberCount + 1) * ROW_HEIGHT}
-                    layout={layout}
-                    onPick={(col, press) => {
-                      if (mode === 'insert' && !commitCell(edit)) return
-                      if (mode === 'visual') endVisual()
-                      setMode('normal')
-                      setCursor({ row: index, col })
-                      setSub(memberCount)
-                      if (press) footerAction(index)
-                    }}
-                  />
-                ) : null
-              })}
-
-              {rows.map((row, index) => (
-                <ExpenseLine
-                  key={row.id}
-                  row={row}
-                  index={index}
-                  top={topOf(index)}
-                  open={linesOpen(row)}
-                  onToggle={() => setOpen(row, 'toggle')}
-                  layout={layout}
-                  state={states[index]}
-                  problem={problems.get(row.id)}
-                  ctx={ctx}
-                  people={people}
-                  balance={balances[index]}
-                  now={now}
-                  onPick={(col, enter, extend) => {
-                    if (mode === 'insert' && !commitCell(edit)) return
-                    if (extend) {
-                      if (mode !== 'visual') setAnchor(cursor.row)
-                      setMode('visual')
-                      setCursor({ row: index, col })
-                      gridRef.current?.focus({ preventScroll: true })
-                      return
-                    }
-                    if (mode === 'visual') endVisual()
-                    setMode('normal')
-                    setSub(null)
-                    setCursor({ row: index, col })
-                    if (enter) startInsertAt(index, col)
-                  }}
-                />
-              ))}
-
-              {mode === 'insert' && current && (
-                <div
-                  className="absolute z-30"
-                  style={{
-                    top: cursorTop,
-                    left: layout.lefts[column],
-                    width: layout.widths[column],
-                  }}
-                >
-                  <CellEditor
-                    inputRef={inputRef}
-                    value={edit}
-                    label={
-                      bulk && selection
-                        ? `${splitLabels[column]}（選取的分帳）`
-                        : splitLabels[column]
-                    }
-                    numeric={
-                      column === 'date'
-                        ? 'date'
-                        : column === 'amount'
-                          ? 'amount'
-                          : undefined
-                    }
-                    width={layout.widths[column]}
-                    options={feed.waiting ? [] : options}
-                    pick={takenIndex(options)}
-                    onChange={(value) => {
-                      setEdit(value)
-                      setPick(0)
-                      setNavigated(false)
-                    }}
-                    calendar={
-                      column === 'date' && !bulk
-                        ? {
-                            value: parseDate(edit, now) ?? '',
-                            onPick: (iso) => {
-                              opened.current = null
-                              if (commitCell(iso)) setMode('normal')
-                            },
-                          }
-                        : undefined
-                    }
-                    onKeyDown={(e) =>
-                      feed.onInsertKeyDown(e, (n) =>
-                        setEdit(eraseBeforeCaret(inputRef.current, edit, n)),
-                      )
-                    }
-                    onChoose={(i) => {
-                      opened.current = null
-                      // A clicked suggestion is taken, as Enter takes it.
-                      if (commitCell(options[i].value)) setMode('normal')
-                    }}
-                  />
+                    </div>
+                  )}
                 </div>
-              )}
+              </div>
             </div>
-          </div>
-        </div>
+          </ContextMenuTrigger>
+          {lineMenu()}
+        </ContextMenu>
       </div>
 
       <KeyHelp
+        standard={standard}
+        extra={friendStandard}
         open={help}
         onClose={() => setHelp(false)}
         keymap={keymap}
@@ -1672,12 +2476,25 @@ export function ExpenseGrid({
               ? `已選 ${selection.to - selection.from + 1} 筆 · d 刪除 · y 複製 · c 修改 · ? 快捷鍵`
               : mode === 'normal' && cursorLine
                 ? cursorLine
-                : 'hjkl 移動 · i 編輯 · o 新增 · :settle 結清 · :w 儲存 · ? 快捷鍵'}
+                : standard
+                  ? '點格子編輯 · Enter 下一列 · Tab 下一格 · 點箭頭看每個人的分攤 · 右鍵更多動作 · : 指令 · 改完自動儲存'
+                  : 'hjkl 移動 · i 編輯 · o 新增 · :settle 結清 · :w 儲存 · ? 快捷鍵'}
           </span>
         )}
       </div>
     </div>
   )
+}
+
+/** A left click on a cell as the grid takes it. */
+function clickOf(e: React.MouseEvent): Click {
+  return {
+    enter: e.detail === 2,
+    extend: e.shiftKey,
+    toggle: e.ctrlKey || e.metaKey,
+    x: e.clientX,
+    y: e.clientY,
+  }
 }
 
 function ExpenseLine({
@@ -1693,6 +2510,8 @@ function ExpenseLine({
   people,
   balance,
   now,
+  ticked,
+  onTick,
   onPick,
 }: {
   row: SplitRow
@@ -1710,7 +2529,10 @@ function ExpenseLine({
   /** The friend or group account's balance after this line. */
   balance: number
   now: Date
-  onPick: (col: number, enter: boolean, extend: boolean) => void
+  /** Standard mode's tick box: whether it is ticked; null in Vim mode. */
+  ticked: boolean | null
+  onTick: (shift: boolean) => void
+  onPick: (col: number, click: Click) => void
 }) {
   const marker = problem
     ? '!'
@@ -1741,7 +2563,15 @@ function ExpenseLine({
               type="button"
               tabIndex={-1}
               aria-label={open ? '收合每個人的分攤' : '展開每個人的分攤'}
-              title={open ? '收合（za）' : '展開每個人的分攤（za）'}
+              title={
+                ticked === null
+                  ? open
+                    ? '收合（za）'
+                    : '展開每個人的分攤（za）'
+                  : open
+                    ? '收合'
+                    : '展開每個人的分攤'
+              }
               className="-ml-1 mr-1 shrink-0 text-muted-foreground hover:text-foreground"
               onMouseDown={(e) => {
                 e.preventDefault()
@@ -1790,7 +2620,7 @@ function ExpenseLine({
               // The parts say another total: offered when 金額 is edited (ADR-147).
               <span
                 className="text-xs text-destructive"
-                title={`每個人填的加起來是 ${formatAmount(sumFix, ctx.minorUnits)}，和金額不同：在金額按 i 從清單選，或 :sum`}
+                title={`每個人填的加起來是 ${formatAmount(sumFix, ctx.minorUnits)}，和金額不同：${ticked === null ? '在金額按 i ' : '點金額'}從清單選，或 :sum`}
               >
                 ≠
               </span>
@@ -1882,9 +2712,12 @@ function ExpenseLine({
     <div
       role="row"
       aria-rowindex={index + 1}
+      data-row-id={row.id}
       className={cn(
         'absolute inset-x-0 grid border-b border-rule/60 text-sm leading-normal',
         row.deleted && 'text-muted-foreground line-through',
+        ticked && 'bg-kraft/15',
+        ticked !== null && 'cursor-text',
       )}
       style={{
         top,
@@ -1897,16 +2730,38 @@ function ExpenseLine({
         )
         if (!target) return
         e.preventDefault()
-        onPick(Number(target.dataset.col), e.detail === 2, e.shiftKey)
+        // Right clicks are the context menu's.
+        if (e.button !== 0) return
+        onPick(Number(target.dataset.col), clickOf(e))
       }}
     >
       <span
+        // The whole gutter ticks the line, not only its small box.
+        onMouseDown={
+          ticked === null
+            ? undefined
+            : (e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                if (e.button === 0) onTick(e.shiftKey)
+              }
+        }
         className={cn(
-          'flex items-center justify-center font-mono text-xs',
+          'flex items-center justify-center gap-1.5 font-mono text-xs',
           problem || state === 'deleted' ? 'text-destructive' : 'text-kraft',
+          ticked !== null && 'cursor-pointer',
         )}
         title={problem?.message}
       >
+        {ticked !== null && (
+          <Checkbox
+            aria-label="勾選"
+            checked={ticked}
+            onClick={(e) => e.preventDefault()}
+            onKeyDown={(e) => e.preventDefault()}
+            tabIndex={-1}
+          />
+        )}
         {marker}
       </span>
       {splitColumns.map((c, col) => content(c, col))}
@@ -1989,21 +2844,33 @@ function GroupSummary({
  * (under 我的份).
  */
 function MemberLine({
+  rowId,
+  sub,
   view,
   top,
   layout,
+  standard,
   onPick,
 }: {
+  /** The expense it is under, and which of its lines it is. */
+  rowId: string
+  sub: number
   view: SplitLineView
   top: number
   layout: Layout
-  onPick: (col: number, enter: boolean) => void
+  standard: boolean
+  onPick: (col: number, click: Click) => void
 }) {
   const cell = 'flex items-center overflow-hidden px-2 whitespace-nowrap'
   return (
     <div
       role="row"
-      className="absolute inset-x-0 grid border-b border-rule/40 bg-muted/20 text-sm text-muted-foreground"
+      data-row-id={rowId}
+      data-sub={sub}
+      className={cn(
+        'absolute inset-x-0 grid border-b border-rule/40 bg-muted/20 text-sm text-muted-foreground',
+        standard && 'cursor-text',
+      )}
       style={{ top, height: ROW_HEIGHT, gridTemplateColumns: layout.template }}
       onMouseDown={(e) => {
         const target = (e.target as HTMLElement).closest<HTMLElement>(
@@ -2011,7 +2878,8 @@ function MemberLine({
         )
         if (!target) return
         e.preventDefault()
-        onPick(Number(target.dataset.col), e.detail === 2)
+        if (e.button !== 0) return
+        onPick(Number(target.dataset.col), clickOf(e))
       }}
     >
       <span />
@@ -2063,20 +2931,27 @@ const tallyClass: Record<Exclude<Tally, null>, string> = {
  * 金額 cell.
  */
 function FooterLine({
+  rowId,
+  sub,
   view,
   top,
   layout,
   onPick,
 }: {
+  /** The expense it is under, and which of its lines it is. */
+  rowId: string
+  sub: number
   view: SplitFooterView
   top: number
   layout: Layout
-  onPick: (col: number, press: boolean) => void
+  onPick: (col: number, click: Click) => void
 }) {
   const cell = 'flex items-center overflow-hidden px-2 whitespace-nowrap'
   return (
     <div
       role="row"
+      data-row-id={rowId}
+      data-sub={sub}
       className="absolute inset-x-0 grid border-b border-rule/40 bg-muted/20 text-sm text-muted-foreground"
       style={{ top, height: ROW_HEIGHT, gridTemplateColumns: layout.template }}
       onMouseDown={(e) => {
@@ -2085,7 +2960,8 @@ function FooterLine({
         )
         if (!target) return
         e.preventDefault()
-        onPick(Number(target.dataset.col), e.detail === 2)
+        if (e.button !== 0) return
+        onPick(Number(target.dataset.col), clickOf(e))
       }}
     >
       <span />

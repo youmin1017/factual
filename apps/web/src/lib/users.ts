@@ -1,3 +1,4 @@
+import { rebaseLines } from './standard.ts'
 import type { Schemas } from './api'
 
 // The users page (ADR-131, ADR-132, ADR-136): the instance's users and its
@@ -13,8 +14,8 @@ import type { Schemas } from './api'
 // Whether members may make join links too is `:set invite` (ADR-131); a
 // member allowed to sees their own line and the join links they made.
 // Emails approved to register by signing in (ADR-133) are lines after the
-// links: `:approve <email> <note>` adds one, `dd` removes it. Pure, tested
-// with node.
+// links: `:approve <email> <note>` adds one, `dd` removes it. Standard mode
+// (ADR-155) saves each change as it is made. Pure, tested with node.
 
 export type UserSummary = Schemas['UserSummary']
 export type OpenLink = Schemas['OpenLink']
@@ -409,15 +410,39 @@ export function linkUrl(origin: string, row: UserRow, token: string): string {
   return `${origin}/${row.kind === 'reset' ? 'reset' : 'join'}/${token}`
 }
 
-/** A line's 期限 or last login, as the cell says it. */
-export function whenText(row: UserRow): string {
+/**
+ * A line's 期限 or last login, as the cell says it; `standard` mode saves
+ * by itself (ADR-155), so a new line says so without :w.
+ */
+export function whenText(row: UserRow, standard = false): string {
   const user = userOf(row)
   if (user) return user.lastLoginAt ? dateText(user.lastLoginAt) : '還沒登入過'
   const email = emailOf(row)
+  const save = standard ? '儲存後' : ':w 儲存後'
   if (email) return `${dateText(email.createdAt)} 核准`
-  if (row.kind === 'email') return ':w 儲存後核准'
+  if (row.kind === 'email') return `${save}核准`
   const link = linkOf(row)
-  return link ? `${dateText(link.expiresAt)} 前有效` : ':w 儲存後產生'
+  return link ? `${dateText(link.expiresAt)} 前有效` : `${save}產生`
+}
+
+/**
+ * An undo or redo step laid over what is saved now (standard mode saves as
+ * it goes, ADR-155; `rebaseLines`). A link revoked since, or an approved
+ * email removed, comes back as a new one with an id of its own (`newId`):
+ * the server keeps a revoked link, so its id is spent, and its token is
+ * gone anyway. A user cannot come back that way: users are not deleted.
+ */
+export function rebaseUserLines(
+  target: Array<UserRow>,
+  now: Array<UserRow>,
+  newId: () => string,
+): Array<UserRow> {
+  const was = new Map(target.map((r) => [r.id, r]))
+  return rebaseLines(target, now).flatMap((r) => {
+    if (r.base || !was.get(r.id)?.base) return [r]
+    if (r.kind === 'user') return []
+    return [{ ...r, id: newId() }]
+  })
 }
 
 /** How a user logs in, or what a link is. */

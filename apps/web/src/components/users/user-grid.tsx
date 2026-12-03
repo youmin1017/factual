@@ -7,16 +7,29 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
+import { StandardBar } from '#/components/standard-bar'
+import { Checkbox } from '#/components/ui/checkbox'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuShortcut,
+  ContextMenuTrigger,
+} from '#/components/ui/context-menu'
 import { api } from '#/lib/api'
 import { errorCodeMessage } from '#/lib/apiError'
 import { oidcLinkUrl } from '#/lib/auth'
 import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
 import { movePane, windowDirection } from '#/lib/panes'
+import { useStandardMode } from '#/lib/preferences'
 import { rankCell } from '#/lib/register'
+import { plainWords } from '#/lib/standard'
 import {
   approveCommand,
   deleteBlocked,
+  isLink,
   linkUrl,
   lockedReason,
   loginText,
@@ -27,6 +40,7 @@ import {
   passwordLabels,
   passwordProblem,
   profileChange,
+  rebaseUserLines,
   roleLabels,
   settingCommand,
   settingsText,
@@ -48,7 +62,7 @@ import { cn } from '#/lib/utils'
 import { BrandIcon } from '../brand-icon'
 import { CopyButton } from '../copy-button'
 import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
-import { KeyHelp, userKeys } from '../register/key-help'
+import { KeyHelp, userKeys, userStandard } from '../register/key-help'
 import { useKeyFeed } from '../register/use-key-feed'
 import type { Key, Keymap } from '#/lib/keymap'
 import type {
@@ -65,6 +79,7 @@ import type {
   UserRow,
   UserRowStatus,
   UserSummary,
+  UsersBatch,
 } from '#/lib/users'
 import type { Suggestion } from '../register/cell-editor'
 
@@ -72,9 +87,13 @@ import type { Suggestion } from '../register/cell-editor'
 // grid, edited as the 分帳 page is (ADR-116) and saved with :w. The caller's
 // own line is their profile, with their password and sign-in accounts in
 // groups folded under it. Drafts are kept locally (ADR-043), never passwords.
+// Standard mode (ADR-155) edits the same buffer with clicks and ordinary
+// keys, and saves each change as it is made.
 
 const ROW_HEIGHT = 32
 const GUTTER = 28
+/** Standard mode's gutter: a tick box beside the marker (ADR-155). */
+const STANDARD_GUTTER = 52
 const widths: Record<UserColumn, number> = {
   name: 160,
   detail: 180,
@@ -84,8 +103,8 @@ const widths: Record<UserColumn, number> = {
   active: 56,
 }
 const stretch: Partial<Record<UserColumn, number>> = { detail: 1 }
-/** Where an own line's label and value sit. */
-const OWN_INDENT = GUTTER + 20
+/** Where an own line's label and value sit, past the gutter. */
+const OWN_INDENT = 20
 const OWN_LABEL = 120
 
 interface Layout {
@@ -95,12 +114,12 @@ interface Layout {
   width: number
 }
 
-function layoutOf(room: number): Layout {
-  const least = userColumns.reduce((sum, c) => sum + widths[c], GUTTER)
+function layoutOf(room: number, gutter: number): Layout {
+  const least = userColumns.reduce((sum, c) => sum + widths[c], gutter)
   const extra = Math.max(0, room - least)
   const lefts = {} as Record<UserColumn, number>
   const sized = {} as Record<UserColumn, number>
-  let x = GUTTER
+  let x = gutter
   for (const c of userColumns) {
     sized[c] = widths[c] + Math.floor(extra * (stretch[c] ?? 0))
     lefts[c] = x
@@ -109,7 +128,7 @@ function layoutOf(room: number): Layout {
   return {
     lefts,
     widths: sized,
-    template: `${GUTTER}px ${userColumns.map((c) => `${sized[c]}px`).join(' ')}`,
+    template: `${gutter}px ${userColumns.map((c) => `${sized[c]}px`).join(' ')}`,
     width: x,
   }
 }
@@ -124,6 +143,18 @@ export interface Message {
 interface Range {
   from: number
   to: number
+}
+
+/** A left click on a cell, and the keys held. */
+interface Click {
+  /** A double click. */
+  enter: boolean
+  /** Shift held. */
+  extend: boolean
+  /** Ctrl or ⌘ held. */
+  toggle: boolean
+  x: number
+  y: number
 }
 
 const DRAFT_KEY = 'factual:users'
@@ -169,13 +200,15 @@ function initialRows(
   const fresh = new Map(saved.map((r) => [r.id, r]))
   const out: Array<UserRow> = []
   for (const d of draft.rows) {
-    if (!d.base) out.push(d)
-    else {
-      const now = fresh.get(d.id)
-      if (!now) continue
-      out.push({ ...d, base: now.base })
-      fresh.delete(d.id)
+    const now = fresh.get(d.id)
+    // A new line is laid over its saved self once it has one (standard
+    // mode saves as it goes, ADR-155, and it may have changed meanwhile).
+    if (!now) {
+      if (!d.base) out.push(d)
+      continue
     }
+    out.push({ ...d, base: now.base })
+    fresh.delete(d.id)
   }
   const users = [...fresh.values()].filter((r) => r.kind === 'user')
   const links = [...fresh.values()].filter((r) => r.kind !== 'user')
@@ -225,7 +258,13 @@ export function UserGrid({
   reload,
 }: Props) {
   const [room, setRoom] = useState(0)
-  const layout = layoutOf(room)
+  /**
+   * Standard mode (ADR-155): a click edits, lines are ticked, a context
+   * menu acts on them, and each change is saved as it is made.
+   */
+  const standard = useStandardMode()
+  const gutter = standard ? STANDARD_GUTTER : GUTTER
+  const layout = layoutOf(room, gutter)
   const columns = userColumns
   const [loaded, setLoaded] = useState(data)
   const [rows, setRows] = useState<Array<UserRow>>(() =>
@@ -266,6 +305,15 @@ export function UserGrid({
   const [copied, setCopied] = useState<{ id: string; at: number } | null>(null)
   /** Tokens of links made on this page, for a server without an encryption key. */
   const [tokens, setTokens] = useState<ReadonlyMap<string, string>>(new Map())
+  /** The ticked lines, by id (standard mode). */
+  const [ticked, setTicked] = useState<Set<string>>(new Set())
+  /** Where a click opened the cell editor, for its caret. */
+  const [caretPoint, setCaretPoint] = useState<{
+    x: number
+    y: number
+  } | null>(null)
+  /** Standard mode: when the changes were last saved by themselves. */
+  const [savedAt, setSavedAt] = useState<number | null>(null)
 
   const gridRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -276,6 +324,12 @@ export function UserGrid({
   }>({ undo: [], redo: [] })
   const pending = useRef({ count: '', op: '' })
   const opened = useRef<{ id: string; from: typeof cursor } | null>(null)
+  /** The line a Shift-click ticks from. */
+  const tickFrom = useRef(0)
+  /** The changes the last automatic save tried, not tried again unchanged. */
+  const tried = useRef('')
+  /** The rows as they are now, for a save that ends later. */
+  const latest = useRef(rows)
 
   const states: Array<UserRowStatus> = rows.map(userStatus)
   const typed = passwords.current || passwords.next || passwords.again
@@ -300,8 +354,8 @@ export function UserGrid({
       : null
 
   useEffect(() => {
-    setEditorStatus({ mode, dirty })
-  }, [mode, dirty])
+    setEditorStatus({ mode, dirty, standard })
+  }, [mode, dirty, standard])
   useEffect(() => () => setEditorStatus(null), [])
   useEffect(() => {
     writeDraft(rows.some((r) => userStatus(r) !== 'clean') ? rows : null)
@@ -317,6 +371,34 @@ export function UserGrid({
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
+  useEffect(() => {
+    latest.current = rows
+  }, [rows])
+
+  // Standard mode saves as it goes (ADR-155): a change is saved as soon as
+  // no cell is being typed in. The line being typed in waits, and so do the
+  // passwords while one of them is typed (Enter goes on to the next), so a
+  // password is not sent half typed. The same changes are not tried twice.
+  useEffect(() => {
+    if (!standard || saving || mode === 'command') return
+    const typing = mode === 'insert' && subEdit
+    const except = mode === 'insert' && !subEdit ? (current?.id ?? null) : null
+    const waiting = rows.filter(
+      (r, i) => states[i] !== 'clean' && r.id !== except,
+    )
+    const pw = typing || !typed ? null : passwords
+    if (waiting.length === 0 && !pw && unlink.size === 0 && !settingsChanged)
+      return
+    const signature = JSON.stringify([
+      waiting,
+      pw,
+      [...unlink],
+      settingsChanged ? settings : null,
+    ])
+    if (signature === tried.current) return
+    tried.current = signature
+    void save(passwords, except, typing)
+  })
 
   // ---------- buffer changes
 
@@ -345,22 +427,37 @@ export function UserGrid({
     const prev = history.current.undo.pop()
     if (!prev) return say('已經是最早的狀態')
     history.current.redo.push(rows)
-    setRows(prev)
+    // Standard mode saved as it went: the step is laid over what is saved
+    // (a link revoked since comes back as a new one).
+    const back = standard
+      ? rebaseUserLines(prev, rows, () => crypto.randomUUID())
+      : prev
+    if (standard) say('已復原')
+    setRows(back)
     setSub(null)
-    setCursor((c) => ({ ...c, row: clamp(c.row, prev.length) }))
+    setCursor((c) => ({ ...c, row: clamp(c.row, back.length) }))
   }
 
   function redo() {
     const next = history.current.redo.pop()
     if (!next) return say('已經是最新的狀態')
     history.current.undo.push(rows)
-    setRows(next)
+    const forth = standard
+      ? rebaseUserLines(next, rows, () => crypto.randomUUID())
+      : next
+    if (standard) say('已重做')
+    setRows(forth)
     setSub(null)
-    setCursor((c) => ({ ...c, row: clamp(c.row, next.length) }))
+    setCursor((c) => ({ ...c, row: clamp(c.row, forth.length) }))
   }
 
   function say(text: string, tone: Message['tone'] = 'info') {
-    setMessage({ text, tone })
+    setMessage({ text: standard ? plainWords(text) : text, tone })
+  }
+
+  /** The Vim wording of a message, or standard mode's (ADR-155). */
+  function tell(vim: string, plain: string, tone: Message['tone'] = 'info') {
+    setMessage({ text: standard ? plain : vim, tone })
   }
 
   function clamp(row: number, length = rows.length) {
@@ -375,12 +472,33 @@ export function UserGrid({
     })
   }
 
+  /** The lines of `ids`, in the page's order. */
+  function linesOf(ids: Array<string>): Array<UserRow> {
+    const set = new Set(ids)
+    return rows.filter((r) => set.has(r.id))
+  }
+
+  function idsIn({ from, to }: Range): Array<string> {
+    return rows.slice(from, to + 1).map((r) => r.id)
+  }
+
+  /**
+   * What an action acts on (ADR-154): the ticked lines (standard mode),
+   * else the visual selection, else the cursor's line.
+   */
+  function targetIds(): Array<string> {
+    if (standard && ticked.size > 0)
+      return rows.filter((r) => ticked.has(r.id)).map((r) => r.id)
+    if (selection) return idsIn(selection)
+    return current ? [current.id] : []
+  }
+
   function linesUnder(index: number): number {
     return rows[index]?.id === me ? own.length : 0
   }
 
-  /** Moves down `n` lines, through the lines under the caller's own line. */
-  function down(n: number) {
+  /** Moves down `n` lines, through the lines under the caller's own line; the line it ends on. */
+  function down(n: number): number {
     let r = cursor.row
     let at = sub
     for (let i = 0; i < n; i++) {
@@ -396,10 +514,11 @@ export function UserGrid({
     }
     setCursor((c) => ({ ...c, row: r }))
     setSub(at)
+    return r
   }
 
-  /** Moves up `n` lines, through the lines under the caller's own line. */
-  function up(n: number) {
+  /** Moves up `n` lines, through the lines under the caller's own line; the line it ends on. */
+  function up(n: number): number {
     let r = cursor.row
     let at = sub
     for (let i = 0; i < n; i++) {
@@ -413,6 +532,7 @@ export function UserGrid({
     }
     setCursor((c) => ({ ...c, row: r }))
     setSub(at)
+    return r
   }
 
   /** Opens or closes a group under the caller's line. */
@@ -453,13 +573,20 @@ export function UserGrid({
     setSub(null)
     setCursor({ row: next.length - 1, col: columns.indexOf('detail') })
     if (note !== undefined)
-      return say('已加一條邀請連結：:w 儲存後會複製連結，傳給對方')
+      return tell(
+        '已加一條邀請連結：:w 儲存後會複製連結，傳給對方',
+        '已加一條邀請連結：儲存後會複製連結，傳給對方',
+      )
     opened.current = { id: row.id, from: cursor }
     setEdit('')
+    setCaretPoint(null)
     setPick(0)
     setNavigated(false)
     setMode('insert')
-    say('邀請連結的備註：寫這是給誰的（可以不填）；:w 儲存後會複製連結')
+    tell(
+      '邀請連結的備註：寫這是給誰的（可以不填）；:w 儲存後會複製連結',
+      '邀請連結的備註：寫這是給誰的（可以不填）；Enter 儲存後會複製連結',
+    )
   }
 
   /** Esc on a new link left as it was takes it away again. */
@@ -483,38 +610,66 @@ export function UserGrid({
     const target = current?.kind === 'user' ? current : undefined
     if (!target) return say('游標移到要重設密碼的使用者再 :reset', 'error')
     if (target.id === me)
-      return say('自己的密碼在自己這一列底下的「密碼」改（za 展開）', 'error')
+      return tell(
+        '自己的密碼在自己這一列底下的「密碼」改（za 展開）',
+        '自己的密碼在自己這一列底下的「密碼」改（點箭頭展開）',
+        'error',
+      )
     const row = newResetRow(crypto.randomUUID(), target.id)
     const next = [...rows, row]
     change(next)
     setSub(null)
     setCursor((c) => ({ ...c, row: next.length - 1 }))
-    say(
+    tell(
       `已加一條重設 ${usernameOf(row, next)} 密碼的連結：:w 儲存後會複製，傳給他自己設新密碼`,
+      `已加一條重設 ${usernameOf(row, next)} 密碼的連結：儲存後會複製，傳給他自己設新密碼`,
     )
   }
 
-  /** `dd`: links are revoked at :w (new ones go); again takes the mark off. */
-  function deleteRange({ from, to }: Range) {
-    const targets = rows.slice(from, to + 1)
-    if (targets.length === 0) return
+  // ---------- operations on lines by id (ADR-154): the Vim keys and the
+  // standard layer both call these
+
+  /**
+   * Revokes links and removes approved emails (new ones simply go); when
+   * they are all marked already, the mark comes off. Users are not deleted.
+   */
+  function deleteLines(ids: Array<string>): boolean {
+    const targets = linesOf(ids)
+    if (targets.length === 0) return false
     for (const t of targets) {
       const reason = deleteBlocked(t)
-      if (reason) return say(reason, 'error')
+      if (reason) {
+        tell(
+          reason,
+          '使用者不能刪除；要讓他不能登入就取消勾選「啟用」',
+          'error',
+        )
+        return false
+      }
     }
-    const ids = new Set(targets.map((t) => t.id))
+    const gone = new Set(targets.map((t) => t.id))
+    setTicked(new Set())
     if (targets.every((t) => t.deleted)) {
-      change(rows.map((r) => (ids.has(r.id) ? { ...r, deleted: false } : r)))
-      return say(`已取消 ${ids.size} 條連結的作廢標記`)
+      change(rows.map((r) => (gone.has(r.id) ? { ...r, deleted: false } : r)))
+      say(`已取消 ${gone.size} 條連結的作廢標記`)
+      return true
     }
+    const first = rows.findIndex((r) => gone.has(r.id))
     const next = rows.flatMap((r) =>
-      !ids.has(r.id) ? [r] : r.base ? [{ ...r, deleted: true }] : [],
+      !gone.has(r.id) ? [r] : r.base ? [{ ...r, deleted: true }] : [],
     )
     change(next)
-    setCursor((c) => ({ ...c, row: clamp(from, next.length) }))
-    say(
+    setCursor((c) => ({ ...c, row: clamp(first, next.length) }))
+    tell(
       `已標記作廢 ${targets.length} 條連結（:w 儲存後就不能再用），u 可以復原`,
+      `已作廢 ${targets.length} 條，連結不能再用，Ctrl-Z 可以復原`,
     )
+    return true
+  }
+
+  /** `dd`: links are revoked at :w (new ones go); again takes the mark off. */
+  function deleteRange(range: Range) {
+    deleteLines(idsIn(range))
   }
 
   /** `dd` under the caller's line: unlink an account, or clear a password typed. */
@@ -523,7 +678,8 @@ export function UserGrid({
       setPasswords((p) => ({ ...p, [line.field]: '' }))
       return say(`已清掉${passwordLabels[line.field]}`)
     }
-    if (line.kind === 'group') return say('這一條不能刪；za 收起', 'error')
+    if (line.kind === 'group')
+      return tell('這一條不能刪；za 收起', '這一條不能刪', 'error')
     const identity = line.account.identity
     if (!identity)
       return say(`還沒連結 ${line.account.name}；i 去連結`, 'error')
@@ -535,29 +691,40 @@ export function UserGrid({
     }
     next.add(identity.id)
     setUnlink(next)
-    say(
+    tell(
       `${line.account.name} 會在 :w 時解除連結，之後就不能用它登入；再 dd 取消`,
+      `已解除 ${line.account.name}，之後就不能用它登入`,
     )
   }
 
   /** `x`: disable or enable users. */
   function toggleActive(range: Range) {
-    const targets = rows
-      .slice(range.from, range.to + 1)
-      .filter((r) => r.kind === 'user')
-    if (targets.length === 0) return say('連結沒有啟用與否；不要了就 dd 作廢')
+    toggleActiveLines(idsIn(range))
+  }
+
+  /** Disables the users of `ids`, or enables them when all are disabled. */
+  function toggleActiveLines(ids: Array<string>) {
+    const targets = linesOf(ids).filter((r) => r.kind === 'user')
+    if (targets.length === 0)
+      return tell(
+        '連結沒有啟用與否；不要了就 dd 作廢',
+        '連結沒有啟用與否；不要了就刪除（作廢）',
+      )
     for (const t of targets) {
       const reason = lockedReason(t, 'active', me, manage)
       if (reason) return say(reason, 'error')
     }
     const active = !targets.every((t) => t.active)
-    const ids = new Set(targets.map((t) => t.id))
-    change(rows.map((r) => (ids.has(r.id) ? { ...r, active } : r)))
-    clearProblems(ids)
-    say(
+    const chosen = new Set(targets.map((t) => t.id))
+    change(rows.map((r) => (chosen.has(r.id) ? { ...r, active } : r)))
+    clearProblems(chosen)
+    tell(
       active
         ? `已啟用 ${targets.length} 位（:w 儲存）`
         : `已停用 ${targets.length} 位：:w 儲存後他們會被登出，也不能再登入`,
+      active
+        ? `已啟用 ${targets.length} 位`
+        : `已停用 ${targets.length} 位：他們會被登出，也不能再登入`,
     )
   }
 
@@ -603,6 +770,7 @@ export function UserGrid({
     if (reason) return say(reason, 'error')
     setSub(null)
     setSubEdit(false)
+    setCursor({ row: index, col: colIndex })
     setEdit(clear ? '' : userCellText(row, col))
     setPick(0)
     setNavigated(false)
@@ -620,8 +788,9 @@ export function UserGrid({
       if (line.account.disabled)
         return say('這個登入方式已停用，不能再連結', 'error')
       if (dirty > 0)
-        return say(
+        return tell(
           '連結會離開這一頁：先 :w 儲存，或 :e! 放棄變更，再去連結',
+          '連結會離開這一頁：等變更儲存好（或改好有問題的列）再去連結',
           'error',
         )
       window.location.href = oidcLinkUrl(line.account.code)
@@ -725,6 +894,15 @@ export function UserGrid({
     setProblems(found)
     const first = rows.findIndex((r) => found.has(r.id))
     const p = found.get(rows[first]?.id ?? '')
+    // Standard mode saved by itself: the problem stays on its line, the
+    // cursor where the user went.
+    if (standard) {
+      say(
+        `${found.size} 列還沒儲存：${p?.message ?? ''}（改好就會儲存）`,
+        'error',
+      )
+      return false
+    }
     if (first >= 0) {
       const col = p?.field ? columns.indexOf(p.field) : -1
       setSub(null)
@@ -740,8 +918,14 @@ export function UserGrid({
     where: (l: OwnLine) => boolean,
     text: string,
   ): false {
+    // Standard mode saved by itself: the cursor stays where the user went.
+    if (standard) {
+      say(`${text}（改好就會儲存）`, 'error')
+      return false
+    }
     const shown = new Set(open).add(group)
     setOpen(shown)
+
     const lines = ownLines(shown, loaded.hasPassword, loaded.accounts)
     const at = lines.findIndex(where)
     setCursor((c) => ({
@@ -756,51 +940,87 @@ export function UserGrid({
     return false
   }
 
-  /** :w; `pw` are the passwords as just typed (Ctrl-s in a password line). */
-  async function save(pw: Passwords = passwords): Promise<boolean> {
-    const typedNow = pw.current || pw.next || pw.again
+  /**
+   * :w; `pw` are the passwords as just typed (Ctrl-s in a password line).
+   * Standard mode saves as it goes (ADR-155): it leaves out `except`, the
+   * line being typed in, and the passwords while one is typed (`typing`);
+   * lines, passwords and unlinks with problems wait until they are fixed,
+   * the rest is saved. The batch is all or nothing, so when the server
+   * refuses lines the others are sent again once without them.
+   */
+  async function save(
+    pw: Passwords = passwords,
+    except: string | null = null,
+    typing = false,
+  ): Promise<boolean> {
     // Everything is checked before anything is sent.
     const found = new Map<string, UserProblem>()
     for (const [i, row] of rows.entries()) {
-      if (states[i] === 'clean') continue
+      if (row.id === except || states[i] === 'clean') continue
       const p = validateUserRow(row, rows)
       if (p) found.set(row.id, p)
     }
-    if (found.size > 0) return reportProblems(found)
-    const bad = passwordProblem(pw, loaded.hasPassword)
-    if (bad)
-      return reportOwn(
-        'password',
-        (l) => l.kind === 'password' && l.field === bad.field,
-        bad.message,
-      )
+    if (found.size > 0) {
+      reportProblems(found)
+      if (!standard) return false
+    }
+    const ownNotes: Array<string> = []
+    let typedNow = typing ? '' : pw.current || pw.next || pw.again
+    const bad = typedNow ? passwordProblem(pw, loaded.hasPassword) : null
+    if (bad) {
+      if (!standard)
+        return reportOwn(
+          'password',
+          (l) => l.kind === 'password' && l.field === bad.field,
+          bad.message,
+        )
+      ownNotes.push(bad.message)
+      typedNow = ''
+    }
+    let unlinking = unlink
     const lost = unlinkProblem(
       loaded.accounts,
       unlink,
       loaded.hasPassword,
       typedNow !== '',
     )
-    if (lost)
-      return reportOwn(
-        'accounts',
-        (l) => l.kind === 'group' && l.group === 'accounts',
-        lost,
-      )
-
-    const profile = profileChange(rows, me)
-    const body = toBatch(rows, settingsChanged ? settings : null)
-    const batch =
-      (manage || invite) &&
-      (body.users.length > 0 ||
-        body.links.length > 0 ||
-        body.revoke.length > 0 ||
-        body.emails.length > 0 ||
-        body.removeEmails.length > 0 ||
-        body.settings !== null)
-    if (!profile && !typedNow && unlink.size === 0 && !batch) {
-      say('沒有需要儲存的變更')
-      return true
+    if (lost) {
+      if (!standard)
+        return reportOwn(
+          'accounts',
+          (l) => l.kind === 'group' && l.group === 'accounts',
+          lost,
+        )
+      ownNotes.push(lost)
+      unlinking = new Set()
     }
+
+    const held = new Set([
+      ...found.keys(),
+      ...(except === null ? [] : [except]),
+    ])
+    const sending = rows.filter((r) => !held.has(r.id))
+    const profile = held.has(me) ? null : profileChange(rows, me)
+    const sizeOf = (b: UsersBatch) =>
+      b.users.length +
+      b.links.length +
+      b.revoke.length +
+      b.emails.length +
+      b.removeEmails.length +
+      (b.settings !== null ? 1 : 0)
+    let body = toBatch(sending, settingsChanged ? settings : null)
+    const batch = (manage || invite) && sizeOf(body) > 0
+    if (!profile && !typedNow && unlinking.size === 0 && !batch) {
+      if (ownNotes.length > 0) say(`${ownNotes[0]}（改好就會儲存）`, 'error')
+      else if (!standard) say('沒有需要儲存的變更')
+      return found.size === 0 && ownNotes.length === 0
+    }
+    // What was sent, to tell it from what changed while it was out.
+    const sent = new Map(
+      sending
+        .filter((r) => userStatus(r) !== 'clean')
+        .map((r) => [r.id, JSON.stringify(r)]),
+    )
     setSaving(true)
     const done: Array<string> = []
     try {
@@ -811,6 +1031,7 @@ export function UserGrid({
           const meRow = rows.find((r) => r.id === me)
           return reportProblems(
             new Map([
+              ...found,
               [
                 meRow?.id ?? me,
                 {
@@ -842,7 +1063,7 @@ export function UserGrid({
         setPasswords(noPasswords)
         done.push('密碼（其他裝置已登出）')
       }
-      for (const id of unlink) {
+      for (const id of unlinking) {
         const { error } = await api.DELETE('/me/identities/{id}', {
           params: { path: { id } },
         })
@@ -853,10 +1074,10 @@ export function UserGrid({
             `${done.length ? `已儲存${done.join('、')}；` : ''}${messageFor(codeOf(error), '解除連結失敗')}`,
           )
       }
-      if (unlink.size > 0) done.push(`解除 ${unlink.size} 個第三方帳號`)
+      if (unlinking.size > 0) done.push(`解除 ${unlinking.size} 個第三方帳號`)
 
       let created: Array<{ id: string; token: string }> = []
-      if (batch) {
+      for (let attempt = 0; batch && sizeOf(body) > 0; attempt++) {
         const {
           data: saved,
           error,
@@ -871,7 +1092,19 @@ export function UserGrid({
               field: userProblemColumn(p.field),
               message: messageFor(p.code, p.message),
             })
-          return reportProblems(fromServer)
+          if (!standard) return reportProblems(fromServer)
+          for (const [id, p] of fromServer) {
+            found.set(id, p)
+            held.add(id)
+            sent.delete(id)
+          }
+          // All or nothing: the other lines go again once, without these.
+          if (attempt > 0) return reportProblems(found)
+          body = toBatch(
+            rows.filter((r) => !held.has(r.id)),
+            settingsChanged ? settings : null,
+          )
+          continue
         }
         if (!saved) {
           say(
@@ -884,31 +1117,57 @@ export function UserGrid({
         done.push(
           `${saved.updated} 位使用者、${saved.created.length} 條新連結、作廢 ${saved.revoked} 條`,
         )
+        break
       }
 
       const fresh = await reload()
-      const next = userRows(fresh.users, fresh.links, fresh.emails)
+      const saved = userRows(fresh.users, fresh.links, fresh.emails)
       const made = new Map(tokens)
       for (const c of created) made.set(c.id, c.token)
-      writeDraft(null)
-      history.current = { undo: [], redo: [] }
       setTokens(made)
       setLoaded(fresh)
       setSettings(fresh.settings)
-      setRows(next)
-      setUnlink(new Set())
-      setProblems(new Map())
-      setSub(null)
-      setCursor((c) => ({ ...c, row: clamp(c.row, next.length) }))
+      if (standard) {
+        // Lines still unsaved (the one typed in, those with problems, and
+        // any changed meanwhile) are laid over what was saved; undo keeps
+        // working (rebaseUserLines).
+        const lines = latest.current
+        const left = lines.filter(
+          (r) =>
+            userStatus(r) !== 'clean' && sent.get(r.id) !== JSON.stringify(r),
+        )
+        const next = initialRows(saved, { version: DRAFT_VERSION, rows: left })
+        setRows(next)
+        setUnlink((u) => new Set([...u].filter((id) => !unlinking.has(id))))
+        setProblems(found)
+        setCursor((c) => {
+          const at = lines[c.row]?.id
+          const i = next.findIndex((r) => r.id === at)
+          return { ...c, row: i >= 0 ? i : clamp(c.row, next.length) }
+        })
+        setSavedAt(Date.now())
+        if (found.size > 0) reportProblems(found)
+        else if (ownNotes.length > 0)
+          say(`${ownNotes[0]}（改好就會儲存）`, 'error')
+      } else {
+        writeDraft(null)
+        history.current = { undo: [], redo: [] }
+        setRows(saved)
+        setUnlink(new Set())
+        setProblems(new Map())
+        setSub(null)
+        setCursor((c) => ({ ...c, row: clamp(c.row, saved.length) }))
+      }
       const summary = `已儲存：${done.join('、')}`
       // The first new link goes to the clipboard at once.
       const first = created.at(0)
-      const row = first && next.find((r) => r.id === first.id)
+      const row = first && saved.find((r) => r.id === first.id)
       if (row) {
-        await copy(linkUrl(window.location.origin, row, first.token), row.id)
+        // Not awaited: the clipboard may keep it waiting, and saving with it.
+        void copy(linkUrl(window.location.origin, row, first.token), row.id)
         if (created.length > 1)
           say(`${summary}；第一條連結已複製，其他的按「複製連結」`)
-      } else say(summary)
+      } else if (!standard || typedNow || unlinking.size > 0) say(summary)
       return true
     } catch {
       say('無法連線至伺服器；變更仍保留在草稿裡（密碼除外）', 'error')
@@ -934,8 +1193,10 @@ export function UserGrid({
     const cmd = raw.trim()
     setMode('normal')
     setCommand('')
-    if (cmd === 'w') await save()
-    else if (cmd === 'e!') discard()
+    if (cmd === 'w') {
+      tried.current = ''
+      await save()
+    } else if (cmd === 'e!') discard()
     else if (cmd === 'invite' || cmd.startsWith('invite '))
       openInvite(cmd.slice('invite'.length).trim())
     else if (cmd === 'reset') addReset()
@@ -946,16 +1207,19 @@ export function UserGrid({
       change(next)
       setSub(null)
       setCursor({ row: next.length - 1, col: columns.indexOf('name') })
-      say(
+      tell(
         row.username
           ? '已加一個預先核准的 email：:w 儲存後，用信任 email 的第三方帳號以它登入就會建立帳號'
           : '在帳號欄輸入要核准的 email（i 編輯）',
+        row.username
+          ? '已加一個預先核准的 email：用信任 email 的第三方帳號以它登入就會建立帳號'
+          : '在帳號欄點一下，輸入要核准的 email',
       )
     } else if (cmd.startsWith('set')) {
       const next = settingCommand(cmd, settings, manage)
       if (typeof next === 'string') return say(next, 'error')
       setSettings(next)
-      say(`${settingsText(next)}；:w 儲存`)
+      tell(`${settingsText(next)}；:w 儲存`, settingsText(next))
     } else if (/^winc(md)? [hjkl]$/.test(cmd)) {
       const dir = windowDirection(cmd.slice(-1))
       if (dir) movePane(dir, gridRef.current)
@@ -1223,6 +1487,378 @@ export function UserGrid({
     }
   }
 
+  // ---------- standard mode (ADR-155): pointer and ordinary keys
+
+  function tickRange(from: number, to: number) {
+    const lo = clamp(Math.min(from, to))
+    const hi = clamp(Math.max(from, to))
+    setTicked(new Set(rows.slice(lo, hi + 1).map((r) => r.id)))
+  }
+
+  function toggleTick(index: number) {
+    const row = rows.at(index)
+    if (!row) return
+    const next = new Set(ticked)
+    if (next.has(row.id)) next.delete(row.id)
+    else next.add(row.id)
+    setTicked(next)
+    tickFrom.current = index
+  }
+
+  /** A click on a cell of a line. */
+  function pickCell(index: number, col: number, click: Click) {
+    if (!finishEditing()) return
+    setMode('normal')
+    setSub(null)
+    setCursor({ row: index, col })
+    if (!standard) {
+      if (click.enter) startInsertAt(index, col)
+      return
+    }
+    if (click.extend) return tickRange(tickFrom.current, index)
+    if (click.toggle) return toggleTick(index)
+    tickFrom.current = index
+    const row = rows.at(index)
+    if (!row) return
+    // A click edits the cell at once, the caret where it was; 啟用 toggles.
+    const reason =
+      columns[col] === 'active'
+        ? null
+        : lockedReason(row, columns[col], me, manage)
+    if (reason) return say(reason)
+    setCaretPoint({ x: click.x, y: click.y })
+    startInsertAt(index, col)
+  }
+
+  /** Starts editing the cursor's cell (or own line) from the keyboard. */
+  function editHere(first?: string) {
+    setCaretPoint(null)
+    if (ownLine) {
+      if (ownLine.kind === 'password') {
+        startOwn(ownLine, first !== undefined)
+        if (first !== undefined) setEdit(first)
+      } else if (first === undefined) startOwn(ownLine, false)
+      return
+    }
+    startInsertAt(cursor.row, cursor.col, first !== undefined)
+    if (first !== undefined) setEdit(first)
+  }
+
+  /** Ordinary keys on the grid in standard mode; false leaves them to the browser. */
+  function standardKey(e: React.KeyboardEvent): boolean {
+    const ctrl = e.ctrlKey || e.metaKey
+    if (ctrl) {
+      switch (e.key.toLowerCase()) {
+        case 'z':
+          if (e.shiftKey) redo()
+          else undo()
+          return true
+        case 'y':
+          redo()
+          return true
+        case 'a':
+          setTicked(new Set(rows.map((r) => r.id)))
+          return true
+        case 's':
+          tried.current = ''
+          void save()
+          return true
+        case 'home':
+          moveTo(0, cursor.col)
+          return true
+        case 'end':
+          moveTo(rows.length - 1, cursor.col)
+          return true
+        default:
+          return false
+      }
+    }
+    if (e.altKey) return false
+    switch (e.key) {
+      case 'ArrowDown':
+      case 'ArrowUp': {
+        const step = e.key === 'ArrowDown' ? 1 : -1
+        if (e.shiftKey && sub === null) {
+          tickRange(tickFrom.current, cursor.row + step)
+          moveTo(cursor.row + step, cursor.col)
+          return true
+        }
+        const to = step > 0 ? down(1) : up(1)
+        tickFrom.current = to
+        return true
+      }
+      case 'ArrowRight':
+      case 'ArrowLeft':
+      case 'Tab': {
+        const step =
+          e.key === 'ArrowLeft' || (e.key === 'Tab' && e.shiftKey) ? -1 : 1
+        if (sub === null) moveTo(cursor.row, cursor.col + step)
+        return true
+      }
+      case 'Home':
+        moveTo(cursor.row, 0)
+        return true
+      case 'End':
+        moveTo(cursor.row, columns.length - 1)
+        return true
+      case 'Enter':
+      case 'F2':
+        editHere()
+        return true
+      case ' ':
+        if (sub === null) toggleTick(cursor.row)
+        else if (ownLine) editHere()
+        return true
+      case 'Delete':
+      case 'Backspace':
+        if (ownLine) deleteOwn(ownLine)
+        else deleteLines(targetIds())
+        return true
+      case 'Escape':
+        setTicked(new Set())
+        setMessage(null)
+        return true
+      case ':':
+        // The command line stays in standard mode.
+        setCommand('')
+        setMode('command')
+        return true
+    }
+    // Typing a character edits the cell, starting with it.
+    if ([...e.key].length === 1) {
+      editHere(e.key)
+      return true
+    }
+    return false
+  }
+
+  /** Keys in the cell editor in standard mode. */
+  function standardEditKey(e: React.KeyboardEvent): boolean {
+    const options = suggestions()
+    const ctrl = e.ctrlKey || e.metaKey
+    const keep = () => {
+      if (!commitCell(chosenText())) return false
+      setMode('normal')
+      return true
+    }
+    if (ctrl && e.key.toLowerCase() === 's') {
+      if (keep()) {
+        tried.current = ''
+        void save()
+      }
+      return true
+    }
+    if (ctrl || e.altKey) return false
+    switch (e.key) {
+      case 'ArrowDown':
+      case 'ArrowUp': {
+        const below = e.key === 'ArrowDown'
+        // In a list: its options; otherwise the line below or above.
+        if (options.length > 0) return runInsert(below ? '<Down>' : '<Up>')
+        if (keep()) moveTo(cursor.row + (below ? 1 : -1), cursor.col)
+        return true
+      }
+      case 'Tab':
+        if (keep()) moveTo(cursor.row, cursor.col + (e.shiftKey ? -1 : 1))
+        return true
+      // Enter keeps the cell and goes to the line below, as a spreadsheet.
+      case 'Enter':
+        if (keep()) moveTo(cursor.row + 1, cursor.col)
+        return true
+      // Esc gives the cell up.
+      case 'Escape':
+        return runInsert('<C-c>')
+    }
+    return false
+  }
+
+  /**
+   * Keys in a password line in standard mode: Enter and Tab go on to the
+   * next password (the passwords are saved once none is being typed), Esc
+   * gives the line up.
+   */
+  function standardPasswordKey(e: React.KeyboardEvent): boolean {
+    const ctrl = e.ctrlKey || e.metaKey
+    if (ctrl && e.key.toLowerCase() === 's') {
+      tried.current = ''
+      void save(commitPassword('stay'))
+      return true
+    }
+    if (ctrl || e.altKey) return false
+    switch (e.key) {
+      case 'Enter':
+      case 'Tab':
+        commitPassword(e.shiftKey ? 'prev' : 'next')
+        return true
+      case 'Escape':
+        return runPassword('<C-c>')
+    }
+    return false
+  }
+
+  /** The context menu opens on a line: on the ticked ones if it is one of them. */
+  function onContextLine(e: React.MouseEvent) {
+    const target = e.target as HTMLElement
+    if (target.closest('[data-cell-editor]')) return
+    if (!finishEditing()) return
+    const ownAt = target.closest<HTMLElement>('[data-own]')
+    if (ownAt) {
+      setTicked(new Set())
+      setCursor((c) => ({
+        ...c,
+        row: Math.max(
+          0,
+          rows.findIndex((r) => r.id === me),
+        ),
+      }))
+      setSub(Number(ownAt.dataset.own))
+      return
+    }
+    const el = target.closest<HTMLElement>('[data-row-id]')
+    const index = el ? rows.findIndex((r) => r.id === el.dataset.rowId) : -1
+    if (index < 0) return
+    if (standard) {
+      if (!ticked.has(rows[index].id)) setTicked(new Set())
+    } else if (mode === 'visual') {
+      // On the selection the menu acts on it; elsewhere on that line alone.
+      if (selection && index >= selection.from && index <= selection.to) return
+      setMode('normal')
+    }
+    const col = Number(target.closest<HTMLElement>('[data-col]')?.dataset.col)
+    setSub(null)
+    setCursor((c) => ({ row: index, col: Number.isNaN(col) ? c.col : col }))
+  }
+
+  /** The context menu's items, on the own line under the cursor or on `targetIds()`. */
+  function lineMenu() {
+    const keys = (vim: string, plain?: string) => {
+      const label = standard ? plain : vim
+      return label ? <ContextMenuShortcut>{label}</ContextMenuShortcut> : null
+    }
+    // A menu action ends a visual selection, as its key would.
+    const act = (run: () => unknown) => () => {
+      if (mode === 'visual') setMode('normal')
+      void run()
+    }
+    const close = (e: Event) => {
+      e.preventDefault()
+      if (mode !== 'insert' && mode !== 'command')
+        gridRef.current?.focus({ preventScroll: true })
+    }
+    if (ownLine) {
+      const l = ownLine
+      const identity = l.kind === 'account' ? l.account.identity : null
+      return (
+        <ContextMenuContent className="w-56" onCloseAutoFocus={close}>
+          {l.kind === 'group' && (
+            <ContextMenuItem onSelect={act(() => toggleGroup(l.group))}>
+              {open.has(l.group) ? '收合' : '展開'}
+              {keys('za')}
+            </ContextMenuItem>
+          )}
+          {l.kind === 'password' && (
+            <>
+              <ContextMenuItem onSelect={act(() => startOwn(l, false))}>
+                輸入{passwordLabels[l.field]}
+                {keys('i', 'Enter')}
+              </ContextMenuItem>
+              <ContextMenuItem
+                disabled={!passwords[l.field]}
+                onSelect={act(() => deleteOwn(l))}
+              >
+                清掉{keys('dd', 'Delete')}
+              </ContextMenuItem>
+            </>
+          )}
+          {l.kind === 'account' &&
+            (identity ? (
+              <ContextMenuItem
+                variant={unlink.has(identity.id) ? 'default' : 'destructive'}
+                onSelect={act(() => deleteOwn(l))}
+              >
+                {unlink.has(identity.id) ? '取消解除' : '解除連結'}
+                {keys('dd', 'Delete')}
+              </ContextMenuItem>
+            ) : (
+              <ContextMenuItem
+                disabled={l.account.disabled}
+                onSelect={act(() => startOwn(l, false))}
+              >
+                連結 {l.account.name}
+                {keys('i', 'Enter')}
+              </ContextMenuItem>
+            ))}
+        </ContextMenuContent>
+      )
+    }
+    const ids = targetIds()
+    const chosen = linesOf(ids)
+    const one = chosen.length === 1 ? chosen[0] : null
+    const users = chosen.filter(
+      (r) => r.kind === 'user' && !lockedReason(r, 'active', me, manage),
+    )
+    const links = chosen.filter((r) => r.kind !== 'user')
+    const restore = links.length > 0 && links.every((r) => r.deleted)
+    const word = links.every((r) => r.kind === 'email') ? '移除' : '作廢'
+    return (
+      <ContextMenuContent className="w-60" onCloseAutoFocus={close}>
+        {one && isLink(one) && (
+          <ContextMenuItem
+            disabled={one.deleted || tokenOf(one) === null}
+            onSelect={act(() => copyLink(one))}
+          >
+            複製連結{keys('yy')}
+          </ContextMenuItem>
+        )}
+        {invite && (
+          <ContextMenuItem onSelect={act(() => openInvite())}>
+            邀請新的使用者{keys('o')}
+          </ContextMenuItem>
+        )}
+        {manage && one?.kind === 'user' && one.id !== me && (
+          <ContextMenuItem onSelect={act(addReset)}>
+            產生重設密碼的連結{keys(':reset')}
+          </ContextMenuItem>
+        )}
+        {manage && (
+          <ContextMenuItem
+            onSelect={act(() => {
+              setCommand('approve ')
+              setMode('command')
+            })}
+          >
+            預先核准 email…{keys(':approve')}
+          </ContextMenuItem>
+        )}
+        {users.length > 0 && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem
+              onSelect={act(() => toggleActiveLines(users.map((u) => u.id)))}
+            >
+              {users.every((u) => u.active) ? '停用' : '啟用'}
+              {users.length > 1 ? ` ${users.length} 位` : ''}
+              {keys('x')}
+            </ContextMenuItem>
+          </>
+        )}
+        {links.length > 0 && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem
+              variant={restore ? 'default' : 'destructive'}
+              onSelect={act(() => deleteLines(links.map((r) => r.id)))}
+            >
+              {restore ? `取消${word}` : word}
+              {links.length > 1 ? ` ${links.length} 條` : ''}
+              {keys('dd', 'Delete')}
+            </ContextMenuItem>
+          </>
+        )}
+      </ContextMenuContent>
+    )
+  }
+
   const feed = useKeyFeed(keymap, 'users', (k) => {
     if (mode === 'insert') return runInsert(k)
     if (mode === 'command') return runCommandKey(k)
@@ -1238,7 +1874,7 @@ export function UserGrid({
       ? null
       : (message ??
         (problem ? { text: problem.message, tone: 'error' as const } : null))
-  const valueLeft = OWN_INDENT + OWN_LABEL
+  const valueLeft = gutter + OWN_INDENT + OWN_LABEL
   const valueWidth = Math.max(
     240,
     Math.min(520, Math.max(room, layout.width) - valueLeft - 16),
@@ -1262,14 +1898,18 @@ export function UserGrid({
         l.group === 'password' ? (
           <span className="text-muted-foreground">
             {typed
-              ? '已填新密碼（:w 儲存）'
+              ? standard
+                ? '已填新密碼（三個都填好就會儲存）'
+                : '已填新密碼（:w 儲存）'
               : loaded.hasPassword
                 ? '已設定'
                 : '還沒設定；設了之後就能用帳號密碼登入'}
           </span>
         ) : (
           <span className="text-muted-foreground">
-            {unlink.size > 0 ? `${unlink.size} 個將解除（:w 儲存）` : ''}
+            {unlink.size > 0
+              ? `${unlink.size} 個將解除${standard ? '' : '（:w 儲存）'}`
+              : ''}
           </span>
         )
     } else if (l.kind === 'password') {
@@ -1315,7 +1955,7 @@ export function UserGrid({
         </span>
       ) : (
         <span className="text-muted-foreground">
-          尚未連結 · i 或點這裡去連結
+          {standard ? '尚未連結 · 點這裡去連結' : '尚未連結 · i 或點這裡去連結'}
         </span>
       )
     }
@@ -1328,20 +1968,28 @@ export function UserGrid({
               ? `p-${l.field}`
               : `a-${l.account.code}`
         }
-        className="relative border-b border-rule/40 bg-card/40 text-sm leading-normal"
+        data-own={li}
+        className={cn(
+          'relative border-b border-rule/40 bg-card/40 text-sm leading-normal',
+          standard && l.kind === 'password' && 'cursor-text',
+        )}
         style={{ height: ROW_HEIGHT }}
         onMouseDown={(e) => {
           e.preventDefault()
+          // Right clicks are the context menu's.
+          if (e.button !== 0) return
           if (!finishEditing()) return
           setMode('normal')
           setCursor((c) => ({ ...c, row: rows.findIndex((r) => r.id === me) }))
           setSub(li)
           gridRef.current?.focus({ preventScroll: true })
-          // A click opens a group or goes to link an account; a double click edits.
+          // A click opens a group or goes to link an account; a double click
+          // edits, a single one in standard mode (ADR-155).
           if (
             l.kind === 'group' ||
             (l.kind === 'account' && !l.account.identity) ||
-            e.detail === 2
+            e.detail === 2 ||
+            (standard && l.kind === 'password')
           )
             startOwn(l, false)
         }}
@@ -1355,12 +2003,12 @@ export function UserGrid({
         <span
           aria-hidden
           className="absolute inset-y-0 border-l-2 border-kraft/60"
-          style={{ left: GUTTER + (l.kind === 'group' ? 0 : 12) }}
+          style={{ left: gutter + (l.kind === 'group' ? 0 : 12) }}
         />
         <span
           className="absolute inset-y-0 flex items-center truncate pr-2 text-xs text-muted-foreground"
           style={{
-            left: OWN_INDENT + (l.kind === 'group' ? 0 : 12),
+            left: gutter + OWN_INDENT + (l.kind === 'group' ? 0 : 12),
             width: OWN_LABEL,
           }}
         >
@@ -1381,6 +2029,7 @@ export function UserGrid({
         )}
         {typing && (
           <div
+            data-cell-editor
             className="absolute top-0 z-30"
             style={{ left: valueLeft, width: valueWidth }}
           >
@@ -1393,11 +2042,14 @@ export function UserGrid({
               pick={-1}
               secret
               onChange={setEdit}
-              onKeyDown={(e) =>
-                feed.onInsertKeyDown(e, (n) =>
-                  setEdit(eraseBeforeCaret(inputRef.current, edit, n)),
-                )
-              }
+              onKeyDown={(e) => {
+                if (!standard)
+                  return feed.onInsertKeyDown(e, (n) =>
+                    setEdit(eraseBeforeCaret(inputRef.current, edit, n)),
+                  )
+                if (e.nativeEvent.isComposing) return
+                if (standardPasswordKey(e)) e.preventDefault()
+              }}
               onChoose={() => {}}
             />
           </div>
@@ -1406,8 +2058,56 @@ export function UserGrid({
     )
   }
 
+  const tickedLines = linesOf(targetIds())
+  const tickedUsers = tickedLines.filter(
+    (r) => r.kind === 'user' && !lockedReason(r, 'active', me, manage),
+  )
+  const tickedLinks = tickedLines.filter((r) => r.kind !== 'user')
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
+      {standard && (
+        <StandardBar
+          onHelp={() => setHelp(true)}
+          addLabel="邀請新的使用者"
+          onAdd={
+            invite
+              ? () => {
+                  if (finishEditing()) openInvite()
+                }
+              : undefined
+          }
+          onUndo={undo}
+          onRedo={redo}
+          canUndo={history.current.undo.length > 0}
+          canRedo={history.current.redo.length > 0}
+          ticked={ticked.size}
+          unit="列"
+          actions={[
+            ...(tickedUsers.length > 0
+              ? [
+                  {
+                    label: tickedUsers.every((u) => u.active) ? '停用' : '啟用',
+                    run: () => toggleActiveLines(tickedUsers.map((u) => u.id)),
+                  },
+                ]
+              : []),
+            ...(tickedLinks.length > 0
+              ? [
+                  {
+                    label: tickedLinks.every((r) => r.kind === 'email')
+                      ? '移除'
+                      : '作廢',
+                    run: () => deleteLines(tickedLinks.map((r) => r.id)),
+                    destructive: true,
+                  },
+                ]
+              : []),
+          ]}
+          onUntick={() => setTicked(new Set())}
+          savedAt={savedAt}
+        />
+      )}
       <div
         ref={gridRef}
         tabIndex={0}
@@ -1418,146 +2118,215 @@ export function UserGrid({
         data-editor
         onKeyDown={
           mode === 'normal'
-            ? feed.onNormalKeyDown
+            ? standard
+              ? (e) => {
+                  if (e.nativeEvent.isComposing) return
+                  if (standardKey(e)) e.preventDefault()
+                }
+              : feed.onNormalKeyDown
             : mode === 'visual'
               ? feed.onVisualKeyDown
               : undefined
         }
         className="group flex min-h-0 flex-1 flex-col rounded-md border border-rule outline-none"
       >
-        <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto">
-          <div style={{ width: layout.width }} className="relative">
+        <ContextMenu modal={false}>
+          <ContextMenuTrigger asChild>
             <div
-              role="row"
-              className="sticky top-0 z-20 grid border-b border-rule bg-card text-xs text-muted-foreground"
-              style={{
-                gridTemplateColumns: layout.template,
-                height: ROW_HEIGHT,
+              ref={scrollRef}
+              className="min-h-0 flex-1 overflow-auto"
+              onContextMenu={onContextLine}
+              onMouseDown={(e) => {
+                // Standard mode: a click beside the lines keeps what is typed.
+                const target = e.target as HTMLElement
+                if (
+                  !standard ||
+                  mode !== 'insert' ||
+                  e.button !== 0 ||
+                  target.closest(
+                    '[data-row-id], [data-own], [data-cell-editor]',
+                  )
+                )
+                  return
+                e.preventDefault()
+                if (finishEditing())
+                  gridRef.current?.focus({ preventScroll: true })
               }}
             >
-              <span />
-              {columns.map((c) => (
-                <span
-                  key={c}
-                  role="columnheader"
-                  className={cn(
-                    'flex items-center px-2',
-                    c === 'active' && 'justify-center',
-                  )}
+              <div style={{ width: layout.width }} className="relative">
+                <div
+                  role="row"
+                  className="sticky top-0 z-20 grid border-b border-rule bg-card text-xs text-muted-foreground"
+                  style={{
+                    gridTemplateColumns: layout.template,
+                    height: ROW_HEIGHT,
+                  }}
                 >
-                  {userLabels[c]}
-                </span>
-              ))}
-            </div>
-
-            {rows.map((row, index) => {
-              const at = index === cursor.row
-              const selected =
-                selection !== null &&
-                index >= selection.from &&
-                index <= selection.to
-              return (
-                <div key={row.id} className="relative">
-                  {((at && sub === null) || selected) && (
-                    <div
-                      aria-hidden
-                      className={cn(
-                        'pointer-events-none absolute inset-x-0 top-0',
-                        selected
-                          ? 'border-l-2 border-kraft bg-kraft/15'
-                          : 'bg-accent/50',
-                      )}
-                      style={{ height: ROW_HEIGHT }}
-                    />
-                  )}
-                  {at && sub === null && mode !== 'insert' && (
-                    <div
-                      aria-hidden
-                      className="pointer-events-none absolute top-0 z-10 border-2 border-kraft/40 group-focus:border-kraft"
-                      style={{
-                        left: layout.lefts[column],
-                        width: layout.widths[column],
-                        height: ROW_HEIGHT,
-                      }}
-                    />
-                  )}
-                  <UserLine
-                    row={row}
-                    rows={rows}
-                    index={index}
-                    layout={layout}
-                    state={states[index]}
-                    problem={problems.get(row.id)}
-                    me={me}
-                    canCopy={tokenOf(row) !== null}
-                    onCopy={() => void copyLink(row)}
-                    copied={copied?.id === row.id ? copied.at : 0}
-                    first={
-                      index > 0 &&
-                      rows[index - 1].kind === 'user' &&
-                      row.kind !== 'user'
-                    }
-                    onPick={(col, enter) => {
-                      if (!finishEditing()) return
-                      setMode('normal')
-                      setSub(null)
-                      setCursor({ row: index, col })
-                      if (enter) startInsertAt(index, col)
-                    }}
-                  />
-                  {at && mode === 'insert' && !subEdit && (
-                    <div
-                      className="absolute top-0 z-30"
-                      style={{
-                        left: layout.lefts[column],
-                        width: layout.widths[column],
-                      }}
-                    >
-                      <CellEditor
-                        inputRef={inputRef}
-                        value={edit}
-                        label={
-                          column === 'detail'
-                            ? row.kind === 'user'
-                              ? '顯示名稱'
-                              : '備註'
-                            : column === 'name' && row.kind === 'email'
-                              ? 'email'
-                              : userLabels[column]
+                  {standard ? (
+                    <span className="flex items-center pl-2">
+                      <Checkbox
+                        aria-label="全選"
+                        checked={
+                          rows.length > 0 && ticked.size === rows.length
+                            ? true
+                            : ticked.size > 0
+                              ? 'indeterminate'
+                              : false
                         }
-                        width={layout.widths[column]}
-                        options={feed.waiting ? [] : options}
-                        pick={takenIndex(options)}
-                        onChange={(value) => {
-                          setEdit(value)
-                          setPick(0)
-                          setNavigated(false)
-                        }}
-                        onKeyDown={(e) =>
-                          feed.onInsertKeyDown(e, (n) =>
-                            setEdit(
-                              eraseBeforeCaret(inputRef.current, edit, n),
-                            ),
+                        onMouseDown={(e) => {
+                          e.preventDefault()
+                          if (e.button !== 0) return
+                          setTicked(
+                            ticked.size === rows.length
+                              ? new Set()
+                              : new Set(rows.map((r) => r.id)),
                           )
-                        }
-                        onChoose={(i) => {
-                          opened.current = null
-                          // A clicked suggestion is taken, as Enter takes it.
-                          if (commitCell(options[i].value)) setMode('normal')
                         }}
+                        onClick={(e) => e.preventDefault()}
+                        onKeyDown={(e) => e.preventDefault()}
+                        tabIndex={-1}
                       />
-                    </div>
+                    </span>
+                  ) : (
+                    <span />
                   )}
-                  {row.id === me &&
-                    own.map((l, li) => ownLineView(l, li, at && sub === li))}
+                  {columns.map((c) => (
+                    <span
+                      key={c}
+                      role="columnheader"
+                      className={cn(
+                        'flex items-center px-2',
+                        c === 'active' && 'justify-center',
+                      )}
+                    >
+                      {userLabels[c]}
+                    </span>
+                  ))}
                 </div>
-              )
-            })}
-          </div>
-        </div>
+
+                {rows.map((row, index) => {
+                  const at = index === cursor.row
+                  const selected =
+                    (selection !== null &&
+                      index >= selection.from &&
+                      index <= selection.to) ||
+                    (standard && ticked.has(row.id))
+                  return (
+                    <div key={row.id} className="relative">
+                      {((at && sub === null) || selected) && (
+                        <div
+                          aria-hidden
+                          className={cn(
+                            'pointer-events-none absolute inset-x-0 top-0',
+                            selected
+                              ? 'border-l-2 border-kraft bg-kraft/15'
+                              : 'bg-accent/50',
+                          )}
+                          style={{ height: ROW_HEIGHT }}
+                        />
+                      )}
+                      {at && sub === null && mode !== 'insert' && (
+                        <div
+                          aria-hidden
+                          className="pointer-events-none absolute top-0 z-10 border-2 border-kraft/40 group-focus:border-kraft"
+                          style={{
+                            left: layout.lefts[column],
+                            width: layout.widths[column],
+                            height: ROW_HEIGHT,
+                          }}
+                        />
+                      )}
+                      <UserLine
+                        row={row}
+                        rows={rows}
+                        index={index}
+                        layout={layout}
+                        state={states[index]}
+                        problem={problems.get(row.id)}
+                        me={me}
+                        canCopy={tokenOf(row) !== null}
+                        onCopy={() => void copyLink(row)}
+                        copied={copied?.id === row.id ? copied.at : 0}
+                        first={
+                          index > 0 &&
+                          rows[index - 1].kind === 'user' &&
+                          row.kind !== 'user'
+                        }
+                        standard={standard}
+                        ticked={standard ? ticked.has(row.id) : null}
+                        onTick={(shift) => {
+                          if (!finishEditing()) return
+                          if (shift) tickRange(tickFrom.current, index)
+                          else toggleTick(index)
+                        }}
+                        onPick={(col, click) => pickCell(index, col, click)}
+                      />
+                      {at && mode === 'insert' && !subEdit && (
+                        <div
+                          data-cell-editor
+                          className="absolute top-0 z-30"
+                          style={{
+                            left: layout.lefts[column],
+                            width: layout.widths[column],
+                          }}
+                        >
+                          <CellEditor
+                            inputRef={inputRef}
+                            value={edit}
+                            label={
+                              column === 'detail'
+                                ? row.kind === 'user'
+                                  ? '顯示名稱'
+                                  : '備註'
+                                : column === 'name' && row.kind === 'email'
+                                  ? 'email'
+                                  : userLabels[column]
+                            }
+                            width={layout.widths[column]}
+                            options={feed.waiting ? [] : options}
+                            pick={takenIndex(options)}
+                            caretPoint={caretPoint}
+                            onChange={(value) => {
+                              setEdit(value)
+                              setPick(0)
+                              setNavigated(false)
+                            }}
+                            onKeyDown={(e) => {
+                              if (!standard)
+                                return feed.onInsertKeyDown(e, (n) =>
+                                  setEdit(
+                                    eraseBeforeCaret(inputRef.current, edit, n),
+                                  ),
+                                )
+                              if (e.nativeEvent.isComposing) return
+                              if (standardEditKey(e)) e.preventDefault()
+                            }}
+                            onChoose={(i) => {
+                              opened.current = null
+                              // A clicked suggestion is taken, as Enter takes it.
+                              if (commitCell(options[i].value))
+                                setMode('normal')
+                            }}
+                          />
+                        </div>
+                      )}
+                      {row.id === me &&
+                        own.map((l, li) =>
+                          ownLineView(l, li, at && sub === li),
+                        )}
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          </ContextMenuTrigger>
+          {lineMenu()}
+        </ContextMenu>
       </div>
 
       <KeyHelp
+        standard={standard}
+        extra={userStandard}
         open={help}
         onClose={() => setHelp(false)}
         keymap={keymap}
@@ -1591,11 +2360,13 @@ export function UserGrid({
           <span className="truncate text-muted-foreground">
             {selection
               ? `已選 ${selection.to - selection.from + 1} 列 · x 停用/啟用 · d 作廢連結 · Esc 取消`
-              : manage
-                ? `hjkl 移動 · i 編輯 · x 停用 · o 邀請 · :reset 重設密碼 · :w 儲存 · ? 快捷鍵 · ${settingsText(settings)}${settingsChanged ? '（未儲存）' : ''}`
-                : invite
-                  ? 'i 改帳號和名稱 · za 展開密碼和第三方帳號 · o 邀請新的使用者 · dd 作廢連結 · :w 儲存 · ? 快捷鍵'
-                  : 'i 改帳號和名稱 · za 展開密碼和第三方帳號 · :w 儲存 · ? 快捷鍵'}
+              : standard
+                ? `點格子編輯 · 點箭頭展開密碼和第三方帳號 · 右鍵更多動作（邀請、重設密碼） · : 指令 · 改完自動儲存${manage ? ` · ${settingsText(settings)}` : ''}`
+                : manage
+                  ? `hjkl 移動 · i 編輯 · x 停用 · o 邀請 · :reset 重設密碼 · :w 儲存 · ? 快捷鍵 · ${settingsText(settings)}${settingsChanged ? '（未儲存）' : ''}`
+                  : invite
+                    ? 'i 改帳號和名稱 · za 展開密碼和第三方帳號 · o 邀請新的使用者 · dd 作廢連結 · :w 儲存 · ? 快捷鍵'
+                    : 'i 改帳號和名稱 · za 展開密碼和第三方帳號 · :w 儲存 · ? 快捷鍵'}
           </span>
         )}
       </div>
@@ -1615,6 +2386,9 @@ function UserLine({
   onCopy,
   copied,
   first,
+  standard,
+  ticked,
+  onTick,
   onPick,
 }: {
   row: UserRow
@@ -1631,7 +2405,11 @@ function UserLine({
   copied: number
   /** The first link after the users: a rule above it. */
   first: boolean
-  onPick: (col: number, enter: boolean) => void
+  standard: boolean
+  /** Standard mode's tick box: whether it is ticked; null in Vim mode. */
+  ticked: boolean | null
+  onTick: (shift: boolean) => void
+  onPick: (col: number, click: Click) => void
 }) {
   const marker = problem
     ? '!'
@@ -1716,7 +2494,7 @@ function UserLine({
       case 'when':
         return (
           <span key={c} data-col={col} className={cn(cell, muted)}>
-            {whenText(row)}
+            {whenText(row, standard)}
           </span>
         )
       case 'active':
@@ -1738,11 +2516,13 @@ function UserLine({
     <div
       role="row"
       aria-rowindex={index + 1}
+      data-row-id={row.id}
       className={cn(
         'relative grid border-b border-rule/60 text-sm leading-normal',
         first && 'border-t border-t-rule',
         row.deleted && 'text-muted-foreground line-through',
         row.kind === 'user' && !row.active && 'text-muted-foreground',
+        standard && 'cursor-text',
       )}
       style={{ height: ROW_HEIGHT, gridTemplateColumns: layout.template }}
       onMouseDown={(e) => {
@@ -1751,18 +2531,47 @@ function UserLine({
         )
         if (!target) return
         e.preventDefault()
-        onPick(Number(target.dataset.col), e.detail === 2)
+        // Right clicks are the context menu's.
+        if (e.button !== 0) return
+        onPick(Number(target.dataset.col), {
+          enter: e.detail === 2,
+          extend: e.shiftKey,
+          toggle: e.ctrlKey || e.metaKey,
+          x: e.clientX,
+          y: e.clientY,
+        })
       }}
     >
       <span
+        // The whole gutter ticks the line, not only its small box.
+        onMouseDown={
+          ticked === null
+            ? undefined
+            : (e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                if (e.button === 0) onTick(e.shiftKey)
+              }
+        }
         className={cn(
-          'flex items-center justify-center font-mono text-xs',
+          'flex items-center justify-center gap-1.5 font-mono text-xs',
           problem || state === 'deleted' ? 'text-destructive' : 'text-kraft',
+          ticked !== null && 'cursor-pointer',
         )}
         title={problem?.message}
       >
+        {ticked !== null && (
+          <Checkbox
+            aria-label="勾選"
+            checked={ticked}
+            onClick={(e) => e.preventDefault()}
+            onKeyDown={(e) => e.preventDefault()}
+            tabIndex={-1}
+          />
+        )}
         {marker}
       </span>
+
       {userColumns.map((c, col) => content(c, col))}
     </div>
   )

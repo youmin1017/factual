@@ -2,7 +2,9 @@
 import assert from 'node:assert/strict'
 import {
   accountCellText,
+  accountCells,
   accountStatus,
+  accountsFromCells,
   balancePatch,
   cardText,
   kindPatch,
@@ -276,5 +278,78 @@ assert.match(
   /^貸款條件：/,
 )
 assert.equal(validateAccount({ ...house, loan: terms }, []), null)
+// Terms opened but left as they came are no terms: only what it owes.
+const untouched = { ...house, loan: loanFieldValues(null, 0, '2026-11-20') }
+assert.equal(validateAccount(untouched, []), null)
+assert.equal(toAccountInput(untouched, 0).loan, undefined)
+assert.ok(
+  validateAccount(
+    { ...untouched, base: { ...saved, id: 'h', kind: 'loan' } },
+    [],
+  ),
+)
+
+// Copied as spreadsheet cells, with a header, and pasted back as new accounts.
+{
+  const cells = accountCells([bank, { ...settled, base: null }], 0)
+  assert.deepEqual(cells[0], [
+    '名稱',
+    '類型',
+    '預算',
+    '餘額',
+    '已核對',
+    '帳單',
+    '狀態',
+  ])
+  assert.deepEqual(cells[1], [
+    '台新',
+    '銀行',
+    '預算內',
+    '50000',
+    '50000',
+    '',
+    '使用中',
+  ])
+  // A debt as what is owed, as it is typed.
+  assert.equal(cells[2][3], '3400')
+  assert.equal(cells[2][5], '5 結 · 25 繳')
+  let n = 0
+  const make = () => newAccountRow(`p${++n}`, '2026-11-20')
+  const back = accountsFromCells(cells, 0, make)
+  assert.deepEqual(back.problems, [])
+  assert.equal(back.rows.length, 2)
+  assert.equal(back.rows[0].id, 'p1')
+  assert.equal(back.rows[0].base, null)
+  for (const k of ['name', 'kind', 'onBudget'] as const) {
+    assert.equal(back.rows[0][k], bank[k], k)
+    assert.equal(back.rows[1][k], settled[k], k)
+  }
+  assert.equal(back.rows[0].openingBalance, 50000)
+  assert.equal(back.rows[1].openingBalance, -3400)
+  // No header: the grid's order; a value that cannot be read leaves its line out.
+  const loose = accountsFromCells(
+    [
+      ['皮夾', '現金', '預算外', '1,200'],
+      ['股票', '期貨'],
+      ['', '銀行', '', '10'],
+      ['房貸', '貸款', '預算內', '2000000'],
+    ],
+    0,
+    make,
+  )
+  assert.equal(loose.rows.length, 2)
+  assert.equal(loose.rows[0].kind, 'cash')
+  assert.equal(loose.rows[0].onBudget, false)
+  assert.equal(loose.rows[0].openingBalance, 1200)
+  // A loan is never on budget, whatever was pasted; what it owes is negative.
+  assert.equal(loose.rows[1].onBudget, false)
+  assert.equal(loose.rows[1].openingBalance, -2000000)
+  assert.deepEqual(
+    loose.problems.map((p) => p.line),
+    [2, 3],
+  )
+  assert.match(loose.problems[0].message, /^類型：/)
+  assert.match(loose.problems[1].message, /^名稱：/)
+}
 
 console.log('accounts: ok')

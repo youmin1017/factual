@@ -5,6 +5,8 @@ import {
   draftRows,
   dropScope,
   lockedReason,
+  moveRows,
+  newFromTemplate,
   newProviderRow,
   providerPatch,
   providerRows,
@@ -234,6 +236,74 @@ const template = (id: string): Template => {
 
   assert.equal(draftRows(edited)[3].secret, '')
   assert.equal(providerStatus({ ...rows[0], secret: 'new' }), 'changed')
+}
+
+// Standard mode saves as it goes (ADR-155): lines held back (the one typed
+// in, those with problems) are left out, places still counted among all.
+{
+  const rows = providerRows([
+    provider('a', 'alpha', { sort: 0 }),
+    provider('b', 'beta', { sort: 1 }),
+  ])
+  const added = { ...newFromTemplate('n', 'google'), clientId: 'id' }
+  const edited = [added, rows[0], { ...rows[1], deleted: true }]
+  assert.deepEqual(
+    toBatch(edited, new Set(['n'])).upserts.map((u) => [u.id, u.sort]),
+    [['a', 1]],
+    'alpha is second, after the new line held back',
+  )
+  assert.deepEqual(toBatch(edited, new Set(['n'])).deletes, ['b'])
+  assert.deepEqual(toBatch(edited, new Set(['n', 'a', 'b'])), {
+    upserts: [],
+    deletes: [],
+  })
+}
+
+// A new line from a template: the template's values, nothing else.
+{
+  const row = newFromTemplate('x', 'github')
+  assert.equal(row.kind, 'github')
+  assert.equal(row.template, 'github')
+  assert.equal(row.code, 'github')
+  assert.equal(row.base, null)
+  assert.equal(newFromTemplate('y', 'nope').template, null)
+}
+
+// Moving lines among those kept: a block, or lines apart gathered.
+{
+  const rows = providerRows([
+    provider('a', 'alpha', { sort: 0 }),
+    provider('b', 'beta', { sort: 1 }),
+    provider('c', 'gamma', { sort: 2 }),
+    provider('d', 'delta', { sort: 3 }),
+  ])
+  const ids = (r: ReturnType<typeof moveRows>) =>
+    r && typeof r !== 'string' ? r.rows.map((x) => x.id).join('') : r
+  assert.equal(ids(moveRows(rows, ['b', 'c'], (f) => f - 1)), 'bcad')
+  assert.equal(ids(moveRows(rows, ['c'], (f) => f + 1)), 'abdc')
+  assert.equal(
+    moveRows(rows, ['a'], (f) => f - 1),
+    null,
+    'already first',
+  )
+  assert.equal(
+    moveRows(rows, ['d'], (f) => f + 1),
+    null,
+    'already last',
+  )
+  assert.equal(ids(moveRows(rows, ['b', 'd'], (f) => f - 1)), 'bdac')
+  assert.equal(ids(moveRows(rows, ['a'], (_, n) => n)), 'bcda', ':m $')
+  const r = moveRows(rows, ['c'], () => 0)
+  assert.ok(r && typeof r !== 'string' && r.at === 0)
+  assert.equal(
+    typeof moveRows(
+      [{ ...rows[0], deleted: true }, ...rows.slice(1)],
+      ['a'],
+      (f) => f + 1,
+    ),
+    'string',
+    'a line marked deleted does not move',
+  )
 }
 
 // The scopes picker: the kind's usual scopes, a scope of one's own, and

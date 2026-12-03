@@ -1,9 +1,9 @@
 /**
- * The rule editor (ADR-084): a schedule's rule as a short form of fields,
- * moved through with j/k and changed with h/l, Ctrl-a/Ctrl-x or digits, as
- * a Vim user edits numbers. It is opened from a `/` template or on a rule
- * already written, and writes the rule back as `describeRule` shows it.
- * Pure, tested with plain node.
+ * A schedule's rule as fields (ADR-084, ADR-157): how often, which day, how
+ * it ends, what happens on a day off. The schedules grid shows them as lines
+ * under the schedule's line (ADR-110), one field to a line, each typed or
+ * picked from the completion list like any cell (ADR-107), and writes the
+ * rule back as `describeRule` shows it. Pure, tested with plain node.
  */
 import { parseDate } from './register.ts'
 import {
@@ -14,6 +14,7 @@ import {
   parseRule,
   readRRule,
 } from './schedule-rule.ts'
+import type { Option } from './form.ts'
 import type { Freq, HolidayShift, Rule } from './schedule-rule.ts'
 
 export type MonthBy = 'day' | 'last' | 'weekday'
@@ -53,29 +54,6 @@ export type FieldKey =
   | 'until'
   | 'count'
   | 'shift'
-
-export interface RuleFormState {
-  form: RuleForm
-  field: FieldKey
-  /** In the weekdays field: the day the cursor is on. */
-  dayCursor: number
-  /**
-   * The text of a number or date field while it is edited, not yet taken;
-   * null until a key edits it (the first digit then replaces the value).
-   */
-  typed: string | null
-  /** Where the caret is in a number or date field's text. */
-  caret: number
-  /** The date fields count from (today), for defaults and typed dates. */
-  today: string
-  error: string | null
-}
-
-export type RuleFormResult =
-  | { state: RuleFormState }
-  /** Enter or Esc: write the rule (shown as `describeRule` writes it). */
-  | { done: 'commit'; text: string }
-  | { done: 'cancel' }
 
 const dayNames = '一二三四五六日'
 
@@ -229,31 +207,6 @@ export function formText(form: RuleForm): string {
   return describeRule(ruleOfForm(form), form.shift)
 }
 
-/**
- * The editor opened on rule text (a template or a rule already written);
- * null when the text is not a rule. `start` fills in what the rule leaves
- * open (the weekday of `每週`).
- */
-export function openRuleForm(
-  text: string,
-  start: string,
-  today: string,
-): RuleFormState | null {
-  const parsed = parseRule(text)
-  if ('error' in parsed) return null
-  const rule = readRRule(parsed.rule)
-  if (!rule) return null
-  return {
-    form: formFromRule(rule, parsed.shift, start || today),
-    field: 'freq',
-    dayCursor: 0,
-    typed: null,
-    caret: 0,
-    today,
-    error: null,
-  }
-}
-
 // ---------- what each field shows
 
 function labelOf<T>(choices: Array<Choice<T>>, value: T): string {
@@ -263,11 +216,6 @@ function labelOf<T>(choices: Array<Choice<T>>, value: T): string {
 function slashDate(iso: string): string {
   const [y, m, d] = iso.split('-').map(Number)
   return `${y}/${m}/${d}`
-}
-
-/** Whether the field is text with a caret: a number or the end date. */
-export function isText(field: FieldKey): boolean {
-  return ['interval', 'day', 'month', 'count', 'until'].includes(field)
 }
 
 /** The editable text of a number or date field. */
@@ -288,69 +236,97 @@ function valueText(form: RuleForm, field: FieldKey): string {
   }
 }
 
-export interface FieldParts {
-  before: string
-  /** The part the caret moves in. */
-  text: string
-  after: string
-  /** Where the caret is in `text`; null when the field is not being edited. */
-  caret: number | null
+/**
+ * The fields of a rule written as `text` (a rule already written); null
+ * when the text is not a rule. `start` fills in what the rule leaves open
+ * (the weekday of `每週`).
+ */
+export function ruleForm(
+  text: string,
+  start: string,
+  today: string,
+): RuleForm | null {
+  const parsed = parseRule(text)
+  if ('error' in parsed) return null
+  const rule = readRRule(parsed.rule)
+  if (!rule) return null
+  return formFromRule(rule, parsed.shift, start || today)
 }
 
-/** A field as shown: what is being typed shows as typed, with the caret. */
-export function fieldParts(state: RuleFormState, field: FieldKey): FieldParts {
-  const f = state.form
-  const at = state.field === field
-  const plain = (text: string): FieldParts => ({
-    before: '',
-    text,
-    after: '',
-    caret: null,
-  })
-  if (isText(field)) {
-    const text = (at ? state.typed : null) ?? valueText(f, field)
-    const caret = at ? Math.min(state.caret, text.length) : null
-    const around: Partial<Record<FieldKey, [string, string]>> = {
-      interval: ['每 ', ` ${unit[f.freq]}`],
-      day: ['', ' 日'],
-      month: ['', ' 月'],
-      count: ['', ' 次'],
-    }
-    const [before, after] = around[field] ?? ['', '']
-    return { before, text, after, caret }
-  }
+/** A field's value as its line shows it: `每 2 個月`, `週一、週三`. */
+export function fieldText(form: RuleForm, field: FieldKey): string {
   switch (field) {
     case 'freq':
-      return plain(labelOf(freqs, f.freq))
+      return labelOf(freqs, form.freq)
+    case 'interval':
+      return `每 ${form.interval} ${unit[form.freq]}`
     case 'weekdays':
-      return plain(f.weekdays.map((d) => dayNames[d]).join('、'))
+      return form.weekdays.map((d) => `週${dayNames[d]}`).join('、')
     case 'monthBy':
-      return plain(labelOf(monthBys, f.monthBy))
+      return labelOf(monthBys, form.monthBy)
+    case 'day':
+      return `${form.day} 日`
     case 'nth':
-      return plain(labelOf(nths, f.nth))
+      return labelOf(nths, form.nth)
     case 'weekday':
-      return plain(labelOf(weekdayChoices, f.weekday))
+      return labelOf(weekdayChoices, form.weekday)
+    case 'month':
+      return `${form.month} 月`
     case 'end':
-      return plain(labelOf(ends, f.end))
-    default:
-      return plain(labelOf(shifts, f.shift))
+      return labelOf(ends, form.end)
+    case 'until':
+      return form.until ? slashDate(form.until) : ''
+    case 'count':
+      return `${form.count} 次`
+    case 'shift':
+      return labelOf(shifts, form.shift)
   }
 }
 
-/** The value a field shows, as one string. */
-export function fieldText(state: RuleFormState, field: FieldKey): string {
-  const p = fieldParts(state, field)
-  return p.before + p.text + p.after
+/** What editing a field starts from: the number or date alone, a choice's label. */
+export function fieldEditText(form: RuleForm, field: FieldKey): string {
+  const typed = valueText(form, field)
+  if (typed || field === 'until') return typed
+  return field === 'weekdays'
+    ? form.weekdays.map((d) => dayNames[d]).join('、')
+    : fieldText(form, field)
 }
 
-/** Whether h/l step through choices (shown with ‹ ›). */
-export function isChoice(field: FieldKey): boolean {
-  return ['freq', 'monthBy', 'nth', 'weekday', 'end', 'shift'].includes(field)
+/** How a field is typed: a number, a date (with its calendar), or text. */
+export function fieldNumeric(field: FieldKey): 'number' | 'date' | null {
+  if (field === 'until') return 'date'
+  return ['interval', 'day', 'month', 'count'].includes(field) ? 'number' : null
 }
 
-export const weekdayLabels = [...dayNames]
+const weekdayPresets: Array<Option> = [
+  { value: '一、二、三、四、五', label: '週一到週五' },
+  { value: '六、日', label: '週末' },
+  ...[...dayNames].map((c) => ({ value: c, label: `週${c}` })),
+]
 
-// ---------- keys
+/** A field's choices, picked from the completion list; null for typed values. */
+export function fieldOptions(field: FieldKey): Array<Option> | null {
+  const of = <T>(choices: Array<Choice<T>>) =>
+    choices.map((c) => ({ value: c.label, label: c.label }))
+  switch (field) {
+    case 'freq':
+      return of(freqs)
+    case 'weekdays':
+      return weekdayPresets
+    case 'monthBy':
+      return of(monthBys)
+    case 'nth':
+      return of(nths)
+    case 'weekday':
+      return of(weekdayChoices)
+    case 'end':
+      return of(ends)
+    case 'shift':
+      return of(shifts)
+    default:
+      return null
+  }
+}
 
 const numberRange: Partial<
   Record<FieldKey, (f: RuleForm) => [number, number]>
@@ -361,322 +337,95 @@ const numberRange: Partial<
   count: () => [1, 999],
 }
 
-function cycle<T>(choices: Array<Choice<T>>, value: T, step: number): T {
-  const i = choices.findIndex((c) => c.value === value)
-  const n = choices.length
-  return choices[(((i + step) % n) + n) % n].value
-}
-
-/** A choice field stepped by `step`, or set to its `index`th choice (0-based). */
-function choose(
-  form: RuleForm,
-  field: FieldKey,
-  step: number,
-  index?: number,
-): RuleForm {
-  const pick = <T>(choices: Array<Choice<T>>, value: T): T =>
-    index === undefined
-      ? cycle(choices, value, step)
-      : (choices.at(index)?.value ?? value)
-  switch (field) {
-    case 'freq':
-      return { ...form, freq: pick(freqs, form.freq) }
-    case 'monthBy':
-      return { ...form, monthBy: pick(monthBys, form.monthBy) }
-    case 'nth':
-      return { ...form, nth: pick(nths, form.nth) }
-    case 'weekday':
-      return { ...form, weekday: pick(weekdayChoices, form.weekday) }
-    case 'end': {
-      const end = pick(ends, form.end)
-      return { ...form, end }
-    }
-    case 'shift':
-      return { ...form, shift: pick(shifts, form.shift) }
-    default:
-      return form
+/** The days written as `一、三、五`, `1 3 5` or `週一到週五`; null when none. */
+function readWeekdays(written: string): Array<number> | null {
+  // 天 is Sunday only as 週天 or 星期天, never in 每天.
+  const text = written.replace(/(週|星期)天/g, '$1日')
+  const days = new Set<number>()
+  const range =
+    /([一二三四五六日])\s*(?:到|-|~|～)\s*(?:週|星期)?([一二三四五六日])/.exec(
+      text,
+    )
+  if (range) {
+    const [a, b] = [dayNames.indexOf(range[1]), dayNames.indexOf(range[2])]
+    for (let d = a; d <= b; d++) days.add(d)
   }
-}
-
-function setNumber(form: RuleForm, field: FieldKey, n: number): RuleForm {
-  const next = { ...form, [field]: n }
-  // A shorter month takes the day down with it.
-  if (field === 'month') next.day = Math.min(next.day, maxMonthDays(next.month))
-  return next
-}
-
-function stepNumber(form: RuleForm, field: FieldKey, step: number): RuleForm {
-  const range = numberRange[field]?.(form)
-  if (!range) return form
-  const [lo, hi] = range
-  const value = form[field as 'interval'] + step
-  return setNumber(form, field, Math.max(lo, Math.min(hi, value)))
-}
-
-/** Takes what was typed into the field; an error when it is not a value. */
-function take(state: RuleFormState): RuleFormState {
-  if (state.typed === null) return state
-  const s = { ...state, typed: null }
-  if (state.field === 'until') {
-    const [y, m, d] = state.today.split('-').map(Number)
-    const date = parseDate(state.typed, new Date(y, m - 1, d))
-    if (!date)
-      return {
-        ...state,
-        error: '看不懂這個日期：可以輸入 12/31、2027/6/30 或 +90',
-      }
-    return { ...s, form: { ...s.form, until: date }, error: null }
+  for (const c of text) {
+    if (dayNames.includes(c)) days.add(dayNames.indexOf(c))
+    if (/[1-7]/.test(c)) days.add(Number(c) - 1)
   }
-  const range = numberRange[state.field]?.(state.form)
-  const n = Number(state.typed)
-  if (!range || state.typed === '') return s
-  if (!Number.isInteger(n) || n < range[0] || n > range[1]) {
-    return {
-      ...state,
-      error: `${fieldLabels[state.field]}是 ${range[0]} 到 ${range[1]}`,
-    }
-  }
-  return { ...s, form: setNumber(s.form, s.field, n), error: null }
-}
-
-/** Puts the cursor on `field`, the caret at the end of its value. */
-export function focusField(
-  state: RuleFormState,
-  field: FieldKey,
-): RuleFormState {
-  return {
-    ...state,
-    field,
-    typed: null,
-    caret: valueText(state.form, field).length,
-    dayCursor: state.form.weekdays.at(0) ?? 0,
-  }
-}
-
-/** Moves to another field, after taking what was typed. */
-function moveTo(
-  state: RuleFormState,
-  pick: (fields: Array<FieldKey>, at: number) => FieldKey,
-): RuleFormState {
-  const s = take(state)
-  if (s.error && s.typed !== null) return s
-  const fields = formFields(s.form)
-  return focusField(s, pick(fields, fields.indexOf(s.field)))
-}
-
-/** After a change, a field that is no longer shown gives way to the first. */
-function settle(state: RuleFormState): RuleFormState {
-  const form = state.form
-  if (form.end === 'until' && !form.until) {
-    state = { ...state, form: { ...form, until: addDays(state.today, 365) } }
-  }
-  const fields = formFields(state.form)
-  return fields.includes(state.field) ? state : focusField(state, fields[0])
-}
-
-function toggleDay(state: RuleFormState, day: number): RuleFormState {
-  const days = state.form.weekdays
-  if (days.includes(day)) {
-    if (days.length === 1) return { ...state, error: '至少要選一天' }
-    return {
-      ...state,
-      dayCursor: day,
-      error: null,
-      form: { ...state.form, weekdays: days.filter((d) => d !== day) },
-    }
-  }
-  return {
-    ...state,
-    dayCursor: day,
-    error: null,
-    form: {
-      ...state.form,
-      weekdays: [...days, day].sort((a, b) => a - b),
-    },
-  }
-}
-
-/** A number field's text after an edit, its value taken at once when it is one. */
-function editNumber(
-  state: RuleFormState,
-  text: string,
-  caret: number,
-): RuleFormState {
-  const field = state.field
-  const [lo, hi] = numberRange[field]?.(state.form) ?? [1, 99]
-  const n = Number(text)
-  const form =
-    text !== '' && Number.isInteger(n) && n >= lo && n <= hi
-      ? setNumber(state.form, field, n)
-      : state.form
-  return { ...state, typed: text, caret, form, error: null }
-}
-
-/** The date `iso` moved by `step` years, months or days (`part` 0, 1, 2). */
-function stepDate(iso: string, part: number, step: number): string {
-  if (part === 2) return addDays(iso, step)
-  const [y, m, d] = iso.split('-').map(Number)
-  const months = y * 12 + (m - 1) + (part === 0 ? 12 * step : step)
-  const ny = Math.floor(months / 12)
-  const nm = (months % 12) + 1
-  const last = new Date(Date.UTC(ny, nm, 0)).getUTCDate()
-  const pad = (v: number) => String(v).padStart(2, '0')
-  return `${ny}-${pad(nm)}-${pad(Math.min(d, last))}`
-}
-
-/** The runs of digits in `text`, as [start, end) pairs. */
-function digitRuns(text: string): Array<[number, number]> {
-  return [...text.matchAll(/\d+/g)].map((m) => [m.index, m.index + m[0].length])
+  return days.size > 0 ? [...days].sort((x, y) => x - y) : null
 }
 
 /**
- * Ctrl-a / Ctrl-x in the end date: the year, month or day the caret is in
- * (as Vim changes the number under the cursor), the day when it is in none.
+ * The fields with one typed or picked, or why it cannot be; a field that
+ * is no longer shown afterwards is simply not used (`formFields`).
  */
-function stepUntil(state: RuleFormState, step: number): RuleFormState {
-  const text = state.typed ?? valueText(state.form, 'until')
-  const runs = digitRuns(text)
-  let part = 2
-  if (runs.length === 3) {
-    const found = runs.findIndex(
-      ([a, b]) => state.caret >= a && state.caret <= b,
+export function fieldPatch(
+  form: RuleForm,
+  field: FieldKey,
+  text: string,
+  today: string,
+): RuleForm | string {
+  const value = text.trim()
+  const pick = <T>(choices: Array<Choice<T>>): T | null =>
+    choices.find((c) => c.label === value)?.value ?? null
+  const range = numberRange[field]?.(form)
+  if (range) {
+    const n = Number(value.replace(/[^\d]/g, ''))
+    if (
+      !/\d/.test(value) ||
+      !Number.isInteger(n) ||
+      n < range[0] ||
+      n > range[1]
     )
-    if (found >= 0) part = found
+      return `${fieldLabels[field]}是 ${range[0]} 到 ${range[1]}`
+    const next = { ...form, [field]: n }
+    // A shorter month takes the day down with it.
+    if (field === 'month') next.day = Math.min(next.day, maxMonthDays(n))
+    return next
   }
-  const s = take(state)
-  if (s.error && s.typed !== null) return s
-  const until = stepDate(s.form.until || s.today, part, step)
-  const shown = slashDate(until)
-  return {
-    ...s,
-    form: { ...s.form, until },
-    typed: shown,
-    caret: digitRuns(shown)[part][1],
-    error: null,
-  }
-}
-
-/** Keys that edit the text of a number or date field. */
-function editText(state: RuleFormState, key: string): RuleFormResult | null {
-  const field = state.field
-  const date = field === 'until'
-  const text = state.typed ?? valueText(state.form, field)
-  const caret = Math.min(state.caret, text.length)
-  const ok = (s: RuleFormState): RuleFormResult => ({ state: settle(s) })
-  const edited = (next: string, at: number): RuleFormResult =>
-    date
-      ? ok({ ...state, typed: next, caret: at, error: null })
-      : ok(editNumber(state, next, at))
-
-  switch (key) {
-    case 'h':
-    case '<Left>':
-      return ok({ ...state, typed: text, caret: Math.max(0, caret - 1) })
-    case 'l':
-    case '<Right>':
-      return ok({
-        ...state,
-        typed: text,
-        caret: Math.min(text.length, caret + 1),
-      })
-    case '^':
-    case '<Home>':
-      return ok({ ...state, typed: text, caret: 0 })
-    case '$':
-    case '<End>':
-      return ok({ ...state, typed: text, caret: text.length })
-    case '<BS>':
-      if (caret === 0) return { state }
-      return edited(text.slice(0, caret - 1) + text.slice(caret), caret - 1)
-    case 'x':
-    case '<Del>':
-      if (caret >= text.length) return { state }
-      return edited(text.slice(0, caret) + text.slice(caret + 1), caret)
-    case '<C-a>':
-    case '<C-x>': {
-      const step = key === '<C-a>' ? 1 : -1
-      if (date) return ok(stepUntil(state, step))
-      const s = take(state)
-      if (s.error && s.typed !== null) return { state: s }
-      const form = stepNumber(s.form, field, step)
-      const shown = valueText(form, field)
-      return ok({
-        ...s,
-        form,
-        typed: shown,
-        caret: Math.min(caret, shown.length),
-      })
+  switch (field) {
+    case 'freq': {
+      const freq = pick(freqs)
+      return freq ? { ...form, freq } : '請從清單選：每天、每週、每月、每年'
     }
-  }
-
-  const typable = date ? /^[\d/.\-+t]$/ : /^\d$/
-  if (!typable.test(key)) return null
-  // Before any other key, typing replaces the value, as in a spreadsheet.
-  if (state.typed === null) return edited(key, 1)
-  const next = text.slice(0, caret) + key + text.slice(caret)
-  if (!date) {
-    const [, hi] = numberRange[field]?.(state.form) ?? [1, 99]
-    // At the end, one past the largest starts over with the digit; in the
-    // middle the digit is not taken.
-    if (Number(next) > hi)
-      return caret === text.length ? edited(key, 1) : { state }
-  }
-  return edited(next, caret + 1)
-}
-
-/** One key in the rule editor. */
-export function ruleFormKey(state: RuleFormState, key: string): RuleFormResult {
-  const field = state.field
-  const ok = (s: RuleFormState): RuleFormResult => ({ state: settle(s) })
-  const clean = { ...state, error: null }
-
-  switch (key) {
-    case 'j':
-    case '<Down>':
-    case '<Tab>':
-    case '<C-n>':
-      return ok(moveTo(state, (fs, i) => fs[Math.min(fs.length - 1, i + 1)]))
-    case 'k':
-    case '<Up>':
-    case '<S-Tab>':
-    case '<C-p>':
-      return ok(moveTo(state, (fs, i) => fs[Math.max(0, i - 1)]))
-    case 'g':
-      return ok(moveTo(state, (fs) => fs[0]))
-    case 'G':
-      return ok(moveTo(state, (fs) => fs[fs.length - 1]))
-    case '<CR>':
-    case '<Esc>': {
-      const s = take(state)
-      if (s.typed !== null && s.error) return { state: s }
-      return { done: 'commit', text: formText(s.form) }
+    case 'weekdays': {
+      const weekdays = readWeekdays(value)
+      return weekdays ? { ...form, weekdays } : '寫星期幾，例如：一、三、五'
     }
-    case '<C-c>':
-      return { done: 'cancel' }
+    case 'monthBy': {
+      const monthBy = pick(monthBys)
+      return monthBy ? { ...form, monthBy } : '請從清單選'
+    }
+    case 'nth': {
+      const nth = pick(nths)
+      return nth === null ? '請從清單選' : { ...form, nth }
+    }
+    case 'weekday': {
+      const weekday = pick(weekdayChoices)
+      return weekday === null ? '請從清單選' : { ...form, weekday }
+    }
+    case 'end': {
+      const end = pick(ends)
+      if (!end) return '請從清單選：不結束、到某一天、共幾次'
+      // An end date to start from: a year after today.
+      const until =
+        end === 'until' && !form.until ? addDays(today, 365) : form.until
+      return { ...form, end, until }
+    }
+    case 'until': {
+      const [y, m, d] = today.split('-').map(Number)
+      const date = parseDate(value, new Date(y, m - 1, d))
+      return date
+        ? { ...form, until: date }
+        : '看不懂這個日期：可以輸入 12/31、2027/6/30 或 +90'
+    }
+    case 'shift': {
+      const shift = pick(shifts)
+      return shift ? { ...form, shift } : '請從清單選'
+    }
+    default:
+      return form
   }
-
-  if (isText(field)) return editText(state, key) ?? { state }
-
-  if (field === 'weekdays') {
-    if (key === 'h' || key === '<Left>')
-      return ok({ ...clean, dayCursor: (state.dayCursor + 6) % 7 })
-    if (key === 'l' || key === '<Right>')
-      return ok({ ...clean, dayCursor: (state.dayCursor + 1) % 7 })
-    if ([' ', '<Space>', 'x', '<C-a>', '<C-x>'].includes(key))
-      return ok(toggleDay(state, state.dayCursor))
-    if (/^[1-7]$/.test(key)) return ok(toggleDay(state, Number(key) - 1))
-    return { state }
-  }
-
-  // A choice: h/l and Ctrl-a/Ctrl-x step through it.
-  const step = ['l', '<Right>', '<C-a>', '+'].includes(key)
-    ? 1
-    : ['h', '<Left>', '<C-x>', '-'].includes(key)
-      ? -1
-      : 0
-  if (step !== 0) return ok({ ...clean, form: choose(state.form, field, step) })
-  // A digit picks the choice by its place: 1 is the first.
-  if (/^[1-9]$/.test(key))
-    return ok({ ...clean, form: choose(state.form, field, 0, Number(key) - 1) })
-  return { state }
 }

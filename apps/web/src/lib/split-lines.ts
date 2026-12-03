@@ -1,7 +1,20 @@
-import { formatAmount } from './money.ts'
+import { amountInputValue, formatAmount } from './money.ts'
 import { evalAmount } from './register.ts'
-import { nameOf, paidBy, receiverOf, sharesOf, totalOf } from './split.ts'
-import type { People, SplitMethod, SplitRow } from './split.ts'
+import {
+  derivedSplitColumns,
+  nameOf,
+  needs,
+  paidBy,
+  receiverOf,
+  sharesOf,
+  splitCellText,
+  splitColumns,
+  splitLabels,
+  splitPatch,
+  totalOf,
+} from './split.ts'
+import type { Context } from './register.ts'
+import type { People, SplitColumn, SplitMethod, SplitRow } from './split.ts'
 
 // How a shared expense is split (ADR-142, ADR-144). One cell says who paid
 // and how it is divided, picked from a list: 我付・平分, 小明付・全算我,
@@ -614,4 +627,120 @@ export function splitFooter(
     fix,
     fixFrom,
   }
+}
+
+// ---------- spreadsheet cells (ADR-155)
+
+/** The columns typed in an expense, in the grid's order (copied and pasted). */
+export const typedSplitColumns: Array<SplitColumn> = splitColumns.filter(
+  (c) => !derivedSplitColumns.has(c),
+)
+
+/**
+ * The order pasted cells are applied in: the total, then who paid and how
+ * it is divided (which say whether a category and an account are needed),
+ * the rest after.
+ */
+const pasteOrder: Array<SplitColumn> = [
+  'amount',
+  'split',
+  'date',
+  'description',
+  'note',
+  'category',
+  'account',
+]
+
+/**
+ * Expenses as spreadsheet cells (ADR-155): a header row of the typed
+ * columns, then each expense as the grid shows it, amounts as typed, so
+ * they paste into Excel and back. What is derived (我的份, 往來) is left out,
+ * and so are a category or an account the expense does not need.
+ */
+export function splitCells(
+  rows: Array<SplitRow>,
+  people: People,
+  ctx: Context,
+): Array<Array<string>> {
+  return [
+    typedSplitColumns.map((c) => splitLabels[c]),
+    ...rows.map((row) => {
+      const need = needs(row, people)
+      return typedSplitColumns.map((c) => {
+        switch (c) {
+          case 'split':
+            return choiceText(row, people)
+          case 'amount': {
+            // A group's 指定金額 with no total: its parts' sum, as shown.
+            const total = row.total ?? totalOf(row, people)
+            return total === null ? '' : amountInputValue(total, ctx.minorUnits)
+          }
+          case 'category':
+            return need.category ? splitCellText(row, c, ctx) : ''
+          case 'account':
+            return need.account ? splitCellText(row, c, ctx) : ''
+          default:
+            return splitCellText(row, c, ctx)
+        }
+      })
+    }),
+  ]
+}
+
+/**
+ * Spreadsheet lines as new expenses (ADR-155): columns by a header row of
+ * the grid's labels, else the typed columns in order; each value read as
+ * typing it in its cell would be (the 誰付・怎麼分 cell from its list), the
+ * derived columns, and a category or an account the expense does not need,
+ * passed over. A line with a value that cannot be read is left out and
+ * named in `problems` (1-based, counting the lines pasted).
+ */
+export function splitsFromCells(
+  lines: Array<Array<string>>,
+  people: People,
+  ctx: Context,
+  today: Date,
+  fresh: () => SplitRow,
+): {
+  rows: Array<SplitRow>
+  problems: Array<{ line: number; message: string }>
+} {
+  const labels = new Map(splitColumns.map((c) => [splitLabels[c], c] as const))
+  const head = lines[0] ?? []
+  const named = head.length > 0 && head.every((t) => labels.has(t.trim()))
+  const columns: Array<SplitColumn | undefined> = named
+    ? head.map((t) => labels.get(t.trim()))
+    : typedSplitColumns
+  const rows: Array<SplitRow> = []
+  const problems: Array<{ line: number; message: string }> = []
+  ;(named ? lines.slice(1) : lines).forEach((cells, i) => {
+    let row = fresh()
+    const values = new Map<SplitColumn, string>()
+    cells.forEach((text, k) => {
+      const c = columns[k]
+      if (c && !derivedSplitColumns.has(c) && text.trim() !== '')
+        values.set(c, text)
+    })
+    for (const c of pasteOrder) {
+      const text = values.get(c)
+      if (text === undefined) continue
+      const need = needs(row, people)
+      if (
+        (c === 'category' && !need.category) ||
+        (c === 'account' && !need.account)
+      )
+        continue
+      const patch =
+        c === 'split'
+          ? choicePatch(row, people, text)
+          : splitPatch(c, text, ctx, today)
+      if (typeof patch === 'string') {
+        problems.push({ line: i + 1, message: `${splitLabels[c]}：${patch}` })
+        return
+      }
+      row = { ...row, ...patch }
+    }
+    rows.push(row)
+  })
+  return { rows, problems }
 }

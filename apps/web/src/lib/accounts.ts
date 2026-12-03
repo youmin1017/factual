@@ -197,6 +197,19 @@ export function accountStatus(
   return same ? 'clean' : 'changed'
 }
 
+/**
+ * Whether anything was typed into a loan's terms: a new loan whose terms
+ * were opened but left as they came is a loan without terms (only what it
+ * owes), as the page says when they open.
+ */
+export function termsBegun(v: LoanFieldValues): boolean {
+  return (
+    v.principal.trim() !== '' ||
+    v.months.trim() !== '' ||
+    v.rates.some((r) => r.rate.trim() !== '')
+  )
+}
+
 export function validateAccount(
   row: AccountRow,
   rows: Array<AccountRow>,
@@ -219,7 +232,7 @@ export function validateAccount(
   const balance = row.base ? row.base.balance : row.openingBalance
   if (row.closed && (!row.base || !row.base.closed) && balance !== 0)
     return { field: 'status', message: '餘額不是 0 的帳戶不能關閉' }
-  if (row.kind === 'loan' && row.loan) {
+  if (row.kind === 'loan' && row.loan && (row.base || termsBegun(row.loan))) {
     const terms = parseLoanFields(row.loan, minorUnits)
     if ('field' in terms)
       return { field: null, message: `貸款條件：${terms.message}` }
@@ -453,4 +466,137 @@ export function lockedReason(
     default:
       return null
   }
+}
+
+// ---------- spreadsheet copy and paste (ADR-155)
+
+/** An amount as typed in its cell: a debt's as what is owed. */
+function typedAmount(
+  amount: number,
+  kind: NewAccountKind,
+  minorUnits: number,
+): string {
+  return amountInputValue(isDebt(kind) ? neg(amount) : amount, minorUnits)
+}
+
+/** What the 預算 column says, and reads back when pasted. */
+const onBudgetWords = new Map<string, boolean>([
+  ['預算內', true],
+  ['預算外', false],
+  ['是', true],
+  ['否', false],
+  ['true', true],
+  ['false', false],
+  ['yes', true],
+  ['no', false],
+  ['y', true],
+  ['n', false],
+  ['v', true],
+  ['x', false],
+  ['1', true],
+  ['0', false],
+  ['✓', true],
+])
+
+/**
+ * Accounts as spreadsheet cells (ADR-155): a header row of the grid's
+ * labels, then each account as the grid shows it, amounts as they are typed
+ * (a debt's as what is owed, so a copy pastes back as the same account).
+ */
+export function accountCells(
+  rows: Array<AccountRow>,
+  minorUnits = 0,
+): Array<Array<string>> {
+  return [
+    accountColumns.map((c) => accountLabels[c]),
+    ...rows.map((row) =>
+      accountColumns.map((c) => {
+        switch (c) {
+          case 'name':
+            return row.name
+          case 'kind':
+            return kindLabel(row.kind)
+          case 'onBudget':
+            return onBudgetOf(row.kind, row.onBudget) ? '預算內' : '預算外'
+          case 'balance':
+            return typedAmount(
+              row.base ? row.base.balance : row.openingBalance,
+              row.kind,
+              minorUnits,
+            )
+          case 'cleared':
+            return row.base
+              ? typedAmount(row.base.clearedBalance, row.kind, minorUnits)
+              : ''
+          case 'card':
+            return row.kind === 'credit_card'
+              ? cardText(cardOf(row, minorUnits))
+              : ''
+          case 'status':
+            return row.closed ? '已關閉' : '使用中'
+        }
+      }),
+    ),
+  ]
+}
+
+/** The order pasted cells are applied in: the kind first, which says what the rest mean. */
+const pasteOrder: Array<AccountColumn> = ['kind', 'onBudget', 'balance', 'name']
+
+/**
+ * Spreadsheet lines as new accounts (ADR-155): columns by a header row of
+ * the grid's labels, else in the grid's order; the name, kind, on budget
+ * and balance each read as typing them in their cell would be, what the
+ * grid works out (已核對, 帳單, 狀態) passed over. A line with a value that
+ * cannot be read is left out and named in `problems` (1-based, counting the
+ * lines pasted).
+ */
+export function accountsFromCells(
+  lines: Array<Array<string>>,
+  minorUnits: number,
+  fresh: () => AccountRow,
+): {
+  rows: Array<AccountRow>
+  problems: Array<{ line: number; message: string }>
+} {
+  const labels = new Map(
+    accountColumns.map((c) => [accountLabels[c], c] as const),
+  )
+  const head = lines[0] ?? []
+  const named = head.length > 0 && head.every((t) => labels.has(t.trim()))
+  const columns: Array<AccountColumn | undefined> = named
+    ? head.map((t) => labels.get(t.trim()))
+    : accountColumns
+  const rows: Array<AccountRow> = []
+  const problems: Array<{ line: number; message: string }> = []
+  ;(named ? lines.slice(1) : lines).forEach((cells, i) => {
+    let row = fresh()
+    const values = new Map<AccountColumn, string>()
+    cells.forEach((text, k) => {
+      const c = columns[k]
+      if (c && text.trim() !== '') values.set(c, text.trim())
+    })
+    const fail = (c: AccountColumn, message: string) =>
+      problems.push({ line: i + 1, message: `${accountLabels[c]}：${message}` })
+    for (const c of pasteOrder) {
+      const text = values.get(c)
+      if (text === undefined) continue
+      let patch: Partial<AccountRow> | string
+      if (c === 'kind') patch = kindPatch(row, text)
+      else if (c === 'balance') patch = balancePatch(row, text, minorUnits)
+      else if (c === 'name') patch = { name: text }
+      else {
+        const chosen = onBudgetWords.get(text.toLowerCase())
+        patch =
+          chosen === undefined
+            ? `看不懂「${text}」：寫預算內或預算外`
+            : { onBudget: onBudgetOf(row.kind, chosen) }
+      }
+      if (typeof patch === 'string') return fail(c, patch)
+      row = { ...row, ...patch }
+    }
+    if (!row.name) return fail('name', '請輸入帳戶名稱')
+    rows.push(row)
+  })
+  return { rows, problems }
 }

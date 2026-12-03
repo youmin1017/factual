@@ -11,7 +11,7 @@ import {
   groupExpensesQuery,
   groupsQuery,
 } from '#/lib/budget'
-import { useKeymap } from '#/lib/preferences'
+import { useKeymap, useStandardMode } from '#/lib/preferences'
 import { categoryRefs } from '#/lib/register'
 import { groupPeople } from '#/lib/split'
 import type { AccountRef, Context } from '#/lib/register'
@@ -30,6 +30,8 @@ function GroupPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const keymap = useKeymap()
+  // Standard mode opens the lines with a click, not with za (ADR-155).
+  const standard = useStandardMode()
 
   const expenses = useQuery({
     ...groupExpensesQuery(groupId),
@@ -139,7 +141,9 @@ function GroupPage() {
             hint={
               <>
                 我的份記進「{budget.name}
-                」的類別，群組往來帳戶記著群組欠我（或我欠群組）多少。每筆的箭頭（za）展開每個人付了多少、分攤多少。名稱、成員和封存在分帳頁修改。
+                」的類別，群組往來帳戶記著群組欠我（或我欠群組）多少。每筆的箭頭
+                {standard ? '' : '（za）'}
+                展開每個人付了多少、分攤多少。名稱、成員和封存在分帳頁修改。
               </>
             }
           />
