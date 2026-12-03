@@ -329,3 +329,32 @@ export function changeCount(
     b.bases.length
   )
 }
+
+/**
+ * The buffer after `sent` was saved while the page went on to `now` (each
+ * change saved as it is made, ADR-155): the changes made since, over what
+ * the server now has (`fresh`). An allocation saved counts from what was
+ * saved; one taken back to what the server had before is a change again.
+ */
+export function rebaseBuffer(
+  now: BudgetBuffer,
+  sent: BudgetBuffer,
+  fresh: Array<Category>,
+): BudgetBuffer {
+  if (now === sent) return emptyBuffer(fresh)
+  const allocations: Record<string, AllocationChange> = {}
+  for (const [key, a] of Object.entries(now.allocations)) {
+    const from = key in sent.allocations ? sent.allocations[key].to : a.from
+    if (a.to !== from) allocations[key] = { ...a, from }
+  }
+  for (const [key, was] of Object.entries(sent.allocations)) {
+    if (key in now.allocations || was.to === was.from) continue
+    allocations[key] = { ...was, from: was.to, to: was.from }
+  }
+  const kept = new Set(now.categories.map((c) => c.id))
+  return {
+    categories: now.categories,
+    deleted: fresh.filter((c) => !kept.has(c.id)).map((c) => c.id),
+    allocations,
+  }
+}

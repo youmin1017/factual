@@ -7,6 +7,7 @@ import {
   emptyBuffer,
   moveCategory,
   overlay,
+  rebaseBuffer,
   removeCategory,
   setAllocations,
   setBase,
@@ -168,5 +169,68 @@ b = createCategory(
 assert.ok(b.categories.some((c) => c.id === 'car'))
 assert.ok(!b.categories.some((c) => c.id === 'new-id'))
 assert.deepEqual(batchOf(b, saved).deleteCategories, [])
+
+// Saved while the page went on: what changed since stays, over the saved state.
+{
+  const original = () => 0
+  let sent = emptyBuffer(saved)
+  sent = setAllocations(
+    sent,
+    '2026-01',
+    [{ categoryId: 'food', amount: 100 }],
+    original,
+  )
+  sent = setAllocations(
+    sent,
+    '2026-01',
+    [{ categoryId: 'gas', amount: 50 }],
+    original,
+  )
+  sent = createCategory(sent, 'rent', {
+    parentId: null,
+    name: '房租',
+    kind: 'expense',
+  })
+  // After it was sent: food changed again, gas taken back, rent deleted, car renamed.
+  let now = setAllocations(
+    sent,
+    '2026-01',
+    [{ categoryId: 'food', amount: 300 }],
+    original,
+  )
+  now = setAllocations(
+    now,
+    '2026-01',
+    [{ categoryId: 'gas', amount: 0 }],
+    original,
+  )
+  now = removeCategory(now, 'rent', ids)
+  now = updateCategory(now, 'car', { name: '車' })
+  // The server now has what was sent.
+  const fresh = sent.categories
+  const next = rebaseBuffer(now, sent, fresh)
+  assert.deepEqual(batchOf(next, fresh), {
+    categories: [
+      {
+        id: 'car',
+        parentId: null,
+        name: '車',
+        kind: 'expense',
+        pooled: true,
+        archived: false,
+        sortOrder: 1,
+      },
+    ],
+    deleteCategories: ['rent'],
+    allocations: [
+      { categoryId: 'food', month: '2026-01', amount: 300 },
+      { categoryId: 'gas', month: '2026-01', amount: 0 },
+    ],
+    bases: [],
+  })
+  assert.equal(next.allocations['2026-01|food'].from, 100)
+  // Nothing done meanwhile: nothing left.
+  assert.equal(changeCount(rebaseBuffer(sent, sent, fresh), fresh), 0)
+}
 
 console.log('budget-buffer: ok')

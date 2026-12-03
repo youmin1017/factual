@@ -5,6 +5,17 @@ import { CommandLine } from '#/components/command-line'
 import { CellEditor, eraseBeforeCaret } from '#/components/register/cell-editor'
 import { KeyHelp, budgetKeys } from '#/components/register/key-help'
 import { useKeyFeed } from '#/components/register/use-key-feed'
+import { StandardBar } from '#/components/standard-bar'
+import { Checkbox } from '#/components/ui/checkbox'
+import {
+  ContextMenu,
+  ContextMenuCheckboxItem,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuShortcut,
+  ContextMenuTrigger,
+} from '#/components/ui/context-menu'
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -24,6 +35,7 @@ import {
   monthLabel,
   newPlace,
   offTarget,
+  pastePlan,
   pasteTargets,
   siblingsOf,
   topDown,
@@ -32,7 +44,8 @@ import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
 import { amountInputValue, formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
-import { evalAmount } from '#/lib/register'
+import { useStandardMode } from '#/lib/preferences'
+import { evalAmount, parseTsv, toTsv } from '#/lib/register'
 import { cn } from '#/lib/utils'
 import {
   deleteNodes,
@@ -53,9 +66,26 @@ import type { CategoryApi } from './category-api'
 import type { Pasted } from './category-tree'
 
 const ROW_HEIGHT = 32
-/** The name column, then allocation, spending and balance for each month. */
-function template(months: number): string {
-  return `minmax(8rem, 1fr) repeat(${months * 3}, minmax(4.5rem, 7rem))`
+/**
+ * The name column, then allocation, spending and balance for each month;
+ * standard mode puts a tick box first (ADR-155).
+ */
+function template(months: number, tick = false): string {
+  return `${tick ? '2rem ' : ''}minmax(8rem, 1fr) repeat(${months * 3}, minmax(4.5rem, 7rem))`
+}
+
+/** Where a click was, and with which keys held. */
+interface Click {
+  /** On the name or an allocation cell, not elsewhere in the line. */
+  cell: boolean
+  /** Asks to edit at once (Vim mode: a double click, or an allocation). */
+  enter: boolean
+  /** Shift held. */
+  extend: boolean
+  /** Ctrl or ⌘ held. */
+  toggle: boolean
+  x: number
+  y: number
 }
 
 export interface Allocation {
@@ -140,6 +170,21 @@ export type LineAction =
  * until :w saves them all (ADR-109); `u` and Ctrl-r undo and redo in it.
  */
 
+/**
+ * Messages name Vim's keys; standard mode says its own (ADR-155). The `:`
+ * commands they name stay: standard mode has the command line too.
+ */
+const PLAIN: Array<[RegExp, string]> = [
+  [/（:w 儲存，:e! 放棄）/, ''],
+  [/(^|[（，、；])u (可以)?復原/g, '$1Ctrl-Z $2復原'],
+  [/(^|[（，、；：])p (可以)?/g, '$1Ctrl-V $2'],
+  [/先用 yy 或 dd/, '先複製'],
+]
+
+function plainWords(text: string): string {
+  return PLAIN.reduce((t, [from, to]) => t.replace(from, to), text)
+}
+
 /** The `:` commands of the page, from its `?` reference. */
 const COMMANDS = commandsOf(budgetKeys)
 
@@ -163,6 +208,7 @@ export function BudgetGrid({
   restored,
   onSave,
   onDiscard,
+  edited,
 }: {
   /** The months shown, each with the same lines (`pageMonths`). */
   months: Array<MonthLines>
@@ -197,6 +243,8 @@ export function BudgetGrid({
   onSave: () => Promise<{ ok: boolean; message: string }>
   /** Drops every change not saved (:e!). */
   onDiscard: () => void
+  /** Changes whenever the buffer does (standard mode saves each change). */
+  edited: unknown
 }) {
   const gridRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -211,7 +259,12 @@ export function BudgetGrid({
   const at = Math.min(Math.max(col, 0), months.length - 1)
   const { month, lines } = months[at]
   const onName = col < 0
-  const columns = template(months.length)
+  /**
+   * Standard mode (ADR-155): a click edits, lines are ticked, a context
+   * menu acts on them, and each change is saved as it is made.
+   */
+  const standard = useStandardMode()
+  const columns = template(months.length, standard)
   /** How messages name the cursor's month. */
   const monthName = months.length > 1 ? monthLabel(month) : '本月'
   /** Room the sticky column heads take, so a line scrolled to stays visible. */
@@ -227,11 +280,31 @@ export function BudgetGrid({
   const [command, setCommand] = useState('')
   const [message, setMessage] = useState<Message | null>(() =>
     restored && dirty > 0
-      ? { text: '已還原上次未儲存的變更（:w 儲存，:e! 放棄）', tone: 'info' }
+      ? {
+          text: standard
+            ? '已還原上次未儲存的變更，並自動儲存'
+            : '已還原上次未儲存的變更（:w 儲存，:e! 放棄）',
+          tone: 'info',
+        }
       : null,
   )
   const [help, setHelp] = useState(false)
   const [saving, setSaving] = useState(false)
+  /** The ticked lines, by id (standard mode). */
+  const [ticked, setTicked] = useState<Set<string>>(new Set())
+  /** The line a Shift-click ticks from. */
+  const tickFrom = useRef(0)
+  /** Where a click opened the cell editor, for its caret. */
+  const [caretPoint, setCaretPoint] = useState<{
+    x: number
+    y: number
+  } | null>(null)
+  /** Standard mode: when the changes were last saved by themselves. */
+  const [savedAt, setSavedAt] = useState<number | null>(null)
+  /** The buffer the last automatic save tried, not tried again unchanged. */
+  const tried = useRef<unknown>(null)
+  /** The text the last copy put on the clipboard, to paste the amounts themselves. */
+  const copiedText = useRef('')
   const pending = useRef({ count: '', op: '' })
   const history = useRef<{ undo: Array<Step>; redo: Array<Step> }>({
     undo: [],
@@ -270,8 +343,8 @@ export function BudgetGrid({
           : afterSubtree(lines, anchorAt)
 
   useEffect(() => {
-    setEditorStatus({ mode, dirty })
-  }, [mode, dirty])
+    setEditorStatus({ mode, dirty, standard })
+  }, [mode, dirty, standard])
   useEffect(() => () => setEditorStatus(null), [])
   useEffect(() => {
     if ((mode === 'normal' || mode === 'visual') && !help)
@@ -283,7 +356,7 @@ export function BudgetGrid({
   }, [row])
 
   function say(text: string, tone: Message['tone'] = 'info') {
-    setMessage({ text, tone })
+    setMessage({ text: standard ? plainWords(text) : text, tone })
   }
 
   function moveTo(index: number) {
@@ -321,13 +394,27 @@ export function BudgetGrid({
 
   // ---------- saving and undo
 
-  /** `:w`: every change in one request (ADR-109). */
-  async function save() {
+  /**
+   * `:w`: every change in one request (ADR-109). Standard mode saves by
+   * itself (`auto`) and says so only when it fails.
+   */
+  async function save(auto = false) {
     setSaving(true)
     const result = await onSave()
     setSaving(false)
+    if (auto && result.ok) return setSavedAt(Date.now())
     say(result.message, result.ok ? 'info' : 'error')
   }
+
+  // Standard mode saves each change once no cell is being typed in; a
+  // buffer that failed is not tried again until it changes.
+  useEffect(() => {
+    if (!standard || dirty === 0 || saving) return
+    if (mode === 'insert' || mode === 'command') return
+    if (tried.current === edited) return
+    tried.current = edited
+    void save(true)
+  })
 
   async function run(fn: () => Promise<string | null>): Promise<boolean> {
     setSaving(true)
@@ -804,13 +891,15 @@ export function BudgetGrid({
     }
   }
 
-  function startRename(index: number, clear = false) {
+  /** `clear` empties the name, or starts it with what was typed. */
+  function startRename(index: number, clear: boolean | string = false) {
     const line = lines.at(index)
     if (!mayManage() || !line) return
     const c = categoriesOf([line]).at(0)
     if (!c) return say(line.category ? '這是系統類別，不能改名' : '這是標題列')
     setCursorId(line.id)
-    setEdit(clear ? '' : c.name)
+    setCaretPoint(null)
+    setEdit(typeof clear === 'string' ? clear : clear ? '' : c.name)
     setTarget('rename')
     setMessage(null)
     setMode('insert')
@@ -1141,6 +1230,427 @@ export function BudgetGrid({
     }
   }
 
+  // ---------- what an action acts on (ADR-154)
+
+  /** The ticked lines (standard mode), else the selection or the cursor's line. */
+  function targetLines(): Array<BudgetLine> {
+    if (standard && ticked.size > 0)
+      return lines.filter((l) => ticked.has(l.id))
+    return selection()
+  }
+
+  /** Ticks or unticks a line; `extend` ticks every line from the last one ticked. */
+  function tickLine(index: number, extend: boolean) {
+    const line = lines.at(index)
+    if (!line) return
+    const from = ticked.size === 0 ? row : tickFrom.current
+    setTicked((prev) => {
+      const next = new Set(prev)
+      if (extend) {
+        const [a, b] = [Math.min(from, index), Math.max(from, index)]
+        for (const l of lines.slice(a, b + 1))
+          if (l.kind !== 'section') next.add(l.id)
+      } else if (next.has(line.id)) next.delete(line.id)
+      else next.add(line.id)
+      return next
+    })
+    if (!extend) tickFrom.current = index
+  }
+
+  /** Delete: the envelopes' allocations of the cursor's month go to 0. */
+  function clearAllocations(sel: Array<BudgetLine>) {
+    const env = envelopesOf(sel)
+    if (env.length === 0) return say('選取的範圍裡沒有預算')
+    setAllocations(
+      env.map((line) => ({ line, amount: 0 })),
+      `已清除 ${env.length} 個預算${monthName}的分配（u 可以復原）`,
+    )
+  }
+
+  /**
+   * Lines as spreadsheet text: the name, then the cursor's month's
+   * allocation, spending and balance, so they paste into another month by
+   * name (`pastePlan`).
+   */
+  function linesText(sel: Array<BudgetLine>): string {
+    const money = (n: number) => amountInputValue(n, minorUnits)
+    return toTsv(
+      sel.map((l) => [
+        l.path || l.name,
+        money(l.allocated),
+        money(l.activity),
+        money(l.balance),
+      ]),
+    )
+  }
+
+  /** Copies the lines to the clipboard, and keeps them for pasting categories. */
+  function copyLines(sel: Array<BudgetLine>, clipboard?: DataTransfer) {
+    if (sel.length === 0) return
+    const text = linesText(sel)
+    copiedText.current = text
+    yankLines(sel)
+    if (clipboard) clipboard.setData('text/plain', text)
+    else
+      navigator.clipboard
+        .writeText(text)
+        .catch(() => say('無法寫入剪貼簿', 'error'))
+  }
+
+  /**
+   * Pastes spreadsheet lines into the cursor's month (`pastePlan`); the
+   * page's own copy pasted on the name column puts the categories in.
+   */
+  function pasteText(text: string) {
+    if (onName && yank.current && text === copiedText.current) return put(false)
+    const rows = parseTsv(text)
+    if (rows.length === 0) return say('剪貼簿裡沒有可以貼上的內容')
+    const plan = pastePlan(lines, rows, row, (t) => evalAmount(t, minorUnits))
+    const notes = [
+      ...(plan.missing.length > 0
+        ? [`找不到${plan.missing.map((n) => `「${n}」`).join('')}`]
+        : []),
+      ...(plan.unread > 0 ? [`${plan.unread} 行沒有金額`] : []),
+    ]
+    if (plan.set.length === 0)
+      return say(
+        notes.length > 0
+          ? `沒有貼上：${notes.join('；')}`
+          : '游標下面沒有預算可以貼上',
+        'error',
+      )
+    setAllocations(
+      plan.set,
+      `已貼上 ${plan.set.length} 個預算${monthName}的分配${
+        notes.length > 0 ? `；${notes.join('；')}` : ''
+      }（u 可以復原）`,
+    )
+  }
+
+  /** 貼上 from the menu: the clipboard when it may be read, else what was copied. */
+  async function pasteFromMenu() {
+    let text = ''
+    try {
+      text = await navigator.clipboard.readText()
+    } catch {
+      // Not allowed to read it: what the page copied, if anything.
+    }
+    if (text) return pasteText(text)
+    if (yank.current) return put(false)
+    say('讀不到剪貼簿：用 Ctrl-V 貼上', 'error')
+  }
+
+  /** Saves what is being typed, as clicking away does; false to stay. */
+  function leaveInsert(): boolean {
+    if (mode !== 'insert') return true
+    if (target === 'new') {
+      void commitNew(false)
+      return false
+    }
+    if (target === 'rename') {
+      commitRename()
+      return true
+    }
+    if (!commit()) return false
+    setMode('normal')
+    return true
+  }
+
+  /** Whether the name of a line may be typed over. */
+  function renamable(line: BudgetLine): boolean {
+    return canManage && !!line.category && !line.category.isSystem
+  }
+
+  /** A click in line `i`, in column `column`. */
+  function pickLine(i: number, column: Column, p: Click) {
+    const line = lines.at(i)
+    if (!line || mode === 'command') return
+    // Clicking away saves what was typed, as Esc does.
+    if (!leaveInsert()) return
+    setCol(column)
+    if (standard) {
+      setMode('normal')
+      setCursorId(line.id)
+      if (p.extend || p.toggle) return tickLine(i, p.extend)
+      const edits =
+        p.cell && (column < 0 ? renamable(line) : line.kind === 'envelope')
+      if (!edits) return void gridRef.current?.focus({ preventScroll: true })
+      if (column < 0) startRename(i)
+      else startInsertAt(column, i)
+      // The caret goes where the click was.
+      setCaretPoint({ x: p.x, y: p.y })
+      return
+    }
+    if (p.extend && current) {
+      // Shift-click selects from the cursor, as in the register.
+      if (mode !== 'visual') setAnchorId(current.id)
+      setCursorId(line.id)
+      setMode('visual')
+      return
+    }
+    setMode('normal')
+    setCursorId(line.id)
+    if (p.enter) {
+      if (column < 0) startRename(i)
+      // The lines of the month clicked, not the cursor's.
+      else startInsertAt(column, i)
+    } else gridRef.current?.focus({ preventScroll: true })
+  }
+
+  /** A right click in line `i`: the menu acts on it, or on what it is part of. */
+  function contextLine(i: number, column: Column) {
+    const line = lines.at(i)
+    if (!line || mode === 'command') return
+    if (!leaveInsert()) return
+    setCol(column)
+    if (standard) {
+      if (!ticked.has(line.id)) setTicked(new Set())
+    } else if (mode === 'visual') {
+      if (range && i >= range.from && i <= range.to) return
+      endVisual()
+    }
+    setCursorId(line.id)
+  }
+
+  /** Keys on the grid in standard mode: a spreadsheet's, not Vim's (ADR-155). */
+  function standardKey(e: React.KeyboardEvent) {
+    if (e.nativeEvent.isComposing) return
+    const k = e.key
+    const ctrl = e.ctrlKey || e.metaKey
+    const done = (fn: () => unknown) => {
+      e.preventDefault()
+      setMessage((m) => (m?.tone === 'error' ? m : null))
+      void fn()
+    }
+    if (ctrl) {
+      switch (k.toLowerCase()) {
+        case 'z':
+          return done(e.shiftKey ? redo : undo)
+        case 'y':
+          return done(redo)
+        case 'a':
+          return done(() => setTicked(new Set(tickable.map((l) => l.id))))
+        case 's':
+          return done(() => save())
+      }
+      // Ctrl-C and Ctrl-V are the copy and paste events' (onCopy, onPaste).
+      return
+    }
+    const page = Math.max(
+      1,
+      Math.floor((scrollRef.current?.clientHeight ?? 320) / ROW_HEIGHT),
+    )
+    const left = () => setCol(onName ? NAME : at - 1)
+    const right = () => setCol(onName ? 0 : Math.min(at + 1, months.length - 1))
+    switch (k) {
+      case 'ArrowDown':
+        return done(() => moveTo(row + 1))
+      case 'ArrowUp':
+        return done(() => moveTo(row - 1))
+      case 'ArrowLeft':
+        return done(left)
+      case 'ArrowRight':
+        return done(right)
+      case 'Tab':
+        return done(e.shiftKey ? left : right)
+      case 'Home':
+        return done(() => setCol(NAME))
+      case 'End':
+        return done(() => setCol(months.length - 1))
+      case 'PageDown':
+        return done(() => moveTo(row + page))
+      case 'PageUp':
+        return done(() => moveTo(row - page))
+      case 'Enter':
+      case 'F2':
+        return done(() => startEdit(row))
+      case ' ':
+        return done(() => tickLine(row, e.shiftKey))
+      case 'Delete':
+      case 'Backspace':
+        return done(() =>
+          onName
+            ? say('刪除類別請用右鍵選單')
+            : clearAllocations(targetLines()),
+        )
+      case 'Escape':
+        return done(() => {
+          setTicked(new Set())
+          setMessage(null)
+        })
+      case ':':
+        // The command line stays in standard mode (ADR-155), on the ticked lines.
+        return done(() => {
+          commandLines.current = ticked.size > 0 ? targetLines() : null
+          setCommand('')
+          setMode('command')
+        })
+    }
+    // Typing starts editing the cell with what was typed.
+    if ([...k].length === 1 && !e.altKey) {
+      if (saving) return done(() => say('儲存中…'))
+      return done(() => startEdit(row, k))
+    }
+  }
+
+  /** Keys in a cell editor in standard mode. */
+  function standardEditKey(e: React.KeyboardEvent) {
+    if (e.nativeEvent.isComposing) return
+    const k = e.key
+    if (k === 'Escape') {
+      e.preventDefault()
+      return cancelInsert()
+    }
+    const moves =
+      k === 'Enter' ||
+      k === 'Tab' ||
+      (target === 'allocate' && (k === 'ArrowUp' || k === 'ArrowDown'))
+    if (!moves) return
+    e.preventDefault()
+    if (saving) return
+    if (target === 'new') return void commitNew(k === 'Enter')
+    const back = e.shiftKey || k === 'ArrowUp'
+    const many = bulk
+    if (!leaveInsert() || many) return
+    // Enter and the arrows go down or up a line, Tab across, not editing,
+    // as a spreadsheet does; typing there edits.
+    if (k !== 'Tab') return moveTo(row + (back ? -1 : 1))
+    if (back) setCol(onName ? NAME : at - 1)
+    else setCol(onName ? 0 : Math.min(at + 1, months.length - 1))
+  }
+
+  // ---------- the context menu (both modes)
+
+  function lineMenu() {
+    const sel = targetLines()
+    const one = sel.length === 1 ? sel[0] : null
+    const index = one ? lines.indexOf(one) : -1
+    const env = envelopesOf(sel)
+    const cats = canManage ? categoriesOf(sel) : []
+    const parents = sel
+      .filter((l) => l.hasChildren && l.section === 'expense')
+      .flatMap((l) => (canManage ? categoriesOf([l]) : []))
+    const keys = (vim: string, plain?: string) => {
+      const label = standard ? plain : vim
+      return label ? <ContextMenuShortcut>{label}</ContextMenuShortcut> : null
+    }
+    // Visual mode ends first, as the keys end it.
+    const menuDo = (fn: () => unknown) => () => {
+      if (mode === 'visual') endVisual()
+      void fn()
+    }
+    const count = cats.length > 1 ? ` ${cats.length} 個類別` : ''
+    return (
+      <ContextMenuContent
+        className="w-60"
+        onCloseAutoFocus={(e) => {
+          e.preventDefault()
+          closeMenu()
+        }}
+      >
+        <ContextMenuItem
+          disabled={sel.length === 0}
+          onSelect={menuDo(() => copyLines(sel))}
+        >
+          {sel.length > 1 ? `複製 ${sel.length} 行` : '複製'}
+          {keys('yy', 'Ctrl-C')}
+        </ContextMenuItem>
+        <ContextMenuItem onSelect={menuDo(pasteFromMenu)}>
+          貼上{keys('p', 'Ctrl-V')}
+        </ContextMenuItem>
+        {env.length > 0 && (
+          <>
+            <ContextMenuItem onSelect={menuDo(() => clearAllocations(sel))}>
+              清除{monthName}的分配{keys('dd', 'Delete')}
+            </ContextMenuItem>
+            {env.some(offTarget) && (
+              <ContextMenuItem onSelect={menuDo(() => fill(sel, true, false))}>
+                照目標分配{keys(':fill')}
+              </ContextMenuItem>
+            )}
+          </>
+        )}
+        {canManage && one && one.kind === 'section' && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem onSelect={menuDo(() => openDraft('child', one))}>
+              新增{one.name}類別{keys('A')}
+            </ContextMenuItem>
+          </>
+        )}
+        {one && renamable(one) && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem onSelect={menuDo(() => openDraft('below', one))}>
+              在下面新增類別{keys('o')}
+            </ContextMenuItem>
+            {one.depth < 3 && (
+              <ContextMenuItem onSelect={menuDo(() => openDraft('child', one))}>
+                新增子類別{keys('A')}
+              </ContextMenuItem>
+            )}
+            <ContextMenuItem
+              onSelect={menuDo(() => {
+                setCol(NAME)
+                startRename(index)
+              })}
+            >
+              改名{keys('i', 'F2')}
+            </ContextMenuItem>
+            {one.kind === 'envelope' && (
+              <ContextMenuItem onSelect={menuDo(() => act('base', index))}>
+                設定每月基本額…{keys(':base')}
+              </ContextMenuItem>
+            )}
+            <ContextMenuSeparator />
+            <ContextMenuItem onSelect={menuDo(() => swap(one, -1))}>
+              上移{keys('K')}
+            </ContextMenuItem>
+            <ContextMenuItem onSelect={menuDo(() => swap(one, 1))}>
+              下移{keys('J')}
+            </ContextMenuItem>
+          </>
+        )}
+        {cats.length > 0 && (
+          <>
+            {!one && <ContextMenuSeparator />}
+            <ContextMenuItem onSelect={menuDo(() => indent(sel))}>
+              放進上面的類別{keys('>>')}
+            </ContextMenuItem>
+            {cats.some((c) => c.parentId) && (
+              <ContextMenuItem onSelect={menuDo(() => outdent(sel))}>
+                移出一層{keys('<<')}
+              </ContextMenuItem>
+            )}
+            {parents.length > 0 && (
+              <ContextMenuCheckboxItem
+                checked={parents.every((c) => c.pooled)}
+                onCheckedChange={menuDo(() => toggleShare(sel))}
+              >
+                子類別共用預算
+              </ContextMenuCheckboxItem>
+            )}
+            <ContextMenuSeparator />
+            <ContextMenuItem onSelect={menuDo(() => toggleArchive(sel))}>
+              {cats.every((c) => c.archived) ? '取消封存' : '封存'}
+              {count}
+            </ContextMenuItem>
+            <ContextMenuItem
+              variant="destructive"
+              onSelect={menuDo(() => {
+                setCol(NAME)
+                return cutCategories(sel)
+              })}
+            >
+              刪除{count || '類別'}
+              {keys('dd')}
+            </ContextMenuItem>
+          </>
+        )}
+      </ContextMenuContent>
+    )
+  }
+
   // ---------- visual mode (linewise, like the register's V)
 
   function selection(): Array<BudgetLine> {
@@ -1178,16 +1688,24 @@ export function BudgetGrid({
     startInsert(index, false, months[m]?.lines ?? lines)
   }
 
-  function startInsert(index: number, clear = false, from = lines) {
+  /** `clear` empties the amount, or starts it with what was typed. */
+  function startInsert(
+    index: number,
+    clear: boolean | string = false,
+    from = lines,
+  ) {
     const line = from.at(index)
     if (!line) return
     const why = notEditable(line)
     if (why) return say(why)
     setCursorId(line.id)
+    setCaretPoint(null)
     setEdit(
-      clear || line.allocated === 0
-        ? ''
-        : amountInputValue(line.allocated, minorUnits),
+      typeof clear === 'string'
+        ? clear
+        : clear || line.allocated === 0
+          ? ''
+          : amountInputValue(line.allocated, minorUnits),
     )
     setTarget('allocate')
     setBulk(false)
@@ -1195,7 +1713,7 @@ export function BudgetGrid({
     setMode('insert')
   }
 
-  function startEdit(index: number, clear = false) {
+  function startEdit(index: number, clear: boolean | string = false) {
     if (onName) startRename(index, clear)
     else startInsert(index, clear)
   }
@@ -1598,11 +2116,14 @@ export function BudgetGrid({
       width={0}
       options={[]}
       pick={-1}
+      caretPoint={caretPoint}
       onChange={setEdit}
       onKeyDown={(e) =>
-        feed.onInsertKeyDown(e, (n) =>
-          setEdit(eraseBeforeCaret(inputRef.current, edit, n)),
-        )
+        standard
+          ? standardEditKey(e)
+          : feed.onInsertKeyDown(e, (n) =>
+              setEdit(eraseBeforeCaret(inputRef.current, edit, n)),
+            )
       }
       onChoose={() => {}}
     />
@@ -1614,7 +2135,9 @@ export function BudgetGrid({
       role="row"
       className="relative grid border-b border-rule/50 bg-accent/50 text-sm leading-normal"
       style={{ gridTemplateColumns: columns, height: ROW_HEIGHT }}
+      data-cell-editor
     >
+      {standard && <span />}
       <span
         role="gridcell"
         className="relative"
@@ -1628,9 +2151,11 @@ export function BudgetGrid({
       </span>
       <span
         className="flex items-center px-3 text-xs text-muted-foreground"
-        style={{ gridColumn: '2 / -1' }}
+        style={{ gridColumn: standard ? '3 / -1' : '2 / -1' }}
       >
-        Enter 儲存並新增下一個 · Esc 儲存 · Ctrl-c 放棄
+        {standard
+          ? 'Enter 儲存並新增下一個 · 點別處儲存 · Esc 放棄'
+          : 'Enter 儲存並新增下一個 · Esc 儲存 · Ctrl-c 放棄'}
       </span>
     </div>
   )
@@ -1643,9 +2168,60 @@ export function BudgetGrid({
     })
 
   const several = months.length > 1
+  const tickable = lines.filter((l) => l.kind !== 'section')
+  const allTicked =
+    tickable.length > 0 && tickable.every((l) => ticked.has(l.id))
+  const tickedLines = targetLines()
+  const tickedCats =
+    standard && ticked.size > 0 && canManage ? categoriesOf(tickedLines) : []
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {standard && (
+        <StandardBar
+          addLabel="新增類別"
+          onAdd={() => {
+            if (!leaveInsert()) return
+            const section = lines.find((l) => l.kind === 'section')
+            const line = current?.category ? current : section
+            if (line) openDraft(line.category ? 'below' : 'child', line)
+          }}
+          onUndo={() => void undo()}
+          onRedo={() => void redo()}
+          canUndo={history.current.undo.length > 0}
+          canRedo={history.current.redo.length > 0}
+          ticked={ticked.size}
+          unit="行"
+          actions={[
+            { label: '複製', run: () => copyLines(tickedLines) },
+            ...(envelopesOf(tickedLines).length > 0
+              ? [
+                  {
+                    label: '清除分配',
+                    run: () => clearAllocations(tickedLines),
+                  },
+                ]
+              : []),
+            ...(tickedCats.length > 0
+              ? [
+                  {
+                    label: tickedCats.every((c) => c.archived)
+                      ? '取消封存'
+                      : '封存',
+                    run: () => toggleArchive(tickedLines),
+                  },
+                  {
+                    label: '刪除',
+                    run: () => void cutCategories(tickedLines),
+                    destructive: true,
+                  },
+                ]
+              : []),
+          ]}
+          onUntick={() => setTicked(new Set())}
+          savedAt={savedAt}
+        />
+      )}
       <div
         ref={gridRef}
         tabIndex={0}
@@ -1657,127 +2233,183 @@ export function BudgetGrid({
         data-editor
         onKeyDown={
           mode === 'normal'
-            ? feed.onNormalKeyDown
+            ? standard
+              ? standardKey
+              : feed.onNormalKeyDown
             : mode === 'visual'
               ? feed.onVisualKeyDown
               : undefined
         }
+        onCopy={(e) => {
+          if (!standard || e.target !== e.currentTarget) return
+          e.preventDefault()
+          copyLines(targetLines(), e.clipboardData)
+        }}
+        onPaste={(e) => {
+          if (!standard || e.target !== e.currentTarget) return
+          e.preventDefault()
+          pasteText(e.clipboardData.getData('text/plain'))
+        }}
         className="group flex min-h-0 flex-1 flex-col rounded-md border border-rule outline-none"
       >
-        <div
-          ref={scrollRef}
-          className="min-h-0 flex-1 overflow-auto"
-          style={{ scrollPaddingTop: headHeight }}
-        >
-          <div className="sticky top-0 z-20 border-b border-rule bg-card text-xs text-muted-foreground">
-            {several && (
-              <div
-                role="row"
-                className="grid border-b border-rule/50"
-                style={{ gridTemplateColumns: columns, height: ROW_HEIGHT }}
-              >
-                <span />
-                {months.map((m, i) => (
-                  <span
-                    key={m.month}
-                    role="columnheader"
-                    className={cn(
-                      'flex items-center justify-center border-l border-rule px-2 text-sm',
-                      i === at && !onName && 'text-foreground',
-                    )}
-                    style={{ gridColumn: `span 3` }}
-                  >
-                    {monthLabel(m.month)}
-                  </span>
-                ))}
-              </div>
-            )}
+        <ContextMenu modal={false}>
+          <ContextMenuTrigger asChild>
             <div
-              role="row"
-              className="grid"
-              style={{ gridTemplateColumns: columns, height: ROW_HEIGHT }}
+              ref={scrollRef}
+              className="min-h-0 flex-1 overflow-auto"
+              style={{ scrollPaddingTop: headHeight }}
+              onMouseDown={(e) => {
+                // Standard mode: a click beside the lines saves what is typed.
+                const t = e.target as HTMLElement
+                if (
+                  !standard ||
+                  mode !== 'insert' ||
+                  e.button !== 0 ||
+                  t.closest('[data-line], [data-cell-editor]')
+                )
+                  return
+                e.preventDefault()
+                if (leaveInsert())
+                  gridRef.current?.focus({ preventScroll: true })
+              }}
             >
-              <span role="columnheader" className="flex items-center px-3">
-                類別
-              </span>
-              {months.map((m) => (
-                <MonthHeads key={m.month} short={several} />
-              ))}
-            </div>
-          </div>
-
-          {lines.map((line, i) => {
-            const editing = i === row && mode === 'insert' && !draft
-            const empty =
-              line.kind === 'section' &&
-              lines.at(i + 1)?.section !== line.section &&
-              draftAt !== i + 1
-            return (
-              <div key={line.id} className="contents">
-                {i === draftAt && draftRow}
-                <LineView
-                  cells={months.map((m) => m.lines[i] ?? line)}
-                  index={i}
-                  columns={columns}
-                  active={i === row && !draft}
-                  selected={!!range && i >= range.from && i <= range.to}
-                  col={col}
-                  editing={editing ? target : null}
-                  minorUnits={minorUnits}
-                  onPick={(column, enter, extend) => {
-                    if (mode === 'insert') {
-                      // Clicking away saves what was typed, as Esc does.
-                      if (target === 'new') return void commitNew(false)
-                      if (target === 'allocate' && !commit()) return
-                      if (target === 'rename') commitRename()
-                    }
-                    setCol(column)
-                    if (extend && current) {
-                      // Shift-click selects from the cursor, as in the register.
-                      if (mode !== 'visual') setAnchorId(current.id)
-                      setCursorId(line.id)
-                      setMode('visual')
-                      return
-                    }
-                    setMode('normal')
-                    setCursorId(line.id)
-                    if (enter) {
-                      if (column < 0) startRename(i)
-                      // The lines of the month clicked, not the cursor's.
-                      else startInsertAt(column, i)
-                    } else gridRef.current?.focus({ preventScroll: true })
-                  }}
-                  menu={
-                    canManage && !line.category?.isSystem ? (
-                      <LineMenu
-                        line={line}
-                        onAction={(a) => act(a, i)}
-                        onClose={closeMenu}
-                      />
-                    ) : null
-                  }
-                  editor={editor(
-                    editing && target === 'rename'
-                      ? `${line.path} 名稱`
-                      : bulk
-                        ? `選取的預算${monthLabel(month)}分配`
-                        : `${line.path} ${monthLabel(month)}分配`,
-                    editing && target === 'rename' ? undefined : 'amount',
-                  )}
-                />
-                {empty && (
-                  <p
-                    className="flex items-center border-b border-rule/50 px-3 text-sm text-muted-foreground"
-                    style={{ height: ROW_HEIGHT }}
+              <div className="sticky top-0 z-20 border-b border-rule bg-card text-xs text-muted-foreground">
+                {several && (
+                  <div
+                    role="row"
+                    className="grid border-b border-rule/50"
+                    style={{ gridTemplateColumns: columns, height: ROW_HEIGHT }}
                   >
-                    還沒有{line.name}類別：按 o 新增
-                  </p>
+                    {standard && <span />}
+                    <span />
+                    {months.map((m, i) => (
+                      <span
+                        key={m.month}
+                        role="columnheader"
+                        className={cn(
+                          'flex items-center justify-center border-l border-rule px-2 text-sm',
+                          i === at && !onName && 'text-foreground',
+                        )}
+                        style={{ gridColumn: `span 3` }}
+                      >
+                        {monthLabel(m.month)}
+                      </span>
+                    ))}
+                  </div>
                 )}
+                <div
+                  role="row"
+                  className="grid"
+                  style={{ gridTemplateColumns: columns, height: ROW_HEIGHT }}
+                >
+                  {standard && (
+                    <span
+                      role="columnheader"
+                      className="flex items-center justify-center"
+                    >
+                      <Checkbox
+                        aria-label="勾選全部"
+                        checked={
+                          allTicked
+                            ? true
+                            : ticked.size > 0
+                              ? 'indeterminate'
+                              : false
+                        }
+                        onMouseDown={(e) => {
+                          e.preventDefault()
+                          if (e.button !== 0) return
+                          setTicked(
+                            allTicked
+                              ? new Set()
+                              : new Set(tickable.map((l) => l.id)),
+                          )
+                        }}
+                        onClick={(e) => e.preventDefault()}
+                        onKeyDown={(e) => e.preventDefault()}
+                        tabIndex={-1}
+                      />
+                    </span>
+                  )}
+                  <span role="columnheader" className="flex items-center px-3">
+                    類別
+                  </span>
+                  {months.map((m) => (
+                    <MonthHeads key={m.month} short={several} />
+                  ))}
+                </div>
               </div>
-            )
-          })}
-          {draftAt === lines.length && draftRow}
-        </div>
+
+              {lines.map((line, i) => {
+                const editing = i === row && mode === 'insert' && !draft
+                const empty =
+                  line.kind === 'section' &&
+                  lines.at(i + 1)?.section !== line.section &&
+                  draftAt !== i + 1
+                return (
+                  <div key={line.id} className="contents">
+                    {i === draftAt && draftRow}
+                    <LineView
+                      cells={months.map((m) => m.lines[i] ?? line)}
+                      index={i}
+                      columns={columns}
+                      active={i === row && !draft}
+                      selected={
+                        (!!range && i >= range.from && i <= range.to) ||
+                        (standard && ticked.has(line.id))
+                      }
+                      col={col}
+                      editing={editing ? target : null}
+                      minorUnits={minorUnits}
+                      standard={standard}
+                      renamable={renamable(line)}
+                      ticked={
+                        standard && line.kind !== 'section'
+                          ? ticked.has(line.id)
+                          : null
+                      }
+                      onTick={(extend) => {
+                        if (leaveInsert()) tickLine(i, extend)
+                      }}
+                      onPick={(column, p) => pickLine(i, column, p)}
+                      onContext={(column) => contextLine(i, column)}
+                      menu={
+                        canManage && !line.category?.isSystem ? (
+                          <LineMenu
+                            line={line}
+                            onAction={(a) => act(a, i)}
+                            onClose={closeMenu}
+                          />
+                        ) : null
+                      }
+                      editor={editor(
+                        editing && target === 'rename'
+                          ? `${line.path} 名稱`
+                          : bulk
+                            ? `選取的預算${monthLabel(month)}分配`
+                            : `${line.path} ${monthLabel(month)}分配`,
+                        editing && target === 'rename' ? undefined : 'amount',
+                      )}
+                    />
+                    {empty && (
+                      <p
+                        className="flex items-center border-b border-rule/50 px-3 text-sm text-muted-foreground"
+                        style={{ height: ROW_HEIGHT }}
+                      >
+                        還沒有{line.name}類別：
+                        {standard
+                          ? '按「新增類別」或在這一行按右鍵'
+                          : '按 o 新增'}
+                      </p>
+                    )}
+                  </div>
+                )
+              })}
+              {draftAt === lines.length && draftRow}
+            </div>
+          </ContextMenuTrigger>
+          {lineMenu()}
+        </ContextMenu>
       </div>
 
       <KeyHelp
@@ -1827,8 +2459,9 @@ export function BudgetGrid({
           </span>
         ) : (
           <span className="truncate text-muted-foreground">
-            jk 移動 · hl 換欄 · i 分配或改名 · V 選取 · yy dd p · :w 儲存 · ?
-            快捷鍵
+            {standard
+              ? '點一下格子修改分配或名稱 · 右鍵看更多動作 · : 指令 · Ctrl-Z 復原 · 改完自動儲存'
+              : 'jk 移動 · hl 換欄 · i 分配或改名 · V 選取 · yy dd p · :w 儲存 · ? 快捷鍵'}
           </span>
         )}
       </div>
@@ -1865,7 +2498,12 @@ function LineView({
   col,
   editing,
   minorUnits,
+  standard,
+  renamable,
+  ticked,
+  onTick,
   onPick,
+  onContext,
   menu,
   editor,
 }: {
@@ -1879,11 +2517,48 @@ function LineView({
   /** What is being typed in this line, if anything (in the cursor's column). */
   editing: Target | null
   minorUnits: number
-  /** Clicked in a column: `enter` to edit it, `extend` (Shift) to select. */
-  onPick: (col: Column, enter: boolean, extend: boolean) => void
+  /** Standard mode: a click edits the name or an allocation (ADR-155). */
+  standard: boolean
+  renamable: boolean
+  /** Standard mode's tick box: whether it is ticked; null for none. */
+  ticked: boolean | null
+  onTick: (extend: boolean) => void
+  /** Clicked in a column. */
+  onPick: (col: Column, p: Click) => void
+  /** Right-clicked in a column. */
+  onContext: (col: Column) => void
   menu: React.ReactNode
   editor: React.ReactNode
 }) {
+  /** A left click in `column`; other buttons are the menu's. */
+  const pick = (
+    e: React.MouseEvent,
+    column: Column,
+    cell: boolean,
+    enter: boolean,
+  ) => {
+    e.preventDefault()
+    e.stopPropagation()
+    if (e.button !== 0) return
+    onPick(column, {
+      cell,
+      enter,
+      extend: e.shiftKey,
+      toggle: e.ctrlKey || e.metaKey,
+      x: e.clientX,
+      y: e.clientY,
+    })
+  }
+  /** The cell editor takes its own clicks (for the caret). */
+  const own = (node: React.ReactNode) => (
+    <span
+      data-cell-editor
+      className="absolute inset-x-0 top-0 z-30"
+      onMouseDown={(e) => e.stopPropagation()}
+    >
+      {node}
+    </span>
+  )
   const line = cells[0]
   const section = line.kind === 'section'
   const group = line.kind === 'group'
@@ -1909,9 +2584,11 @@ function LineView({
       role="row"
       data-line={index}
       aria-selected={selected || active}
-      onMouseDown={(e) => {
-        e.preventDefault()
-        onPick(col, false, e.shiftKey)
+      onMouseDown={(e) => pick(e, col, false, false)}
+      // The menu's trigger is the scroll area: the event goes on up to it.
+      onContextMenu={(e) => {
+        const at = (e.target as HTMLElement).closest<HTMLElement>('[data-col]')
+        onContext(at ? Number(at.dataset.col) : col)
       }}
       className={cn(
         'group/line relative grid border-b border-rule/50 text-sm leading-normal',
@@ -1927,25 +2604,43 @@ function LineView({
           className="pointer-events-none absolute inset-0 border-l-2 border-kraft bg-kraft/15"
         />
       )}
+      {standard && (
+        <span
+          role="gridcell"
+          className="relative z-10 flex items-center justify-center"
+        >
+          {ticked !== null && (
+            <Checkbox
+              aria-label={`勾選「${line.name}」`}
+              checked={ticked}
+              onMouseDown={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                if (e.button === 0) onTick(e.shiftKey)
+              }}
+              onClick={(e) => e.preventDefault()}
+              onKeyDown={(e) => e.preventDefault()}
+              tabIndex={-1}
+            />
+          )}
+        </span>
+      )}
       <span
         role="gridcell"
         className={cn(
           'relative flex min-w-0 items-center gap-2 px-3',
           (member || c?.isSystem) && 'text-muted-foreground',
+          standard && renamable && 'cursor-text',
         )}
         style={{
           paddingLeft: `${0.75 + Math.max(0, line.depth - 1) * 1.25}rem`,
         }}
-        onMouseDown={(e) => {
-          e.preventDefault()
-          e.stopPropagation()
-          onPick(NAME, false, e.shiftKey)
-        }}
-        onDoubleClick={() => onPick(NAME, true, false)}
+        data-col={NAME}
+        onMouseDown={(e) => pick(e, NAME, true, e.detail >= 2)}
       >
         {active && col < 0 && editing === null && cursor}
         {editing === 'rename' ? (
-          <span className="absolute inset-x-0 top-0 z-30">{editor}</span>
+          own(editor)
         ) : (
           <>
             <span className="truncate">{line.name}</span>
@@ -1972,9 +2667,13 @@ function LineView({
           minorUnits={minorUnits}
           cursor={active && col === m && editing === null && envelope}
           cursorMark={cursor}
-          editor={editing === 'allocate' && col === m ? editor : null}
+          editor={editing === 'allocate' && col === m ? own(editor) : null}
           kind={{ section, member, income, envelope, incomeHead }}
-          onPick={(enter, extend) => onPick(m, enter, extend)}
+          standard={standard}
+          onPick={(e, onAllocation) =>
+            pick(e, m, onAllocation, onAllocation && envelope && !e.shiftKey)
+          }
+          column={m}
         />
       ))}
     </div>
@@ -1989,6 +2688,8 @@ function MonthCells({
   cursorMark,
   editor,
   kind,
+  standard,
+  column,
   onPick,
 }: {
   cell: BudgetLine
@@ -2003,23 +2704,27 @@ function MonthCells({
     envelope: boolean
     incomeHead: boolean
   }
-  onPick: (enter: boolean, extend: boolean) => void
+  standard: boolean
+  /** A click in this month; `cell` on its allocation. */
+  onPick: (e: React.MouseEvent, cell: boolean) => void
+  /** The month's column, for the line's context menu. */
+  column: Column
 }) {
   const { member, income, envelope, incomeHead } = kind
   return (
     <>
       <span
         role="gridcell"
-        className="relative flex items-center justify-end border-l border-rule/60 px-2"
-        onMouseDown={(e) => {
-          e.preventDefault()
-          e.stopPropagation()
-          onPick(envelope && !e.shiftKey, e.shiftKey)
-        }}
+        className={cn(
+          'relative flex items-center justify-end border-l border-rule/60 px-2',
+          standard && envelope && 'cursor-text',
+        )}
+        onMouseDown={(e) => onPick(e, true)}
+        data-col={column}
       >
         {cursor && cursorMark}
         {editor ? (
-          <span className="absolute inset-x-0 top-0 z-30">{editor}</span>
+          editor
         ) : member || income || incomeHead ? null : (
           <span
             className="flex items-center gap-1.5"
@@ -2054,6 +2759,8 @@ function MonthCells({
           'flex items-center justify-end px-2',
           member && 'text-muted-foreground',
         )}
+        onMouseDown={(e) => onPick(e, false)}
+        data-col={column}
       >
         {incomeHead ? (
           <span className="text-xs font-normal text-muted-foreground">
@@ -2073,7 +2780,12 @@ function MonthCells({
           )
         )}
       </span>
-      <span role="gridcell" className="flex items-center justify-end px-3">
+      <span
+        role="gridcell"
+        className="flex items-center justify-end px-3"
+        onMouseDown={(e) => onPick(e, false)}
+        data-col={column}
+      >
         {incomeHead ? (
           <Amount
             value={cell.activity}

@@ -9,6 +9,7 @@ import {
   createCategory,
   emptyBuffer,
   moveCategory,
+  rebaseBuffer,
   removeCategory,
   setAllocations,
   setBase,
@@ -209,7 +210,8 @@ export function useBudgetEdits(
   }
 
   async function save(): Promise<{ ok: boolean; message: string }> {
-    const batch = batchOf(buffer(), saved)
+    const sent = buffer()
+    const batch = batchOf(sent, saved)
     const count =
       batch.categories.length +
       batch.deleteCategories.length +
@@ -253,8 +255,10 @@ export function useBudgetEdits(
       ...categoriesQuery(budgetId),
       staleTime: 0,
     })
-    store.current = { buffer: emptyBuffer(fresh), base: fresh }
-    writeDraft(key, null)
+    // Changes made while it was saving stay, over what was saved.
+    const next = rebaseBuffer(buffer(), sent, fresh)
+    store.current = { buffer: next, base: fresh }
+    writeDraft(key, changeCount(next, fresh) > 0 ? next : null)
     setTick((t) => t + 1)
     return { ok: true, message: `已儲存 ${count} 個變更` }
   }

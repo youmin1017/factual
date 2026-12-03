@@ -699,3 +699,51 @@ export function pasteTargets(
     .filter((l) => l.kind === 'envelope' && !l.archived)
     .slice(0, count)
 }
+
+/**
+ * What pasting spreadsheet lines sets (ADR-155). Lines that name a budget
+ * (its path or name, then an amount, as the page copies them) set that
+ * budget, so lines copied from one month paste into another by name; lines
+ * of amounts alone fill the budgets from `from` down, as `p` does. `parse`
+ * reads an amount; `missing` are names of no line at all (headings and
+ * groups copied along with the budgets are passed over), `unread` lines
+ * without an amount.
+ */
+export function pastePlan(
+  lines: Array<BudgetLine>,
+  rows: Array<Array<string>>,
+  from: number,
+  parse: (text: string) => number | null,
+): {
+  set: Array<{ line: BudgetLine; amount: number }>
+  missing: Array<string>
+  unread: number
+} {
+  const named =
+    rows.length > 0 && rows.every((r) => r.length >= 2 && parse(r[0]) === null)
+  const set: Array<{ line: BudgetLine; amount: number }> = []
+  const missing: Array<string> = []
+  let unread = 0
+  if (named) {
+    for (const r of rows) {
+      const name = r[0].trim().replace(/^\/+|\/+$/g, '')
+      const found = findEnvelope(lines, name)
+      if (typeof found === 'string') {
+        if (!lines.some((l) => l.path === name || l.name === name))
+          missing.push(name)
+        continue
+      }
+      const amount = parse(r[1])
+      if (amount === null) unread++
+      else set.push({ line: found, amount })
+    }
+    return { set, missing, unread }
+  }
+  const amounts = rows.map((r) => r.map(parse).find((a) => a !== null) ?? null)
+  pasteTargets(lines, from, amounts.length).forEach((line, i) => {
+    const amount = amounts[i]
+    if (amount === null) unread++
+    else set.push({ line, amount })
+  })
+  return { set, missing, unread }
+}

@@ -437,6 +437,7 @@ function BudgetPage() {
         restored={edits.restored}
         onSave={edits.save}
         onDiscard={edits.discard}
+        edited={edits.buffer}
       />
     </div>
   )

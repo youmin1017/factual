@@ -5,13 +5,11 @@ import {
   CircleCheckIcon,
   CircleIcon,
   LockIcon,
-  PlusIcon,
-  Redo2Icon,
   SplitIcon,
-  Undo2Icon,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
+import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
   ContextMenu,
@@ -2398,6 +2396,12 @@ export function RegisterGrid({
         setTicked(new Set())
         setMessage(null)
         return true
+      case ':':
+        // The command line stays in standard mode (ADR-155), on the ticked lines.
+        commandKeys.current = ticked.size > 0 ? targetKeys() : null
+        setCommand('')
+        setMode('command')
+        return true
     }
     // Typing a character edits the cell, starting with it.
     if ([...e.key].length === 1) {
@@ -2620,9 +2624,17 @@ export function RegisterGrid({
           ticked={ticked.size}
           savedAt={savedAt}
           onAdd={() => openRow(0)}
-          onCopy={() => copyToClipboard(targetKeys())}
-          onDelete={() => deleteRows(targetKeys())}
-          onClear={() => toggleClearedRows(targetKeys())}
+          addLabel="新增交易"
+          unit="筆"
+          actions={[
+            { label: '複製', run: () => copyToClipboard(targetKeys()) },
+            { label: '核對', run: () => toggleClearedRows(targetKeys()) },
+            {
+              label: '刪除',
+              run: () => deleteRows(targetKeys()),
+              destructive: true,
+            },
+          ]}
           onUntick={() => setTicked(new Set())}
           onUndo={undo}
           onRedo={redo}
@@ -2993,7 +3005,7 @@ export function RegisterGrid({
           // Only the basics; `?` lists every key.
           <span className="truncate text-muted-foreground">
             {standard
-              ? '點格子編輯 · Enter 下一列 · Tab 下一格 · Esc 取消 · 右鍵更多動作 · 改完自動儲存'
+              ? '點格子編輯 · Enter 下一列 · Tab 下一格 · Esc 取消 · 右鍵更多動作 · : 指令 · 改完自動儲存'
               : selection
                 ? `已選 ${selection.to - selection.from + 1} 列 · d 刪除 · y 複製 · c 修改 · ? 快捷鍵`
                 : 'hjkl 移動 · i 編輯 · o 新增 · x 核對 · :w 儲存 · ? 快捷鍵'}
@@ -3273,116 +3285,6 @@ function RowView({
         )}
       >
         {row.planned ? '' : formatAmount(balance, ctx.minorUnits)}
-      </span>
-    </div>
-  )
-}
-
-/**
- * Standard mode's bar under the register (ADR-155): adding, what can be
- * done to the ticked lines, undo, and whether changes are saved.
- */
-function StandardBar({
-  ticked,
-  savedAt,
-  onAdd,
-  onCopy,
-  onDelete,
-  onClear,
-  onUntick,
-  onUndo,
-  onRedo,
-  canUndo,
-  canRedo,
-}: {
-  ticked: number
-  savedAt: number | null
-  onAdd: () => void
-  onCopy: () => void
-  onDelete: () => void
-  onClear: () => void
-  onUntick: () => void
-  onUndo: () => void
-  onRedo: () => void
-  canUndo: boolean
-  canRedo: boolean
-}) {
-  const button =
-    'inline-flex h-7 items-center gap-1 rounded-md px-2 text-sm hover:bg-accent disabled:pointer-events-none disabled:opacity-40'
-  // Buttons keep the grid's focus (and its cell editor) on mousedown.
-  const keep = (e: React.MouseEvent) => e.preventDefault()
-  return (
-    <div className="flex h-9 shrink-0 items-center gap-1 border-b border-rule/60 text-sm">
-      <button
-        type="button"
-        className={button}
-        onMouseDown={keep}
-        onClick={onAdd}
-      >
-        <PlusIcon className="size-4" />
-        新增交易
-      </button>
-      <span className="mx-1 h-4 w-px bg-rule" />
-      <button
-        type="button"
-        className={button}
-        onMouseDown={keep}
-        onClick={onUndo}
-        disabled={!canUndo}
-        title="復原（Ctrl-Z）"
-      >
-        <Undo2Icon className="size-4" />
-      </button>
-      <button
-        type="button"
-        className={button}
-        onMouseDown={keep}
-        onClick={onRedo}
-        disabled={!canRedo}
-        title="重做（Ctrl-Y）"
-      >
-        <Redo2Icon className="size-4" />
-      </button>
-      {ticked > 0 && (
-        <>
-          <span className="mx-1 h-4 w-px bg-rule" />
-          <span className="px-1 text-muted-foreground">已勾選 {ticked} 筆</span>
-          <button
-            type="button"
-            className={button}
-            onMouseDown={keep}
-            onClick={onCopy}
-          >
-            複製
-          </button>
-          <button
-            type="button"
-            className={button}
-            onMouseDown={keep}
-            onClick={onClear}
-          >
-            核對
-          </button>
-          <button
-            type="button"
-            className={cn(button, 'text-destructive')}
-            onMouseDown={keep}
-            onClick={onDelete}
-          >
-            刪除
-          </button>
-          <button
-            type="button"
-            className={button}
-            onMouseDown={keep}
-            onClick={onUntick}
-          >
-            取消勾選
-          </button>
-        </>
-      )}
-      <span className="ml-auto px-2 text-xs text-muted-foreground">
-        {savedAt ? '變更已自動儲存' : ''}
       </span>
     </div>
   )

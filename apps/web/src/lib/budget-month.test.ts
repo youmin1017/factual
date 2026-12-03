@@ -15,6 +15,7 @@ import {
   offTarget,
   pageLines,
   pageMonths,
+  pastePlan,
   pasteTargets,
   shiftMonth,
   siblingsOf,
@@ -445,6 +446,39 @@ assert.equal(monthLabel('2026-03'), '2026 年 3 月')
   assert.match(found('外食'), /共用預算/)
   assert.match(found('居住'), /找不到/)
   assert.match(found(''), /名稱/)
+
+  // Pasting: lines naming budgets set them by name, wherever the cursor is.
+  const num = (t: string) => (/^-?\d+$/.test(t.trim()) ? Number(t) : null)
+  const byName = pastePlan(
+    spoken,
+    [
+      ['居住', '0'],
+      ['居住/房租', '1200'],
+      ['飲食', 'x'],
+      ['旅行', '5'],
+    ],
+    0,
+    num,
+  )
+  assert.deepEqual(
+    byName.set.map((s) => [s.line.id, s.amount]),
+    [['rent', 1200]],
+  )
+  assert.deepEqual(byName.missing, ['旅行'])
+  assert.equal(byName.unread, 1)
+  // Amounts alone fill the budgets from the cursor down, keeping their places.
+  const firstEnvelope = spoken.findIndex((l) => l.kind === 'envelope')
+  const alone = pastePlan(spoken, [['10'], ['-'], ['30', '40']], 0, num)
+  const down = pasteTargets(spoken, 0, 3)
+  assert.deepEqual(
+    alone.set.map((s) => [s.line.id, s.amount]),
+    [
+      [down[0].id, 10],
+      [down[2].id, 30],
+    ],
+  )
+  assert.equal(alone.unread, 1)
+  assert.ok(firstEnvelope >= 0)
 }
 
 console.log('budget-month: ok')
