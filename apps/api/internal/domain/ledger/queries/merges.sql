@@ -40,7 +40,7 @@ select id from users
 
 -- name: ListMemberGroups :many
 -- The groups the user is in, invited ones included, with the group's name.
-select gm.group_id, g.name, gm.pending
+select gm.group_id, g.name, gm.pending, (g.archived_at is not null)::boolean as archived
   from group_members gm
   join groups g on g.id = gm.group_id
  where gm.user_id = $1
@@ -139,6 +139,13 @@ update group_members set user_id = sqlc.arg(to_user)::uuid
 insert into group_members (group_id, user_id, role, pending)
 values (sqlc.arg(group_id), sqlc.arg(user_id), 'member', true)
 on conflict (group_id, user_id) do nothing;
+
+-- name: JoinArchivedGroup :exec
+-- A registered user taking a placeholder's place in an archived group, whose
+-- invites are not listed: a member at once (every balance there is zero).
+insert into group_members (group_id, user_id, role, pending)
+values (sqlc.arg(group_id), sqlc.arg(user_id), 'member', false)
+on conflict (group_id, user_id) do update set pending = false;
 
 -- name: WithdrawGroupInvite :exec
 delete from group_members where group_id = $1 and user_id = $2 and pending;

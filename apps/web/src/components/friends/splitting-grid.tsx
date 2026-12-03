@@ -986,6 +986,7 @@ export function SplittingGrid({
         (data.requested || data.accepted || data.declined
           ? `，送出 ${data.requested} 個朋友邀請、接受 ${data.accepted} 個、拒絕或收回 ${data.declined} 個`
           : '') +
+        (body.merges.length ? `，設定 ${body.merges.length} 位朋友是誰` : '') +
         (data.merged ? `，${data.merged} 部分分帳移給了本人` : '')
       const summary = `已儲存：${data.upserted} 個新增或修改，${data.deleted} 個刪除${links}`
       // The first new link goes to the clipboard at once.

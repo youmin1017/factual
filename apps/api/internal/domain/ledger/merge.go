@@ -24,7 +24,9 @@ import (
 //     once if they are; otherwise the setting sends the friend request and
 //     they move when it is accepted);
 //   - its place in each group, once the target is a member (at once if they
-//     are; otherwise the group invites them and it moves when they accept);
+//     are, or if the group is archived, whose balances are all zero and
+//     whose invites are not listed; otherwise the group invites them and it
+//     moves when they accept);
 //   - everything at once when the target is another placeholder of the
 //     creator's.
 //
@@ -414,6 +416,14 @@ func (m *merger) advance(ctx context.Context, id uuid.UUID) error {
 		member := err == nil
 		if err != nil && !isNoRows(err) {
 			return err
+		}
+		if !t.Placeholder && (!member || pending) && g.Archived {
+			// An archived group lists no invites and its balances are all
+			// zero: the target takes the place at once.
+			if err := m.q.JoinArchivedGroup(ctx, db.JoinArchivedGroupParams{GroupID: g.GroupID, UserID: target}); err != nil {
+				return err
+			}
+			member, pending = true, false
 		}
 		if !t.Placeholder && (!member || pending) {
 			if !member {

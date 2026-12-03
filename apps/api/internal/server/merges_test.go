@@ -227,3 +227,60 @@ func TestSettingAPlaceholderToAnother(t *testing.T) {
 		t.Fatal("clearing left the request or the setting")
 	}
 }
+
+// An archived group lists no invites and its balances are zero: the
+// placeholder's place there moves at once.
+func TestSettingAPlaceholderInAnArchivedGroup(t *testing.T) {
+	hs := newHarness(t)
+	hs.addUser("ming", "ming-password")
+	admin := hs.browser().mustLogin(adminName, adminPassword)
+	ming := hs.browser().mustLogin("ming", "ming-password")
+	me, _ := admin.me()
+	mingUser, _ := ming.me()
+	f := newLedgerFixture(t, admin)
+	createBudget(t, ming, "明的帳", true)
+
+	xm, old := uuid.New(), uuid.New()
+	if code, probs := saveSplitting(admin, api.SplittingBatch{
+		Friends: []api.FriendUpsert{{Id: xm, DisplayName: "小明"}},
+		Groups:  []api.GroupUpsert{{Id: old, Name: "去年", Members: []uuid.UUID{xm}}},
+	}); code != http.StatusOK {
+		t.Fatalf("friends = %d %+v", code, probs)
+	}
+	// Each paid their half: settled.
+	meal := api.SharedExpenseInput{
+		Id: uuid.New(), Kind: api.SharedKindExpense, Date: day(5), Description: "晚餐", Total: 200,
+		SplitMethod: api.Equal, Payers: []api.SharedPayer{{UserId: me.Id, Amount: 100}, {UserId: xm, Amount: 100}},
+		Shares:    []api.SharedShareInput{{UserId: me.Id}, {UserId: xm}},
+		AccountId: &f.bank.Id, CategoryId: &f.food.Id,
+	}
+	if code, probs := saveGroup(admin, api.Group{Id: old}, []api.SharedExpenseInput{meal}); code != http.StatusOK {
+		t.Fatalf("meal = %d %+v", code, probs)
+	}
+	if code, probs := saveSplitting(admin, api.SplittingBatch{
+		Groups: []api.GroupUpsert{{Id: old, Name: "去年", Members: []uuid.UUID{xm}, Archived: true}},
+	}); code != http.StatusOK {
+		t.Fatalf("archive = %d %+v", code, probs)
+	}
+
+	if code, probs := saveSplitting(admin, api.SplittingBatch{Merges: []api.PlaceholderSetting{{FriendId: xm, Username: ptr("ming")}}}); code != http.StatusOK {
+		t.Fatalf("set = %d %+v", code, probs)
+	}
+	members := groupNamed(t, admin, old).Members
+	if len(members) != 2 || members[1].UserId != mingUser.Id || members[1].Pending {
+		t.Fatalf("去年 = %+v", members)
+	}
+	if got := listFriends(t, admin)[xm]; got.Becomes == nil || !got.Becomes.WaitingFriend || len(got.Becomes.WaitingGroups) != 0 {
+		t.Fatalf("placeholder = %+v", got.Becomes)
+	}
+	if len(groupInvites(t, ming)) != 0 {
+		t.Fatal("an archived group's invite")
+	}
+	// Accepting the request moves the rest and the placeholder goes.
+	if code, probs := saveSplitting(ming, api.SplittingBatch{AcceptRequests: []uuid.UUID{me.Id}}); code != http.StatusOK {
+		t.Fatalf("accept = %d %+v", code, probs)
+	}
+	if _, ok := listFriends(t, admin)[xm]; ok {
+		t.Fatal("the placeholder is still listed")
+	}
+}

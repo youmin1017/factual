@@ -268,6 +268,24 @@ func (q *Queries) InviteToGroup(ctx context.Context, arg InviteToGroupParams) er
 	return err
 }
 
+const joinArchivedGroup = `-- name: JoinArchivedGroup :exec
+insert into group_members (group_id, user_id, role, pending)
+values ($1, $2, 'member', false)
+on conflict (group_id, user_id) do update set pending = false
+`
+
+type JoinArchivedGroupParams struct {
+	GroupID uuid.UUID
+	UserID  uuid.UUID
+}
+
+// A registered user taking a placeholder's place in an archived group, whose
+// invites are not listed: a member at once (every balance there is zero).
+func (q *Queries) JoinArchivedGroup(ctx context.Context, arg JoinArchivedGroupParams) error {
+	_, err := q.db.Exec(ctx, joinArchivedGroup, arg.GroupID, arg.UserID)
+	return err
+}
+
 const listAccountOpenings = `-- name: ListAccountOpenings :many
 select distinct t.id
   from transactions t
@@ -419,7 +437,7 @@ func (q *Queries) ListFriendAccountsOf(ctx context.Context, arg ListFriendAccoun
 }
 
 const listMemberGroups = `-- name: ListMemberGroups :many
-select gm.group_id, g.name, gm.pending
+select gm.group_id, g.name, gm.pending, (g.archived_at is not null)::boolean as archived
   from group_members gm
   join groups g on g.id = gm.group_id
  where gm.user_id = $1
@@ -427,9 +445,10 @@ select gm.group_id, g.name, gm.pending
 `
 
 type ListMemberGroupsRow struct {
-	GroupID uuid.UUID
-	Name    string
-	Pending bool
+	GroupID  uuid.UUID
+	Name     string
+	Pending  bool
+	Archived bool
 }
 
 // The groups the user is in, invited ones included, with the group's name.
@@ -442,7 +461,12 @@ func (q *Queries) ListMemberGroups(ctx context.Context, userID uuid.UUID) ([]Lis
 	var items []ListMemberGroupsRow
 	for rows.Next() {
 		var i ListMemberGroupsRow
-		if err := rows.Scan(&i.GroupID, &i.Name, &i.Pending); err != nil {
+		if err := rows.Scan(
+			&i.GroupID,
+			&i.Name,
+			&i.Pending,
+			&i.Archived,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
