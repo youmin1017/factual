@@ -25,7 +25,7 @@ func TestShareLinks(t *testing.T) {
 		Shares:        []api.ShareUpsert{{Id: tripLink, PartyId: trip}, {Id: mingLink, PartyId: ming}},
 		DeleteFriends: []uuid.UUID{}, DeleteGroups: []uuid.UUID{}, Invites: []api.InviteUpsert{}, RevokeInvites: []uuid.UUID{},
 		Requests: []api.FriendRequestInput{}, AcceptRequests: []uuid.UUID{}, DeclineRequests: []uuid.UUID{},
-		RevokeShares: []uuid.UUID{}, Budgets: []api.PartyBudget{}, EditRules: []api.EditRule{},
+		RevokeShares: []uuid.UUID{}, Budgets: []api.PartyBudget{}, EditRules: []api.EditRule{}, Merges: []api.PlaceholderSetting{},
 	})
 	wantStatus(t, rec, http.StatusOK)
 	var saved api.SplittingBatchSaved

@@ -3148,6 +3148,18 @@ export interface components {
       /** Format: int32 */
       deleted: number
     }
+    PlaceholderTarget: {
+      /** Format: uuid */
+      userId: string
+      displayName: string
+      /** @description Empty for another placeholder of the caller's. */
+      username: string
+      placeholder: boolean
+      /** @description The direct expenses wait for the target to accept the friend request. */
+      waitingFriend: boolean
+      /** @description The groups whose place waits for the target to accept the invite. */
+      waitingGroups: string[]
+    }
     ClaimInvite: {
       /** Format: uuid */
       id: string
@@ -3171,6 +3183,8 @@ export interface components {
       createdAt: string
     }
     Friend: {
+      /** @description Who this placeholder really is, set by its creator (M16, ADR-153), while some of it has not moved yet. */
+      becomes: components['schemas']['PlaceholderTarget'] | null
       /** @description The caller lets this friend change the expenses the caller recorded (ADR-128). */
       iAllow: boolean
       /** @description This friend lets the caller change the expenses they recorded. */
@@ -3268,7 +3282,12 @@ export interface components {
       /** Format: uuid */
       id: string
       /** @enum {string} */
-      kind: 'expenses' | 'friend_request' | 'friend_accepted' | 'group_invite'
+      kind:
+        | 'expenses'
+        | 'friend_request'
+        | 'friend_accepted'
+        | 'group_invite'
+        | 'placeholder_set'
       text: string
       /** Format: date-time */
       createdAt: string
@@ -3281,11 +3300,30 @@ export interface components {
     }
     SplittingEvent: {
       /** @enum {string} */
-      kind: 'expenses' | 'friend_request' | 'friend_accepted' | 'group_invite'
+      kind:
+        | 'expenses'
+        | 'friend_request'
+        | 'friend_accepted'
+        | 'group_invite'
+        | 'placeholder_set'
       /** @description What happened, in words to show (zh-TW). */
       text: string
     }
+    /** @description What a request or an invite brings, when it comes from someone who set their placeholder to the caller (ADR-153). */
+    PlaceholderReplaced: {
+      /** @description What the sender called the placeholder. */
+      name: string
+      /** Format: int32 */
+      expenses: number
+      /**
+       * Format: int64
+       * @description What those expenses leave the caller: paid less shares (negative: what the caller owes).
+       */
+      net: number
+    }
     GroupInvite: {
+      /** @description The placeholder whose place in the group the caller takes when accepting (ADR-153). */
+      replaces: components['schemas']['PlaceholderReplaced'] | null
       /** Format: uuid */
       groupId: string
       name: string
@@ -3296,6 +3334,8 @@ export interface components {
       createdAt: string
     }
     FriendRequest: {
+      /** @description An incoming request sent because the sender set their placeholder to the caller. */
+      replaces: components['schemas']['PlaceholderReplaced'] | null
       /**
        * Format: uuid
        * @description The other user.
@@ -3434,6 +3474,20 @@ export interface components {
       upserts: components['schemas']['SharedExpenseInput'][]
       deletes: string[]
     }
+    PlaceholderSetting: {
+      /**
+       * Format: uuid
+       * @description The caller's placeholder.
+       */
+      friendId: string
+      /** @description The registered user it is, by exact username. */
+      username: string | null
+      /**
+       * Format: uuid
+       * @description Or another placeholder of the caller's; both null drops the setting for what has not moved.
+       */
+      placeholderId: string | null
+    }
     FriendUpsert: {
       /** Format: uuid */
       id: string
@@ -3509,6 +3563,14 @@ export interface components {
       policy: components['schemas']['EditPolicy'] | null
     }
     SplittingBatch: {
+      /**
+       * @description The caller's placeholders set to the person they really are (M16,
+       *     ADR-153): a registered user or another placeholder of theirs. The
+       *     direct expenses move once the two are friends (a request is sent
+       *     otherwise), the place in each group once the person is a member
+       *     (an invite is sent otherwise).
+       */
+      merges: components['schemas']['PlaceholderSetting'][]
       friends: components['schemas']['FriendUpsert'][]
       deleteFriends: string[]
       groups: components['schemas']['GroupUpsert'][]
@@ -3546,6 +3608,11 @@ export interface components {
       editRules: components['schemas']['EditRule'][]
     }
     SplittingBatchSaved: {
+      /**
+       * Format: int32
+       * @description Parts of placeholders that moved to the person they are (ADR-153).
+       */
+      merged: number
       /** Format: int32 */
       upserted: number
       /** Format: int32 */

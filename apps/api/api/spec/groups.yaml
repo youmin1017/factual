@@ -280,8 +280,19 @@ schemas:
 
   SplittingBatch:
     type: object
-    required: [friends, deleteFriends, groups, deleteGroups, invites, revokeInvites, requests, acceptRequests, declineRequests, shares, revokeShares, budgets, editRules]
+    required: [friends, deleteFriends, groups, deleteGroups, invites, revokeInvites, requests, acceptRequests, declineRequests, shares, revokeShares, budgets, editRules, merges]
     properties:
+      merges:
+        type: array
+        maxItems: 100
+        description: |
+          The caller's placeholders set to the person they really are (M16,
+          ADR-153): a registered user or another placeholder of theirs. The
+          direct expenses move once the two are friends (a request is sent
+          otherwise), the place in each group once the person is a member
+          (an invite is sent otherwise).
+        items:
+          $ref: './friends.yaml#/schemas/PlaceholderSetting'
       friends:
         type: array
         maxItems: 500
@@ -440,8 +451,12 @@ schemas:
 
   SplittingBatchSaved:
     type: object
-    required: [upserted, deleted, invites, revoked, requested, accepted, declined, shares]
+    required: [upserted, deleted, invites, revoked, requested, accepted, declined, shares, merged]
     properties:
+      merged:
+        type: integer
+        format: int32
+        description: Parts of placeholders that moved to the person they are (ADR-153).
       upserted:
         type: integer
         format: int32
@@ -596,8 +611,13 @@ schemas:
 
   GroupInvite:
     type: object
-    required: [groupId, name, currency, invitedBy, createdAt]
+    required: [groupId, name, currency, invitedBy, createdAt, replaces]
     properties:
+      replaces:
+        allOf:
+          - $ref: './friends.yaml#/schemas/PlaceholderReplaced'
+        nullable: true
+        description: The placeholder whose place in the group the caller takes when accepting (ADR-153).
       groupId:
         type: string
         format: uuid

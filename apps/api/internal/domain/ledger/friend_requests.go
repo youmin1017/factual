@@ -19,27 +19,44 @@ import (
 // Requests are made, accepted and declined through the 分帳 page's batch.
 
 func (h *Handlers) ListFriendRequests(ctx context.Context, _ api.ListFriendRequestsRequestObject) (api.ListFriendRequestsResponseObject, error) {
-	rows, err := h.s.q.ListFriendRequests(ctx, reqctx.Caller(ctx).UserID)
+	caller := reqctx.Caller(ctx).UserID
+	rows, err := h.s.q.ListFriendRequests(ctx, caller)
+	if err != nil {
+		return nil, err
+	}
+	replaced, _, err := h.s.replacedBy(ctx, caller)
 	if err != nil {
 		return nil, err
 	}
 	out := make(api.ListFriendRequests200JSONResponse, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, api.FriendRequest{
+		req := api.FriendRequest{
 			UserId: r.UserID, Username: r.Username, DisplayName: r.DisplayName, Incoming: r.Incoming, CreatedAt: r.CreatedAt,
-		})
+		}
+		if r.Incoming {
+			req.Replaces = replaced[r.UserID]
+		}
+		out = append(out, req)
 	}
 	return out, nil
 }
 
 func (h *Handlers) ListGroupInvites(ctx context.Context, _ api.ListGroupInvitesRequestObject) (api.ListGroupInvitesResponseObject, error) {
-	rows, err := h.s.q.ListGroupInvites(ctx, reqctx.Caller(ctx).UserID)
+	caller := reqctx.Caller(ctx).UserID
+	rows, err := h.s.q.ListGroupInvites(ctx, caller)
+	if err != nil {
+		return nil, err
+	}
+	_, replaced, err := h.s.replacedBy(ctx, caller)
 	if err != nil {
 		return nil, err
 	}
 	out := make(api.ListGroupInvites200JSONResponse, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, api.GroupInvite{GroupId: r.ID, Name: r.Name, Currency: r.Currency, InvitedBy: r.InvitedBy, CreatedAt: r.JoinedAt})
+		out = append(out, api.GroupInvite{
+			GroupId: r.ID, Name: r.Name, Currency: r.Currency, InvitedBy: r.InvitedBy, CreatedAt: r.JoinedAt,
+			Replaces: replaced[r.ID],
+		})
 	}
 	return out, nil
 }

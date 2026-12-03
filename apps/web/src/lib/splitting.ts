@@ -17,8 +17,11 @@ import type { Friend, Group } from './split.ts'
 // one), `:unshare` revokes it. The 帳本 column says which budget the
 // user's side with a friend or in a group is recorded in (ADR-129), picked
 // from the budgets they can write in of the right currency; moving one with
-// transactions opens its account there with the net position. Pure, tested
-// with node.
+// transactions opens its account there with the net position. A
+// placeholder's 設定為 cell says who it really is (M16, ADR-153): `@username`
+// of a registered user, or another placeholder of the caller's picked from
+// the list; saving it (after a confirmation, since what moves stays moved)
+// moves its expenses as the target's side allows. Pure, tested with node.
 
 export type SplittingBatch = Schemas['SplittingBatch']
 
@@ -37,6 +40,7 @@ export type PartyColumn =
   | 'archived'
   | 'edit'
   | 'invite'
+  | 'becomes'
   | 'share'
 
 export const partyColumns: Array<PartyColumn> = [
@@ -49,6 +53,7 @@ export const partyColumns: Array<PartyColumn> = [
   'archived',
   'edit',
   'invite',
+  'becomes',
   'share',
 ]
 
@@ -62,6 +67,7 @@ export const partyLabels: Record<PartyColumn, string> = {
   archived: '封存',
   edit: '可修改',
   invite: '邀請',
+  becomes: '設定為',
   share: '分享',
 }
 
@@ -97,7 +103,15 @@ export interface PartyRow {
   allowEdits: boolean
   /** Who may change a group's expenses (ADR-128). */
   editPolicy: EditPolicy
+  /** Who a placeholder really is (ADR-153): a registered user or another placeholder. */
+  becomes: Becomes | null
 }
+
+/** The 設定為 of a placeholder: a registered user by username, or another placeholder of the caller's. */
+export type Becomes = { username: string } | { placeholderId: string }
+
+export type PlaceholderTarget = Schemas['PlaceholderTarget']
+export type PlaceholderReplaced = Schemas['PlaceholderReplaced']
 
 export type EditPolicy = Schemas['EditPolicy']
 
@@ -143,7 +157,16 @@ export function rowFromFriend(f: Friend): PartyRow {
     budgetId: f.budgetId,
     allowEdits: f.iAllow,
     editPolicy: 'recorder',
+    becomes: becomesOf(f.becomes),
   }
+}
+
+/** A saved setting as the line holds it. */
+export function becomesOf(
+  t: PlaceholderTarget | null | undefined,
+): Becomes | null {
+  if (!t) return null
+  return t.placeholder ? { placeholderId: t.userId } : { username: t.username }
 }
 
 export function rowFromGroup(g: Group, me: string): PartyRow {
@@ -161,6 +184,7 @@ export function rowFromGroup(g: Group, me: string): PartyRow {
     budgetId: g.budgetId,
     allowEdits: false,
     editPolicy: g.editPolicy,
+    becomes: null,
   }
 }
 
@@ -179,6 +203,7 @@ export function rowFromRequest(r: FriendRequest): PartyRow {
     budgetId: null,
     allowEdits: false,
     editPolicy: 'recorder',
+    becomes: null,
   }
 }
 
@@ -198,6 +223,7 @@ export function rowFromGroupInvite(g: GroupInvite): PartyRow {
     budgetId: null,
     allowEdits: false,
     editPolicy: 'recorder',
+    becomes: null,
   }
 }
 
@@ -232,6 +258,7 @@ export function newPartyRow(id: string, kind: PartyKind): PartyRow {
     budgetId: null,
     allowEdits: false,
     editPolicy: 'recorder',
+    becomes: null,
   }
 }
 
@@ -313,6 +340,7 @@ function inputOf(row: PartyRow): string {
           share: row.share,
           budgetId: row.budgetId,
           allowEdits: row.allowEdits,
+          becomes: row.becomes,
         }
       : {
           name: row.name.trim(),
@@ -403,7 +431,126 @@ export function toBatch(rows: Array<PartyRow>, me: string): SplittingBatch {
           ? { partyId: r.id, allow: null, policy: r.editPolicy }
           : { partyId: r.id, allow: r.allowEdits, policy: null },
       ),
+    merges: rows
+      .filter((r) => !r.deleted && becomesChanged(r))
+      .map((r) => ({
+        friendId: r.id,
+        username:
+          r.becomes && 'username' in r.becomes ? r.becomes.username : null,
+        placeholderId:
+          r.becomes && 'placeholderId' in r.becomes
+            ? r.becomes.placeholderId
+            : null,
+      })),
   }
+}
+
+// ---------- who a placeholder really is (ADR-153)
+
+function sameBecomes(a: Becomes | null, b: Becomes | null): boolean {
+  if (!a || !b) return a === b
+  if ('username' in a && 'username' in b)
+    return a.username.toLowerCase() === b.username.toLowerCase()
+  if ('placeholderId' in a && 'placeholderId' in b)
+    return a.placeholderId === b.placeholderId
+  return false
+}
+
+function becomesChanged(row: PartyRow): boolean {
+  const f = friendOf(row)
+  if (!f || !f.placeholder) return false
+  return !sameBecomes(row.becomes, becomesOf(f.becomes))
+}
+
+/** Why a line has no 設定為, or null. */
+export function becomesBlocked(row: PartyRow): string | null {
+  if (row.deleted) return '這一列已標記刪除'
+  if (row.kind !== 'friend' || askedUsername(row) !== null)
+    return '只有你新增的、還沒有帳號的朋友能設定為誰'
+  if (registered(row)) return `${row.name} 已經有自己的帳號了`
+  if (!row.base) return '先 :w 儲存這位朋友，再設定他是誰'
+  return null
+}
+
+/** The other placeholders a line can be set to: the caller's saved ones. */
+export function becomesChoices(
+  row: PartyRow,
+  rows: Array<PartyRow>,
+): Array<PartyRow> {
+  return rows.filter(
+    (r) =>
+      r.id !== row.id &&
+      r.kind === 'friend' &&
+      r.base !== null &&
+      !r.deleted &&
+      !registered(r) &&
+      askedUsername(r) === null &&
+      r.becomes === null,
+  )
+}
+
+/** The 設定為 cell's text: `@username`, the other placeholder's name, or nothing. */
+export function becomesText(row: PartyRow, rows: Array<PartyRow>): string {
+  if (row.kind !== 'friend' || askedUsername(row) !== null || registered(row))
+    return '—'
+  const b = row.becomes
+  if (!b) return ''
+  if ('username' in b) return `@${b.username}`
+  return (
+    rows.find((r) => r.id === b.placeholderId)?.name ??
+    friendOf(row)?.becomes?.displayName ??
+    '?'
+  )
+}
+
+/** What the 設定為 cell's tooltip says: what waits, or what saving does. */
+export function becomesHint(row: PartyRow, rows: Array<PartyRow>): string {
+  if (row.kind !== 'friend' || registered(row) || askedUsername(row) !== null)
+    return ''
+  if (!row.base) return '先 :w 儲存這位朋友，再設定他是誰'
+  const target = becomesText(row, rows)
+  if (becomesChanged(row))
+    return row.becomes
+      ? `:w 儲存後「${row.name}」的分帳移給 ${target}：還不是朋友就先送朋友邀請，群組裡的位置在對方加入群組後移過去；移過去的不能復原`
+      : ':w 儲存後取消設定，還沒移過去的留在這裡'
+  const saved = friendOf(row)?.becomes
+  if (!saved)
+    return '這位朋友其實是已經註冊的人？輸入 @帳號；或從清單選你的另一位朋友，把兩位合成一位'
+  const waiting: Array<string> = []
+  if (saved.waitingFriend) waiting.push('接受朋友邀請')
+  if (saved.waitingGroups.length > 0)
+    waiting.push(
+      `接受${saved.waitingGroups.map((g) => `「${g}」`).join('、')}的群組邀請`,
+    )
+  return waiting.length > 0
+    ? `等 ${target} ${waiting.join('、')}，那部分的分帳才會移過去；清空這一格取消`
+    : `已設定為 ${target}`
+}
+
+/** What a typed 設定為 changes: `@username`, a placeholder's name, or empty to drop it; or why not. */
+export function becomesPatch(
+  row: PartyRow,
+  text: string,
+  rows: Array<PartyRow>,
+): Partial<PartyRow> | string {
+  const value = text.trim()
+  if (!value) return { becomes: null }
+  if (value.startsWith('@')) {
+    const username = value.slice(1).trim()
+    if (!username) return '@ 後面接對方的帳號'
+    if (/\s/.test(username)) return '帳號不能有空白'
+    return { becomes: { username } }
+  }
+  const other = becomesChoices(row, rows).find((r) => r.name.trim() === value)
+  if (!other) return '輸入 @帳號，或從清單選你的另一位朋友'
+  return { becomes: { placeholderId: other.id } }
+}
+
+/** The settings :w would save, in words, for the confirmation (`小明 → @ming`). */
+export function pendingMerges(rows: Array<PartyRow>): Array<string> {
+  return rows
+    .filter((r) => !r.deleted && r.becomes !== null && becomesChanged(r))
+    .map((r) => `${r.name} → ${becomesText(r, rows)}`)
 }
 
 // ---------- who may change expenses (ADR-128)
@@ -592,15 +739,27 @@ export function requestText(row: PartyRow): string {
 }
 
 /** What a request line's tooltip says. */
-export function requestHint(row: PartyRow): string {
+export function requestHint(row: PartyRow, minorUnits = 0): string {
   const g = groupInviteOf(row)
   if (g)
-    return `${g.invitedBy} 邀請你加入「${g.name}」；在帳本欄選記在哪個帳本，:accept 接受，dd 拒絕（:w 儲存）`
+    return `${g.invitedBy} 邀請你加入「${g.name}」${replacedText(g.replaces, minorUnits)}；在帳本欄選記在哪個帳本，:accept 接受，dd 拒絕（:w 儲存）`
   const r = requestOf(row)
   if (!r) return ''
   return r.incoming
-    ? `@${r.username} 想加你為朋友；:accept 接受，dd 拒絕（:w 儲存）`
+    ? `@${r.username} 想加你為朋友${replacedText(r.replaces, minorUnits)}；:accept 接受，dd 拒絕（:w 儲存）`
     : `你邀請了 @${r.username}，等對方接受；dd 收回`
+}
+
+/** What a request or invite from a placeholder set to the caller brings (ADR-153), in words. */
+function replacedText(
+  r: PlaceholderReplaced | null | undefined,
+  minorUnits: number,
+): string {
+  if (!r) return ''
+  const money = formatAmount(Math.abs(r.net), minorUnits)
+  const net =
+    r.net > 0 ? `，對方欠你 ${money}` : r.net < 0 ? `，你欠對方 ${money}` : ''
+  return `，並把帳上的「${r.name}」設定為你：接受後 ${r.expenses} 筆分帳移到你這裡${net}`
 }
 
 // ---------- claim links (ADR-132)
@@ -617,6 +776,7 @@ export function inviteBlocked(row: PartyRow): string | null {
   if (row.kind === 'request') return '這是朋友邀請，對方已經有帳號'
   if (askedUsername(row) !== null) return '有帳號的朋友不需要邀請連結'
   if (registered(row)) return `${row.name} 已經有自己的帳號了`
+  if (row.becomes) return '已設定為別人，不需要邀請連結；清空設定為才能邀請'
   return null
 }
 
@@ -706,6 +866,17 @@ export function validateParty(
     const blocked = inviteBlocked(row)
     if (blocked) return { field: 'invite', message: blocked }
   }
+  if (becomesChanged(row) && row.becomes && 'placeholderId' in row.becomes) {
+    const id = row.becomes.placeholderId
+    const other = rows.find((r) => r.id === id)
+    if (!other || other.deleted)
+      return { field: 'becomes', message: '設定的朋友已經不在名單上' }
+    if (other.becomes)
+      return {
+        field: 'becomes',
+        message: `${other.name} 也設定為別人了，不能再把人設定為他`,
+      }
+  }
   if (row.kind === 'group') {
     if (row.members.length === 0)
       return { field: 'members', message: '群組至少要有一位朋友' }
@@ -785,6 +956,8 @@ export function lockedReason(
       )
     case 'share':
       return '用 :share 產生唯讀的分享連結（有連結時複製），:unshare 停止分享'
+    case 'becomes':
+      return becomesBlocked(row)
     case 'budget':
       return askedUsername(row) !== null ? '對方接受邀請後才能選帳本' : null
     case 'edit':
@@ -800,7 +973,7 @@ export function partyBalanceText(row: PartyRow, minorUnits: number): string {
 
 /** The 往來 cell's tooltip: who owes whom, in words. */
 export function partyBalanceHint(row: PartyRow, minorUnits: number): string {
-  if (row.kind === 'request') return requestHint(row)
+  if (row.kind === 'request') return requestHint(row, minorUnits)
   const balance = balanceOf(row)
   const money = formatAmount(Math.abs(balance), minorUnits)
   const who = row.kind === 'group' ? '群組' : row.name
@@ -842,6 +1015,8 @@ export function partyCellText(
       return kindLabels[row.kind]
     case 'members':
       return membersText(row, rows)
+    case 'becomes':
+      return becomesText(row, rows).replace(/^—$/, '')
     default:
       return ''
   }
@@ -1046,4 +1221,22 @@ export const partyProblemMessages: Record<string, string> = {
   placeholder_edits: '還沒有帳號的朋友不會修改分帳',
   duplicate_id: '這一列重複出現',
   duplicate: '這條連結已經存在，請重新整理',
+  invalid_target: '輸入 @帳號，或從清單選你的另一位沒有帳號的朋友',
+  merge_pending: '這位朋友已設定為別人，不需要邀請連結',
+  named_twice: '有分帳同時列了這兩位，先修改或刪除那些分帳再設定',
+}
+
+/** A problem from the server in words; named_twice also says which expenses (`11/5 民宿`). */
+export function partyProblemMessage(
+  code: string,
+  message: string,
+): string | null {
+  const known = partyProblemMessages[code] as string | undefined
+  if (!known) return null
+  if (code === 'named_twice') {
+    const which = message.split(': ').at(1)
+    if (which)
+      return `有分帳同時列了這兩位（${which}），先修改或刪除那些分帳再設定`
+  }
+  return known
 }

@@ -5044,6 +5044,34 @@ components:
         deleted:
           type: integer
           format: int32
+    PlaceholderTarget:
+      type: object
+      required:
+        - userId
+        - displayName
+        - username
+        - placeholder
+        - waitingFriend
+        - waitingGroups
+      properties:
+        userId:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+        username:
+          type: string
+          description: Empty for another placeholder of the caller's.
+        placeholder:
+          type: boolean
+        waitingFriend:
+          type: boolean
+          description: The direct expenses wait for the target to accept the friend request.
+        waitingGroups:
+          type: array
+          description: The groups whose place waits for the target to accept the invite.
+          items:
+            type: string
     ClaimInvite:
       type: object
       required:
@@ -5096,7 +5124,13 @@ components:
         - share
         - iAllow
         - allowsMe
+        - becomes
       properties:
+        becomes:
+          allOf:
+            - $ref: '#/components/schemas/PlaceholderTarget'
+          nullable: true
+          description: Who this placeholder really is, set by its creator (M16, ADR-153), while some of it has not moved yet.
         iAllow:
           type: boolean
           description: The caller lets this friend change the expenses the caller recorded (ADR-128).
@@ -5276,6 +5310,7 @@ components:
             - friend_request
             - friend_accepted
             - group_invite
+            - placeholder_set
         text:
           type: string
         createdAt:
@@ -5309,9 +5344,28 @@ components:
             - friend_request
             - friend_accepted
             - group_invite
+            - placeholder_set
         text:
           type: string
           description: What happened, in words to show (zh-TW).
+    PlaceholderReplaced:
+      type: object
+      required:
+        - name
+        - expenses
+        - net
+      description: What a request or an invite brings, when it comes from someone who set their placeholder to the caller (ADR-153).
+      properties:
+        name:
+          type: string
+          description: What the sender called the placeholder.
+        expenses:
+          type: integer
+          format: int32
+        net:
+          type: integer
+          format: int64
+          description: 'What those expenses leave the caller: paid less shares (negative: what the caller owes).'
     GroupInvite:
       type: object
       required:
@@ -5320,7 +5374,13 @@ components:
         - currency
         - invitedBy
         - createdAt
+        - replaces
       properties:
+        replaces:
+          allOf:
+            - $ref: '#/components/schemas/PlaceholderReplaced'
+          nullable: true
+          description: The placeholder whose place in the group the caller takes when accepting (ADR-153).
         groupId:
           type: string
           format: uuid
@@ -5342,7 +5402,13 @@ components:
         - displayName
         - incoming
         - createdAt
+        - replaces
       properties:
+        replaces:
+          allOf:
+            - $ref: '#/components/schemas/PlaceholderReplaced'
+          nullable: true
+          description: An incoming request sent because the sender set their placeholder to the caller.
         userId:
           type: string
           format: uuid
@@ -5590,6 +5656,27 @@ components:
           items:
             type: string
             format: uuid
+    PlaceholderSetting:
+      type: object
+      required:
+        - friendId
+        - username
+        - placeholderId
+      properties:
+        friendId:
+          type: string
+          format: uuid
+          description: The caller's placeholder.
+        username:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: The registered user it is, by exact username.
+        placeholderId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Or another placeholder of the caller's; both null drops the setting for what has not moved.
     FriendUpsert:
       type: object
       required:
@@ -5727,7 +5814,19 @@ components:
         - revokeShares
         - budgets
         - editRules
+        - merges
       properties:
+        merges:
+          type: array
+          maxItems: 100
+          description: |
+            The caller's placeholders set to the person they really are (M16,
+            ADR-153): a registered user or another placeholder of theirs. The
+            direct expenses move once the two are friends (a request is sent
+            otherwise), the place in each group once the person is a member
+            (an invite is sent otherwise).
+          items:
+            $ref: '#/components/schemas/PlaceholderSetting'
         friends:
           type: array
           maxItems: 500
@@ -5829,7 +5928,12 @@ components:
         - accepted
         - declined
         - shares
+        - merged
       properties:
+        merged:
+          type: integer
+          format: int32
+          description: Parts of placeholders that moved to the person they are (ADR-153).
         upserted:
           type: integer
           format: int32

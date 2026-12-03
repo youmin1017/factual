@@ -3,6 +3,7 @@ import { ArrowUpRightIcon, CheckIcon, LockIcon, XIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
 import { CopyButton } from '#/components/copy-button'
+import { ConfirmDialog } from '#/components/dialogs'
 import {
   Tooltip,
   TooltipContent,
@@ -19,6 +20,11 @@ import {
   applyMemberPick,
   askedUsername,
   balanceOf,
+  becomesChoices,
+  becomesHint,
+  becomesOf,
+  becomesPatch,
+  becomesText,
   budgetOptions,
   budgetPatch,
   budgetText,
@@ -52,9 +58,10 @@ import {
   partyLabels,
   partyPatch,
   partyProblemColumn,
-  partyProblemMessages,
+  partyProblemMessage,
   partyRows,
   partyStatus,
+  pendingMerges,
   placeByKind,
   policyLabels,
   registered,
@@ -85,6 +92,7 @@ import type {
   PartyProblem,
   PartyRow,
   PartyStatus,
+  PlaceholderTarget,
 } from '#/lib/splitting'
 import type { Suggestion } from '../register/cell-editor'
 
@@ -107,6 +115,7 @@ const widths: Record<PartyColumn, number> = {
   archived: 56,
   edit: 120,
   invite: 168,
+  becomes: 136,
   share: 112,
 }
 const stretch: Partial<Record<PartyColumn, number>> = {
@@ -210,6 +219,14 @@ function initialRows(
       accepted: older.accepted ?? false,
       share: older.share ?? null,
       budgetId: older.budgetId ?? savedBudgetOf(draftRow),
+      // Drafts from before the 設定為 column: as saved.
+      becomes:
+        older.becomes !== undefined
+          ? older.becomes
+          : becomesOf(
+              (draftRow.base as { becomes?: PlaceholderTarget | null } | null)
+                ?.becomes,
+            ),
       // Drafts from before the 可修改 column: as saved.
       allowEdits:
         older.allowEdits ??
@@ -298,6 +315,8 @@ export function SplittingGrid({
   const [saving, setSaving] = useState(false)
   const [anchor, setAnchor] = useState(0)
   const [help, setHelp] = useState(false)
+  /** The settings :w is about to save, asked about first (ADR-153: what moves stays moved). */
+  const [confirming, setConfirming] = useState<Array<string> | null>(null)
   /** The members picker (ADR-120), while a group's 成員 cell is edited. */
   const [picker, setPicker] = useState<MemberPick | null>(null)
   /**
@@ -776,6 +795,20 @@ export function SplittingGrid({
         policyLabels[current.editPolicy],
         (o) => o.value,
       )
+    if (mode === 'insert' && current && column === 'becomes') {
+      // `@username` is typed; the list is the caller's other placeholders.
+      if (edit.trim().startsWith('@')) return []
+      return rankCell(
+        becomesChoices(current, rows).map((r) => ({
+          value: r.name,
+          label: r.name,
+          hint: '你的朋友：合成一位',
+        })),
+        edit,
+        partyCellText(current, column, rows),
+        (o) => o.value,
+      )
+    }
     if (mode === 'insert' && current && column === 'budget')
       return rankCell(
         budgetOptions(current, budgets).map((b) => ({
@@ -800,6 +833,8 @@ export function SplittingGrid({
   }
 
   function chosenText(): string {
+    // An emptied 設定為 drops the setting rather than taking the list's first.
+    if (column === 'becomes' && !navigated && edit.trim() === '') return ''
     const options = suggestions()
     if (options.length === 0) return edit
     const highlighted = options[Math.min(pick, options.length - 1)].value
@@ -818,9 +853,11 @@ export function SplittingGrid({
     const patch =
       column === 'budget'
         ? budgetPatch(current, text, budgets)
-        : column === 'edit'
-          ? editPatch(text)
-          : partyPatch(column, text)
+        : column === 'becomes'
+          ? becomesPatch(current, text, rows)
+          : column === 'edit'
+            ? editPatch(text)
+            : partyPatch(column, text)
     if (typeof patch === 'string') {
       say(patch, 'error')
       return false
@@ -853,7 +890,8 @@ export function SplittingGrid({
   // ---------- saving
 
   function messageFor(code: string, fallback: string): string {
-    if (partyProblemMessages[code]) return partyProblemMessages[code]
+    const mine = partyProblemMessage(code, fallback)
+    if (mine) return mine
     const known = errorCodeMessage(code)
     return known === '發生未知錯誤' ? fallback : known
   }
@@ -870,7 +908,7 @@ export function SplittingGrid({
     return false
   }
 
-  async function save(): Promise<boolean> {
+  async function save(confirmed = false): Promise<boolean> {
     const found = new Map<string, PartyProblem>()
     for (const [i, row] of rows.entries()) {
       if (states[i] === 'clean') continue
@@ -890,10 +928,16 @@ export function SplittingGrid({
       body.invites.length +
       body.revokeInvites.length +
       body.shares.length +
-      body.revokeShares.length
+      body.revokeShares.length +
+      body.merges.length
     if (count === 0) {
       say('沒有需要儲存的變更')
       return true
+    }
+    const merging = pendingMerges(rows)
+    if (merging.length > 0 && !confirmed) {
+      setConfirming(merging)
+      return false
     }
     setSaving(true)
     try {
@@ -941,7 +985,8 @@ export function SplittingGrid({
           : '') +
         (data.requested || data.accepted || data.declined
           ? `，送出 ${data.requested} 個朋友邀請、接受 ${data.accepted} 個、拒絕或收回 ${data.declined} 個`
-          : '')
+          : '') +
+        (data.merged ? `，${data.merged} 部分分帳移給了本人` : '')
       const summary = `已儲存：${data.upserted} 個新增或修改，${data.deleted} 個刪除${links}`
       // The first new link goes to the clipboard at once.
       const first = data.invites.at(0)
@@ -1425,6 +1470,29 @@ export function SplittingGrid({
         </div>
       </div>
 
+      <ConfirmDialog
+        open={confirming !== null}
+        title="設定朋友是誰"
+        description={
+          <>
+            這些朋友的分帳會移給設定的人：已經是朋友的直接移過去，還不是的先送朋友邀請，群組裡的位置在對方加入群組後移過去。移過去的不能復原。
+            <span className="mt-2 block font-mono text-foreground">
+              {confirming?.join('、')}
+            </span>
+          </>
+        }
+        confirmLabel="儲存"
+        pending={saving}
+        onConfirm={() => {
+          setConfirming(null)
+          void save(true)
+        }}
+        onClose={() => {
+          setConfirming(null)
+          gridRef.current?.focus()
+        }}
+      />
+
       <KeyHelp
         open={help}
         onClose={() => setHelp(false)}
@@ -1672,6 +1740,30 @@ function PartyLine({
             )}
           </span>
         )
+      case 'becomes': {
+        const text = becomesText(row, rows)
+        const waiting =
+          row.kind === 'friend' &&
+          !!(row.base as Friend | null)?.becomes &&
+          ((row.base as Friend).becomes?.waitingFriend ||
+            ((row.base as Friend).becomes?.waitingGroups.length ?? 0) > 0)
+        return (
+          <span
+            key={c}
+            data-col={col}
+            className={cn(cell, 'gap-1.5', text === '—' && muted, bad)}
+          >
+            <Hinted hint={becomesHint(row, rows)}>
+              <span className="truncate">{text}</span>
+            </Hinted>
+            {waiting && text !== '' && (
+              <span className="shrink-0 text-xs text-muted-foreground">
+                等待中
+              </span>
+            )}
+          </span>
+        )
+      }
       case 'share':
         return (
           <span

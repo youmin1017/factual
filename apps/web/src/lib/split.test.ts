@@ -439,6 +439,7 @@ console.log('split: ok')
     share: null,
     iAllow: false,
     allowsMe: false,
+    becomes: null,
   })
   const theirs = {
     ...saved,

@@ -280,6 +280,9 @@ func saveSplitting(b *browser, batch api.SplittingBatch) (int, map[uuid.UUID]api
 	if batch.EditRules == nil {
 		batch.EditRules = []api.EditRule{}
 	}
+	if batch.Merges == nil {
+		batch.Merges = []api.PlaceholderSetting{}
+	}
 	for _, l := range []*[]uuid.UUID{&batch.DeleteFriends, &batch.DeleteGroups, &batch.RevokeInvites, &batch.AcceptRequests, &batch.DeclineRequests, &batch.RevokeShares} {
 		if *l == nil {
 			*l = []uuid.UUID{}

@@ -37,9 +37,15 @@ func (h *Handlers) ListFriends(ctx context.Context, _ api.ListFriendsRequestObje
 	if err != nil {
 		return nil, err
 	}
+	targets, err := h.s.placeholderTargets(ctx, caller)
+	if err != nil {
+		return nil, err
+	}
 	out := make(api.ListFriends200JSONResponse, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, friendResponse(r, invites, shares))
+		f := friendResponse(r, invites, shares)
+		f.Becomes = targets[r.ID]
+		out = append(out, f)
 	}
 	return out, nil
 }
@@ -196,7 +202,13 @@ func (s *Service) friend(ctx context.Context, userID, friendID uuid.UUID) (api.F
 	if err != nil {
 		return api.Friend{}, err
 	}
-	return friendResponse(rows[0], invites, shares), nil
+	targets, err := s.placeholderTargets(ctx, userID)
+	if err != nil {
+		return api.Friend{}, err
+	}
+	f := friendResponse(rows[0], invites, shares)
+	f.Becomes = targets[friendID]
+	return f, nil
 }
 
 // splittingBudget is the user's default budget, which receives their side

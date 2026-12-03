@@ -44,7 +44,7 @@ func TestClaimingAPlaceholder(t *testing.T) {
 		Groups:  []api.GroupUpsert{{Id: trip, Name: "花蓮", Members: []uuid.UUID{hua, ming}}},
 		Invites: []api.InviteUpsert{{Id: link, FriendId: hua}}, DeleteFriends: []uuid.UUID{}, DeleteGroups: []uuid.UUID{},
 		RevokeInvites: []uuid.UUID{}, Requests: []api.FriendRequestInput{}, AcceptRequests: []uuid.UUID{},
-		DeclineRequests: []uuid.UUID{}, Shares: []api.ShareUpsert{}, RevokeShares: []uuid.UUID{}, Budgets: []api.PartyBudget{}, EditRules: []api.EditRule{},
+		DeclineRequests: []uuid.UUID{}, Shares: []api.ShareUpsert{}, RevokeShares: []uuid.UUID{}, Budgets: []api.PartyBudget{}, EditRules: []api.EditRule{}, Merges: []api.PlaceholderSetting{},
 	})
 	wantStatus(t, rec, http.StatusOK)
 	var saved api.SplittingBatchSaved

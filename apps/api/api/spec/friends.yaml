@@ -245,8 +245,13 @@ paths:
 schemas:
   Friend:
     type: object
-    required: [id, displayName, placeholder, budgetId, accountId, balance, expenseCount, invite, share, iAllow, allowsMe]
+    required: [id, displayName, placeholder, budgetId, accountId, balance, expenseCount, invite, share, iAllow, allowsMe, becomes]
     properties:
+      becomes:
+        allOf:
+          - $ref: '#/schemas/PlaceholderTarget'
+        nullable: true
+        description: Who this placeholder really is, set by its creator (M16, ADR-153), while some of it has not moved yet.
       iAllow:
         type: boolean
         description: The caller lets this friend change the expenses the caller recorded (ADR-128).
@@ -291,10 +296,73 @@ schemas:
         nullable: true
         description: The open read-only link of the caller's splitting with this friend (ADR-134).
 
+  PlaceholderTarget:
+    type: object
+    required: [userId, displayName, username, placeholder, waitingFriend, waitingGroups]
+    properties:
+      userId:
+        type: string
+        format: uuid
+      displayName:
+        type: string
+      username:
+        type: string
+        description: Empty for another placeholder of the caller's.
+      placeholder:
+        type: boolean
+      waitingFriend:
+        type: boolean
+        description: The direct expenses wait for the target to accept the friend request.
+      waitingGroups:
+        type: array
+        description: The groups whose place waits for the target to accept the invite.
+        items:
+          type: string
+
+  PlaceholderReplaced:
+    type: object
+    required: [name, expenses, net]
+    description: What a request or an invite brings, when it comes from someone who set their placeholder to the caller (ADR-153).
+    properties:
+      name:
+        type: string
+        description: What the sender called the placeholder.
+      expenses:
+        type: integer
+        format: int32
+      net:
+        type: integer
+        format: int64
+        description: "What those expenses leave the caller: paid less shares (negative: what the caller owes)."
+
+  PlaceholderSetting:
+    type: object
+    required: [friendId, username, placeholderId]
+    properties:
+      friendId:
+        type: string
+        format: uuid
+        description: The caller's placeholder.
+      username:
+        type: string
+        nullable: true
+        maxLength: 64
+        description: The registered user it is, by exact username.
+      placeholderId:
+        type: string
+        format: uuid
+        nullable: true
+        description: Or another placeholder of the caller's; both null drops the setting for what has not moved.
+
   FriendRequest:
     type: object
-    required: [userId, username, displayName, incoming, createdAt]
+    required: [userId, username, displayName, incoming, createdAt, replaces]
     properties:
+      replaces:
+        allOf:
+          - $ref: '#/schemas/PlaceholderReplaced'
+        nullable: true
+        description: An incoming request sent because the sender set their placeholder to the caller.
       userId:
         type: string
         format: uuid
@@ -570,7 +638,7 @@ schemas:
     properties:
       kind:
         type: string
-        enum: [expenses, friend_request, friend_accepted, group_invite]
+        enum: [expenses, friend_request, friend_accepted, group_invite, placeholder_set]
       text:
         type: string
         description: What happened, in words to show (zh-TW).
@@ -584,7 +652,7 @@ schemas:
         format: uuid
       kind:
         type: string
-        enum: [expenses, friend_request, friend_accepted, group_invite]
+        enum: [expenses, friend_request, friend_accepted, group_invite, placeholder_set]
       text:
         type: string
       createdAt:

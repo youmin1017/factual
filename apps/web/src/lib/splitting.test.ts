@@ -4,6 +4,11 @@ import {
   acceptLine,
   applyMemberPick,
   askedUsername,
+  becomesBlocked,
+  becomesChoices,
+  becomesHint,
+  becomesPatch,
+  becomesText,
   budgetOptions,
   budgetPatch,
   budgetText,
@@ -25,8 +30,10 @@ import {
   partyBalanceHint,
   partyBalanceText,
   partyPatch,
+  partyProblemMessage,
   partyRows,
   partyStatus,
+  pendingMerges,
   placeByKind,
   requestHint,
   requestText,
@@ -60,6 +67,7 @@ const friend = (
   share: null,
   iAllow: false,
   allowsMe: false,
+  becomes: null,
   ...extra,
 })
 const member = (userId: string, displayName: string, extra = {}) => ({
@@ -260,6 +268,7 @@ assert.deepEqual(toBatch(edited, 'me'), {
   revokeShares: [],
   budgets: [],
   editRules: [],
+  merges: [],
 })
 
 // Claim links (ADR-132): :invite marks a new one on a placeholder line, or
@@ -330,6 +339,7 @@ assert.deepEqual(
     revokeShares: [],
     budgets: [],
     editRules: [],
+    merges: [],
   },
 )
 assert.equal(
@@ -347,6 +357,7 @@ const incoming = {
   displayName: 'Amy',
   incoming: true,
   createdAt: '2026-11-20T00:00:00Z',
+  replaces: null,
 }
 const outgoing = {
   ...incoming,
@@ -412,6 +423,7 @@ assert.deepEqual(
     revokeShares: [],
     budgets: [],
     editRules: [],
+    merges: [],
   },
 )
 assert.equal(partyPatch('kind', '邀請'), '請從清單選：朋友或群組')
@@ -535,6 +547,7 @@ const kenting = partyRows(
       currency: 'TWD',
       invitedBy: '阿明',
       createdAt: '2026-11-20T00:00:00Z',
+      replaces: null,
     },
   ],
 )[0]
@@ -584,5 +597,67 @@ assert.deepEqual(
   ],
 )
 assert.deepEqual(toBatch([letJoe], 'me').friends, [])
+
+// Who a placeholder really is (M16, ADR-153): `@username` or another
+// placeholder of the caller's in the 設定為 cell; :w asks first.
+const hua = rows[2]
+assert.equal(becomesText(hua, rows), '')
+assert.equal(becomesText(rows[3], rows), '—')
+assert.match(becomesBlocked(rows[3]) ?? '', /帳號/)
+assert.match(becomesBlocked(newPartyRow('n', 'friend')) ?? '', /:w/)
+assert.equal(becomesBlocked(hua), null)
+assert.deepEqual(becomesPatch(hua, ' @ming ', rows), {
+  becomes: { username: 'ming' },
+})
+assert.deepEqual(becomesPatch(hua, '小明', rows), {
+  becomes: { placeholderId: 'ming' },
+})
+assert.deepEqual(becomesPatch(hua, '', rows), { becomes: null })
+assert.match(becomesPatch(hua, 'Joe', rows) as string, /@帳號/)
+assert.match(becomesPatch(hua, '@', rows) as string, /帳號/)
+assert.deepEqual(
+  becomesChoices(hua, rows).map((r) => r.id),
+  ['ming'],
+)
+const setHua: PartyRow = { ...hua, becomes: { username: 'ming' } }
+assert.equal(partyStatus(setHua, 'me'), 'changed')
+assert.equal(becomesText(setHua, rows), '@ming')
+assert.match(becomesHint(setHua, rows), /:w.*不能復原/)
+assert.deepEqual(pendingMerges([...rows.slice(0, 2), setHua]), ['小華 → @ming'])
+assert.deepEqual(toBatch([setHua], 'me').merges, [
+  { friendId: 'hua', username: 'ming', placeholderId: null },
+])
+assert.deepEqual(toBatch([setHua], 'me').friends, [])
+assert.match(inviteLine(setHua, ids) as string, /設定為/)
+// Saved and waiting for the target's answers.
+const waitingHua = rowFromFriend(
+  friend('hua', '小華', {
+    becomes: {
+      userId: 'u-ming',
+      displayName: '明',
+      username: 'ming',
+      placeholder: false,
+      waitingFriend: true,
+      waitingGroups: ['花蓮'],
+    },
+  }),
+)
+assert.deepEqual(waitingHua.becomes, { username: 'ming' })
+assert.equal(partyStatus(waitingHua, 'me'), 'clean')
+assert.match(becomesHint(waitingHua, rows), /接受朋友邀請.*「花蓮」/)
+const cleared: PartyRow = { ...waitingHua, becomes: null }
+assert.deepEqual(toBatch([cleared], 'me').merges, [
+  { friendId: 'hua', username: null, placeholderId: null },
+])
+assert.deepEqual(pendingMerges([cleared]), [])
+// A request sent because of a setting says what it brings.
+const bringing = partyRows([], [], 'me', [
+  { ...incoming, replaces: { name: '阿明', expenses: 2, net: -600 } },
+])[0]
+assert.match(requestHint(bringing), /「阿明」設定為你.*2 筆.*你欠對方 600/)
+assert.equal(
+  partyProblemMessage('named_twice', 'expenses name both: 11/5 民宿'),
+  '有分帳同時列了這兩位（11/5 民宿），先修改或刪除那些分帳再設定',
+)
 
 console.log('splitting: ok')

@@ -332,6 +332,11 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 	if err != nil {
 		return nil, err
 	}
+	// Placeholders set to the person they are (ADR-153).
+	merges, err := h.s.planMerges(ctx, caller, b, friends, deletedFriend, &probs)
+	if err != nil {
+		return nil, err
+	}
 	// Who may change expenses (ADR-128): a registered friend the caller
 	// lets change theirs, a group's rule set by its admin.
 	seenRule := map[uuid.UUID]bool{}
@@ -389,7 +394,9 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 	// not by the ledger's day (SetClock).
 	now := time.Now().UTC()
 	saved := api.SplittingBatchSaved{Invites: []api.CreatedLink{}, Shares: []api.CreatedLink{}}
+	var mg *merger
 	err = h.s.inTx(ctx, func(q *db.Queries) error {
+		mg = h.s.newMerger(q, caller, now)
 		creator := uuid.NullUUID{UUID: caller, Valid: true}
 		for _, f := range friendPlans {
 			if f.new {
@@ -564,9 +571,6 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 				return err
 			}
 		}
-		if len(chosen) == 0 {
-			return nil
-		}
 		for k, c := range chosen {
 			budget := uuid.NullUUID{UUID: c.id, Valid: c.id != uuid.Nil}
 			var err error
@@ -579,10 +583,26 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 				return err
 			}
 		}
+		// The settings of placeholders, and what the answers to requests and
+		// invites make ready to move (ADR-153).
+		if err := mg.apply(ctx, caller, merges); err != nil {
+			return err
+		}
+		if err := mg.answered(ctx, caller, requests); err != nil {
+			return err
+		}
+		saved.Merged = mg.moved
+		if err := mg.finish(ctx); err != nil {
+			return err
+		}
+		if len(chosen) == 0 {
+			return nil
+		}
 		// Accounts move to their budgets with opening balances (ADR-129).
 		return h.s.syncOpenings(ctx, q, caller, caller, false)
 	})
 	if err == nil {
+		mg.send(ctx)
 		var invited []invitation
 		for _, g := range groupPlans {
 			for _, id := range g.joining {
