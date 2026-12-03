@@ -92,7 +92,7 @@ const GUTTER = 28
 const STANDARD_GUTTER = 52
 const widths: Record<Column, number> = {
   date: 84,
-  account: 132,
+  account: 168,
   payee: 196,
   note: 220,
   category: 196,
@@ -567,7 +567,12 @@ export function RegisterGrid({
 
   // ---------- row commands
 
-  function openRow(at: number) {
+  /**
+   * Opens a new transaction at `at`. `o` (`below`) goes on from the line it
+   * is opened under, so it takes that line's date, as receipts of one day
+   * are typed one after another; `O`, the menu and 新增交易 date it today.
+   */
+  function openRow(at: number, below = false) {
     const near = rows.at(cursor.row)
     // Friend, group and suspense accounts move only through shared
     // expenses (ADR-106): a new row is on one of the user's own accounts.
@@ -580,11 +585,8 @@ export function RegisterGrid({
         ? say('朋友、群組和待確認付款帳戶只隨分帳變動：到分帳頁新增', 'error')
         : say('還沒有帳戶：先到「帳戶」新增一個', 'error')
     }
-    const row = newRow(
-      crypto.randomUUID(),
-      near?.date ?? isoDate(today),
-      accountId,
-    )
+    const date = below && near ? near.date : isoDate(today)
+    const row = newRow(crypto.randomUUID(), date, accountId)
     const index = Math.max(0, Math.min(at, rows.length))
     change(rows.toSpliced(index, 0, row))
     opened.current = { key: row.key, from: cursor }
@@ -2159,7 +2161,7 @@ export function RegisterGrid({
       case 's':
         return done(() => startInsertAt(cursor.row, cursor.col, true))
       case 'o':
-        return done(() => openRow(rows.length === 0 ? 0 : cursor.row + 1))
+        return done(() => openRow(rows.length === 0 ? 0 : cursor.row + 1, true))
       case 'O':
         return done(() => openRow(cursor.row))
       case 'p':
@@ -3107,6 +3109,8 @@ function RowView({
             key={c}
             data-col={col}
             className={cn(cell, 'text-muted-foreground')}
+            // A long name cut off is shown whole on hover.
+            title={ctx.accounts.get(row.accountId)?.name}
           >
             <span className="truncate">
               {ctx.accounts.get(row.accountId)?.name ?? ''}

@@ -46,6 +46,7 @@ import { amountInputValue, formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
 import { useStandardMode } from '#/lib/preferences'
 import { evalAmount, parseTsv, toTsv } from '#/lib/register'
+import { plainWords } from '#/lib/standard'
 import { cn } from '#/lib/utils'
 import {
   deleteNodes,
@@ -169,21 +170,6 @@ export type LineAction =
  * `p` act on the cursor's column. Every change waits in the page's buffer
  * until :w saves them all (ADR-109); `u` and Ctrl-r undo and redo in it.
  */
-
-/**
- * Messages name Vim's keys; standard mode says its own (ADR-155). The `:`
- * commands they name stay: standard mode has the command line too.
- */
-const PLAIN: Array<[RegExp, string]> = [
-  [/（:w 儲存，:e! 放棄）/, ''],
-  [/(^|[（，、；])u (可以)?復原/g, '$1Ctrl-Z $2復原'],
-  [/(^|[（，、；：])p (可以)?/g, '$1Ctrl-V $2'],
-  [/先用 yy 或 dd/, '先複製'],
-]
-
-function plainWords(text: string): string {
-  return PLAIN.reduce((t, [from, to]) => t.replace(from, to), text)
-}
 
 /** The `:` commands of the page, from its `?` reference. */
 const COMMANDS = commandsOf(budgetKeys)

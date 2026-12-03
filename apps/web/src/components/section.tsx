@@ -1,3 +1,9 @@
+import { useRef, useState } from 'react'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '#/components/ui/tooltip'
 import { cn } from '#/lib/utils'
 
 /** The page heading with an optional action on the right. */
@@ -24,27 +30,28 @@ export function Section({
   title,
   description,
   stacked,
-  beside,
+  brief,
   children,
 }: {
   title: string
   description?: React.ReactNode
   /** The controls under the title, the page's whole width (a wide table). */
   stacked?: boolean
-  /** The description to the right of the controls, for small controls. */
-  beside?: boolean
+  /**
+   * The title, the description on one grey line under it (all of it in a
+   * tooltip when it does not fit), then the controls: for a setting.
+   */
+  brief?: boolean
   children: React.ReactNode
 }) {
-  if (beside && !stacked) {
+  if (brief && !stacked) {
     return (
-      <section className="grid gap-x-10 gap-y-4 border-b py-8 last:border-b-0 md:grid-cols-[10rem_auto_minmax(0,1fr)] md:items-start">
-        <h2 className="font-medium md:pt-2">{title}</h2>
+      <section className="space-y-3 border-b py-6 last:border-b-0">
+        <div className="min-w-0 space-y-0.5">
+          <h2 className="font-medium">{title}</h2>
+          {description && <OneLine>{description}</OneLine>}
+        </div>
         <div className="min-w-0">{children}</div>
-        {description && (
-          <p className="max-w-prose text-sm leading-relaxed text-muted-foreground md:pt-2">
-            {description}
-          </p>
-        )}
       </section>
     )
   }
@@ -65,5 +72,34 @@ export function Section({
       </div>
       <div className="min-w-0">{children}</div>
     </section>
+  )
+}
+
+/** Grey text on one line; a tooltip shows all of it when it is cut off. */
+function OneLine({ children }: { children: React.ReactNode }) {
+  const ref = useRef<HTMLParagraphElement>(null)
+  const [open, setOpen] = useState(false)
+  return (
+    <Tooltip
+      open={open}
+      onOpenChange={(next) => {
+        const el = ref.current
+        setOpen(next && !!el && el.scrollWidth > el.clientWidth)
+      }}
+    >
+      <TooltipTrigger asChild>
+        <p
+          ref={ref}
+          className="truncate text-sm text-muted-foreground"
+          // Keyboard users reach the whole text too.
+          tabIndex={0}
+        >
+          {children}
+        </p>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-md text-sm leading-relaxed">
+        {children}
+      </TooltipContent>
+    </Tooltip>
   )
 }

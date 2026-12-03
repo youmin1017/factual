@@ -580,3 +580,94 @@ export function installmentPlan(
     },
   }
 }
+
+/** The order pasted cells are applied in: the account first, the rule before the date. */
+const pasteOrder: Array<ScheduleColumn> = [
+  'account',
+  'rule',
+  'next',
+  'payee',
+  'note',
+  'category',
+  'outflow',
+  'inflow',
+  'estimate',
+  'mode',
+]
+
+/**
+ * Lines as spreadsheet cells (ADR-155): a header row, then each line as the
+ * grid shows it, amounts as typed, so they paste into Excel and back.
+ */
+export function scheduleCells(
+  rows: Array<ScheduleRow>,
+  ctx: Context,
+  nextShown: (row: ScheduleRow) => Occurrence | null,
+): Array<Array<string>> {
+  return [
+    scheduleColumns.map((c) => scheduleLabels[c]),
+    ...rows.map((row) =>
+      scheduleColumns.map((c) =>
+        c === 'estimate'
+          ? row.estimate
+            ? scheduleLabels.estimate
+            : ''
+          : scheduleCellText(row, c, ctx, nextShown(row)),
+      ),
+    ),
+  ]
+}
+
+/**
+ * Spreadsheet lines as new schedules (ADR-155): columns by a header row of
+ * the grid's labels, else in the grid's order; each value read as typing it
+ * in its cell would be. A line with a value that cannot be read is left out
+ * and named in `problems` (1-based, counting the lines pasted).
+ */
+export function schedulesFromCells(
+  lines: Array<Array<string>>,
+  ctx: Context,
+  today: string,
+  fresh: () => ScheduleRow,
+): {
+  rows: Array<ScheduleRow>
+  problems: Array<{ line: number; message: string }>
+} {
+  const labels = new Map(
+    scheduleColumns.map((c) => [scheduleLabels[c], c] as const),
+  )
+  const head = lines[0] ?? []
+  const named = head.length > 0 && head.every((t) => labels.has(t.trim()))
+  const columns: Array<ScheduleColumn | undefined> = named
+    ? head.map((t) => labels.get(t.trim()))
+    : scheduleColumns
+  const rows: Array<ScheduleRow> = []
+  const problems: Array<{ line: number; message: string }> = []
+  ;(named ? lines.slice(1) : lines).forEach((cells, i) => {
+    let row = fresh()
+    const values = new Map<ScheduleColumn, string>()
+    cells.forEach((text, k) => {
+      const c = columns[k]
+      if (c && text.trim() !== '') values.set(c, text)
+    })
+    for (const c of pasteOrder) {
+      const text = values.get(c)
+      if (text === undefined) continue
+      if (c === 'estimate') {
+        row = { ...row, estimate: true }
+        continue
+      }
+      const patch = schedulePatch(row, c, text, ctx, today)
+      if (typeof patch === 'string') {
+        problems.push({
+          line: i + 1,
+          message: `${scheduleLabels[c]}：${patch}`,
+        })
+        return
+      }
+      row = { ...row, ...patch }
+    }
+    rows.push(row)
+  })
+  return { rows, problems }
+}

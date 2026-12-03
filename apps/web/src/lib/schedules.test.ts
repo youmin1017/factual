@@ -10,9 +10,11 @@ import {
   ruleText,
   scheduleAmountText,
   scheduleCellText,
+  scheduleCells,
   scheduleFromRow,
   schedulePatch,
   scheduleStatus,
+  schedulesFromCells,
   toScheduleInput,
   validateSchedule,
 } from './schedules.ts'
@@ -340,5 +342,50 @@ assert.match(
 assert.equal(lineAccount(autopay), 'card')
 assert.equal(managedOf(s), null)
 assert.equal(lineAccount(s), 'bank')
+
+// Copied as spreadsheet cells, with a header, and pasted back as new lines.
+{
+  let rent = newScheduleRow('r1', 'bank')
+  rent = apply(rent, 'rule', '每月 5 日')
+  rent = apply(rent, 'payee', '房東')
+  rent = apply(rent, 'category', '飲食')
+  rent = apply(rent, 'outflow', '12000')
+  rent = { ...rent, estimate: true }
+  const cells = scheduleCells([rent], ctx, (r) => nextOf(r, today))
+  assert.deepEqual(cells[0].slice(0, 3), ['週期', '下次', '收付款對象'])
+  assert.equal(cells[1][0], '每月 5 日')
+  let n = 0
+  const fresh = () => newScheduleRow(`p${++n}`, 'card')
+  const back = schedulesFromCells(cells, ctx, today, fresh)
+  assert.deepEqual(back.problems, [])
+  const [copy] = back.rows
+  assert.equal(copy.id, 'p1')
+  for (const k of [
+    'rule',
+    'start',
+    'payee',
+    'categoryId',
+    'accountId',
+    'amount',
+    'estimate',
+    'budgetMode',
+  ] as const)
+    assert.deepEqual(copy[k], rent[k], k)
+  // No header: the grid's order; a cell that cannot be read leaves its line out.
+  const loose = schedulesFromCells(
+    [
+      ['每週一', '', '健身房', '', '', '', '500'],
+      ['每月 1 日', '', '', '', '不存在'],
+    ],
+    ctx,
+    today,
+    fresh,
+  )
+  assert.equal(loose.rows.length, 1)
+  assert.equal(loose.rows[0].amount, -500)
+  assert.equal(loose.rows[0].accountId, 'card')
+  assert.equal(loose.problems[0].line, 2)
+  assert.match(loose.problems[0].message, /^類別：/)
+}
 
 console.log('schedules: ok')

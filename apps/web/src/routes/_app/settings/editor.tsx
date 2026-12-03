@@ -116,7 +116,7 @@ function EditingMode() {
   return (
     <Section
       title="編輯方式"
-      beside
+      brief
       description="電腦上的表格怎麼編輯。Vim：用 Vim 的按鍵。一般：點格子就能打字，勾選多列、按右鍵複製或刪除，改完一格就自動儲存。依裝置：有滑鼠用 Vim，觸控螢幕用一般。手機另有自己的畫面。"
     >
       <div
@@ -175,7 +175,7 @@ function AmountFormat() {
   return (
     <Section
       title="金額格式"
-      beside
+      brief
       description="金額的逗號怎麼分：顯示時，以及在格子裡輸入金額時自動加上。"
     >
       <div
@@ -250,7 +250,7 @@ function KeymapForm() {
   return (
     <Section
       title="自訂快捷鍵"
-      beside
+      brief
       description={
         <>
           用 vimrc 的寫法設定快捷鍵：
@@ -261,7 +261,7 @@ function KeymapForm() {
         </>
       }
     >
-      <form className="space-y-3 md:w-[32rem]" onSubmit={onSubmit}>
+      <form className="w-full max-w-2xl space-y-3" onSubmit={onSubmit}>
         <Textarea
           aria-label="自訂快捷鍵"
           value={text}

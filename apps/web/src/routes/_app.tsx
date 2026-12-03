@@ -261,10 +261,13 @@ function NavItem({
  * tracking accounts, each a register one click away (ADR-071). Friend and
  * group accounts (ADR-106, ADR-115) count on budget but are not the user's
  * own money: they come after the budget's own accounts, under 分帳往來,
- * which folds away as the list grows (ADR-127).
+ * which folds away as the list grows (ADR-127). Those settled (a zero
+ * balance, nothing to review) are left out, and 分帳往來 with them when
+ * all are; the one open stays.
  */
 function AccountsNav({ budget }: { budget: Budget }) {
   const { data } = useQuery(accountsQuery(budget.id))
+  const { accountId: openId } = useParams({ strict: false })
   const [sharedOpen, setSharedOpen] = useState(readSharedOpen)
   const open = (data ?? []).filter((a) => !a.closed)
   const onBudget = open.filter((a) => a.onBudget)
@@ -277,7 +280,11 @@ function AccountsNav({ budget }: { budget: Budget }) {
       // Friend and group accounts, and the suspense account of payments
       // others recorded (ADR-038).
       shared: onBudget
-        .filter((a) => splittingKind(a.kind))
+        .filter(
+          (a) =>
+            splittingKind(a.kind) &&
+            (a.balance !== 0 || a.reviewCount > 0 || a.id === openId),
+        )
         // Groups first, then friends, each by name.
         .toSorted(
           (x, y) =>
