@@ -46,7 +46,7 @@ export const splitLabels: Record<SplitColumn, string> = {
   amount: '金額',
   split: '誰付・怎麼分',
   mine: '我的份',
-  balance: '往來',
+  balance: '還欠',
   category: '類別',
   account: '帳戶',
   note: '備註',
@@ -432,13 +432,17 @@ export function runningBalances(
   return out
 }
 
-/** Every member's balance over the lines: what they are owed (negative: owe). */
+/**
+ * Every member's balance over the lines: what they are owed (negative:
+ * owe). Lines marked deleted count for nothing: they go at :w.
+ */
 export function memberBalances(
   rows: Array<SplitRow>,
   people: People,
 ): Map<string, number> {
   const out = new Map(people.members.map((m) => [m.id, 0]))
   for (const r of rows) {
+    if (r.deleted) continue
     for (const [id, n] of effectsOf(r, people) ?? [])
       out.set(id, (out.get(id) ?? 0) + n)
   }

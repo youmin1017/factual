@@ -7,11 +7,14 @@ import {
   hasLines,
   needsLines,
   owedOn,
+  owingOn,
+  owingView,
   repaidLocked,
   repaidPatch,
   repaidText,
   repaidTo,
   repaidView,
+  shownLines,
   splitCells,
   splitFooter,
   splitLineLocked,
@@ -20,6 +23,7 @@ import {
   splitLineToggles,
   splitLines,
   splitsFromCells,
+  withHidden,
 } from './split-lines.ts'
 import {
   effectOf,
@@ -386,7 +390,7 @@ assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
   r = apply(r, choicePatch(r, group, '多人付・平分'))
   r = apply(r, splitLinePatch(r, group, 'me', 'paid', '200', 0))
   let f = foot(r)
-  assert.equal(f.paid, '還差 300')
+  assert.equal(f.paid, '-300')
   assert.equal(f.paidTitle, '每個人付的加起來 200，要 500')
   assert.equal(f.paidTally, 'short')
   assert.equal(f.fix, 200)
@@ -394,6 +398,7 @@ assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
   r = apply(r, splitLinePatch(r, group, 'ming', 'paid', '300', 0))
   f = foot(r)
   assert.equal(f.paidTally, 'even')
+  assert.equal(f.paid, '500', 'adds up: the total itself')
   assert.equal(f.fix, null)
 
   let x = line({ total: 1000 })
@@ -401,7 +406,7 @@ assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
   x = apply(x, splitLinePatch(x, group, 'me', 'part', '400', 0))
   x = apply(x, splitLinePatch(x, group, 'ming', 'part', '700', 0))
   f = foot(x)
-  assert.equal(f.part, '多了 100')
+  assert.equal(f.part, '+100')
   assert.equal(f.partTitle, '每個人的份加起來 1,100，要 1,000')
   assert.equal(f.partTally, 'over')
   assert.equal(f.fix, 1100)
@@ -415,7 +420,7 @@ assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
   let pc = line({ total: 900 })
   pc = apply(pc, choicePatch(pc, group, '比例'))
   pc = apply(pc, splitLinePatch(pc, group, 'me', 'part', '60', 0))
-  assert.equal(foot(pc).part, '還差 40%')
+  assert.equal(foot(pc).part, '-40%')
 
   // Nothing adds up per member: no 合計; with a friend never.
   assert.equal(splitFooter(line(), group, 0), null)
@@ -569,13 +574,27 @@ assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
   assert.equal(typeof repaidTo(dinner, group, 'me'), 'string', 'the payer')
   assert.equal(owedOn(dinner, group, 'ming'), 300)
   assert.equal(owedOn(dinner, group, 'me'), 0)
+  const owes = owingOn([dinner], group)
+  const mingOwes = owes.get('x')?.get('ming')
+  assert.deepEqual(mingOwes, { owed: 300, repaid: 0, left: 300 })
   assert.equal(
-    repaidText(dinner, [dinner], group, 'ming', 'repaid', money),
+    repaidText(dinner, [dinner], 'ming', 'repaid', 300, money),
     '300',
   )
   assert.equal(
-    repaidView(dinner, [dinner], group, 'ming', money).hint,
+    repaidView(dinner, [dinner], group, 'ming', mingOwes, money).text,
     '欠 300',
+  )
+  assert.equal(
+    repaidView(dinner, [dinner], group, 'me', owes.get('x')?.get('me'), money)
+      .text,
+    '',
+    'the payer owed nothing',
+  )
+  assert.equal(owingView(dinner, owes, group, 0).text, '600')
+  assert.equal(
+    owingView(dinner, owes, group, 0).title,
+    '小明還欠 300、小華還欠 300',
   )
   assert.match(
     String(repaidLocked(dinner, [dinner], group, 'ming', 'account')),
@@ -607,13 +626,87 @@ assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
   assert.equal(toSplitInput(repay, group).settles, 'x')
   assert.equal(effectOf(repay, group), -300, 'what 小明 owed me comes off')
   const rows = [dinner, repay]
-  const view = repaidView(dinner, rows, group, 'ming', money)
-  assert.equal(view.amount, '已還 300')
+  const owesNow = owingOn(rows, group)
+  const view = repaidView(
+    dinner,
+    rows,
+    group,
+    'ming',
+    owesNow.get('x')?.get('ming'),
+    money,
+    new Date(2026, 11, 4),
+  )
+  assert.equal(view.text, '已還 300')
+  assert.equal(view.settled, true)
   assert.equal(view.account, '台新')
-  assert.equal(repaidText(dinner, rows, group, 'ming', 'repaid', money), '300')
+  assert.equal(owingView(dinner, owesNow, group, 0).text, '300', '小華 still')
   assert.equal(
-    repaidText(dinner, rows, group, 'ming', 'account', money),
-    '台新',
+    owingView(repay, owesNow, group, 0).text,
+    '',
+    'its amount says it',
+  )
+  assert.equal(repaidText(dinner, rows, 'ming', 'repaid', 0, money), '300')
+  assert.equal(repaidText(dinner, rows, 'ming', 'account', 0, money), '台新')
+  // Repaid on the member line: shown there, not as a line of its own
+  // (ADR-160), with its date under 日期.
+  assert.deepEqual(
+    shownLines(rows).map((r) => r.id),
+    ['x'],
+  )
+  assert.equal(view.date, '11/20')
+  assert.equal(repaidText(dinner, rows, 'ming', 'date', 0, money), '2026-11-20')
+  assert.deepEqual(
+    repaidPatch(dinner, rows, group, 'ming', 'date', '11/22', money, fresh),
+    { kind: 'update', id: 'r1', patch: { date: '2026-11-22' } },
+  )
+  assert.match(
+    String(repaidLocked(dinner, [dinner], group, 'ming', 'date')),
+    /先在/,
+  )
+  // A change to the shown lines keeps it; with its expense marked deleted
+  // (or gone) it is a line of its own again.
+  const edited = withHidden([{ ...dinner, note: '鼎泰豐' }], rows)
+  assert.deepEqual(
+    edited.map((r) => r.id),
+    ['x', 'r1'],
+  )
+  assert.deepEqual(
+    shownLines([{ ...dinner, deleted: true }, repay]).map((r) => r.id),
+    ['x', 'r1'],
+  )
+  assert.deepEqual(
+    shownLines([repay]).map((r) => r.id),
+    ['r1'],
+  )
+  // 小華 pays back on a :settle line that names no expense: settled too.
+  const settle = {
+    ...repay,
+    id: 'r9',
+    payer: 'hua',
+    settles: null,
+    accountId: 'cash',
+  }
+  const all = owingOn([...rows, settle], group)
+  assert.equal(owingView(dinner, all, group, 0).text, '已結清')
+  assert.equal(
+    repaidView(dinner, rows, group, 'hua', all.get('x')?.get('hua'), money)
+      .text,
+    '已結清',
+  )
+  // What is still owed goes on the latest expenses: a payment that names
+  // none pays off the oldest.
+  const lunch = line({ id: 'y', date: '2026-11-06', total: 300 })
+  const part = { ...settle, total: 400 }
+  const fifo = owingOn([dinner, lunch, part], group)
+  assert.equal(fifo.get('x')?.get('hua')?.left, 0)
+  assert.equal(fifo.get('y')?.get('hua')?.left, 0, '100 + 300 = 400')
+  assert.equal(fifo.get('y')?.get('ming')?.left, 100)
+  // Marked deleted, a line counts for nothing.
+  assert.equal(
+    owingOn([dinner, { ...repay, deleted: true }], group)
+      .get('x')
+      ?.get('ming')?.left,
+    300,
   )
 
   // Changed, its account named, removed.
@@ -665,10 +758,7 @@ assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
     String(repaidLocked(dinner, twice, group, 'ming', 'repaid')),
     /2 次/,
   )
-  assert.equal(
-    repaidView(dinner, twice, group, 'ming', money).amount,
-    '已還 600',
-  )
+  assert.equal(owingOn(twice, group).get('x')?.get('ming')?.repaid, 600)
   // A deleted one does not count; turned into an expense it is unlinked.
   assert.equal(
     repaidView(
@@ -676,8 +766,9 @@ assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
       [dinner, { ...repay, deleted: true }],
       group,
       'ming',
+      undefined,
       money,
-    ).amount,
+    ).account,
     '',
   )
   assert.equal(

@@ -42,7 +42,6 @@ import {
   needs,
   newSplitRow,
   rowFromExpense,
-  runningBalances,
   settleUp,
   splitCellText,
   splitColumns,
@@ -62,11 +61,14 @@ import {
   choiceText,
   hasLines,
   needsLines,
+  owingOn,
+  owingView,
   repaidLocked,
   repaidPatch,
   repaidText,
   repaidView,
   repaymentsOf,
+  shownLines,
   splitCells,
   splitFooter,
   splitLineLocked,
@@ -75,6 +77,7 @@ import {
   splitLineToggles,
   splitLines,
   splitsFromCells,
+  withHidden,
 } from '#/lib/split-lines'
 import { plainWords, rebaseLines } from '#/lib/standard'
 import { cn } from '#/lib/utils'
@@ -92,6 +95,7 @@ import type {
   SplitRowStatus,
 } from '#/lib/split'
 import type {
+  OwingView,
   RepaidField,
   RepaidView,
   SplitFooterView,
@@ -118,13 +122,14 @@ const widths: Record<SplitColumn, number> = {
   mine: 88,
   balance: 96,
   category: 120,
-  account: 104,
+  account: 144,
   note: 120,
 }
 const stretch: Partial<Record<SplitColumn, number>> = {
   description: 0.35,
   category: 0.15,
-  note: 0.5,
+  account: 0.15,
+  note: 0.35,
 }
 const amountColumns: ReadonlySet<SplitColumn> = new Set([
   'amount',
@@ -208,7 +213,7 @@ const DRAFT_VERSION = 3
 type LineField = SplitLineField | RepaidField
 
 function isRepaid(field: LineField): field is RepaidField {
-  return field === 'repaid' || field === 'account'
+  return field === 'repaid' || field === 'account' || field === 'date'
 }
 
 interface Draft {
@@ -313,9 +318,15 @@ export function ExpenseGrid({
   const standard = useStandardMode()
   const layout = layoutOf(room, standard ? STANDARD_GUTTER : GUTTER)
   const columns = splitColumns
-  const [rows, setRows] = useState<Array<SplitRow>>(() =>
+  /** Every line, the repayments shown on their expense's member lines included. */
+  const [all, setAll] = useState<Array<SplitRow>>(() =>
     initialRows(expenses, readDraft(key), people),
   )
+  /**
+   * The grid's lines: a repayment typed on an expense's member line is
+   * shown there, not as a line of its own (ADR-160).
+   */
+  const rows = shownLines(all)
   const [cursor, setCursor] = useState(() => ({
     row: Math.max(0, rows.length - 1),
     col: 0,
@@ -368,16 +379,32 @@ export function ExpenseGrid({
   /** The text the last copy put on the clipboard, to paste the lines themselves. */
   const copiedText = useRef('')
   /** The rows as they are now, for a save that ends later. */
-  const latest = useRef(rows)
+  const latest = useRef(all)
   /** Expenses deleted on the server, whose ids cannot be saved again. */
   const gone = useRef(new Set<string>())
 
   const now = new Date()
   const today = isoDate(now)
-  const states: Array<SplitRowStatus> = rows.map((r) => splitStatus(r, people))
-  const dirty = states.filter((s) => s !== 'clean').length
-  const balances = runningBalances(rows, people)
-  const balance = rows.reduce((sum, r) => sum + (effectOf(r, people) ?? 0), 0)
+  const allStates: Array<SplitRowStatus> = all.map((r) =>
+    splitStatus(r, people),
+  )
+  const dirty = allStates.filter((s) => s !== 'clean').length
+  /** Expenses whose repayments on their member lines are not saved. */
+  const repaidDirty = new Set(
+    all.flatMap((r, i) =>
+      r.settles && allStates[i] !== 'clean' ? [r.settles] : [],
+    ),
+  )
+  const states: Array<SplitRowStatus> = rows.map((r) => {
+    const s = splitStatus(r, people)
+    return s === 'clean' && repaidDirty.has(r.id) ? 'changed' : s
+  })
+  /** What each member still owes on each expense (還欠, ADR-159). */
+  const owing = owingOn(all, people)
+  const balance = all.reduce(
+    (sum, r) => sum + (r.deleted ? 0 : (effectOf(r, people) ?? 0)),
+    0,
+  )
   const current = rows.at(cursor.row)
   const column = columns[cursor.col]
   const selection: Range | null =
@@ -393,9 +420,9 @@ export function ExpenseGrid({
   }, [mode, dirty, standard])
   useEffect(() => () => setEditorStatus(null), [])
   useEffect(() => {
-    const unsaved = rows.some((r) => splitStatus(r, people) !== 'clean')
-    writeDraft(key, unsaved ? rows : null, people)
-  }, [key, rows, people])
+    const unsaved = all.some((r) => splitStatus(r, people) !== 'clean')
+    writeDraft(key, unsaved ? all : null, people)
+  }, [key, all, people])
   useEffect(() => {
     if (mode === 'normal' && !help)
       gridRef.current?.focus({ preventScroll: true })
@@ -408,8 +435,8 @@ export function ExpenseGrid({
     return () => observer.disconnect()
   }, [])
   useEffect(() => {
-    latest.current = rows
-  }, [rows])
+    latest.current = all
+  }, [all])
   const memberCount = people.members.length
   /** Whether an expense's member lines are shown: opened, and it has them. */
   const linesOpen = (row: SplitRow) =>
@@ -448,11 +475,11 @@ export function ExpenseGrid({
   useEffect(() => {
     if (!standard || saving || mode === 'command' || readOnly) return
     const except = mode === 'insert' ? (current?.id ?? null) : null
-    const waiting = rows.filter(
-      (r, i) => states[i] !== 'clean' && r.id !== except,
+    const waiting = all.filter(
+      (r, i) => allStates[i] !== 'clean' && r.id !== except,
     )
     if (waiting.length === 0) return
-    const signature = JSON.stringify([waiting, rows.map((r) => r.id)])
+    const signature = JSON.stringify([waiting, all.map((r) => r.id)])
     if (signature === tried.current) return
     tried.current = signature
     void save(except)
@@ -460,11 +487,17 @@ export function ExpenseGrid({
 
   // ---------- buffer changes
 
+  /** The shown lines changed, as one undo step; the hidden repayments kept. */
   function change(next: Array<SplitRow>) {
-    history.current.undo.push(rows)
+    changeAll(withHidden(next, all))
+  }
+
+  /** Every line changed, as one undo step. */
+  function changeAll(next: Array<SplitRow>) {
+    history.current.undo.push(all)
     if (history.current.undo.length > 200) history.current.undo.shift()
     history.current.redo = []
-    setRows(next)
+    setAll(next)
   }
 
   function clearProblems(ids: Iterable<string>) {
@@ -479,7 +512,7 @@ export function ExpenseGrid({
     ids: Array<string>,
     patchOf: (row: SplitRow) => Partial<SplitRow> | null,
   ): number {
-    let next = rows
+    let next = all
     const changed: Array<string> = []
     for (const id of ids) {
       const i = next.findIndex((r) => r.id === id)
@@ -492,7 +525,7 @@ export function ExpenseGrid({
       changed.push(id)
     }
     if (changed.length === 0) return 0
-    change(next)
+    changeAll(next)
     clearProblems(changed)
     return changed.length
   }
@@ -503,7 +536,7 @@ export function ExpenseGrid({
    * under a new id: the server keeps the deleted one's.
    */
   function rebase(step: Array<SplitRow>): Array<SplitRow> {
-    return rebaseLines(step, rows).map((r) =>
+    return rebaseLines(step, all).map((r) =>
       !r.base && gone.current.has(r.id) ? { ...r, id: crypto.randomUUID() } : r,
     )
   }
@@ -511,21 +544,21 @@ export function ExpenseGrid({
   function undo() {
     const prev = history.current.undo.pop()
     if (!prev) return say('已經是最早的狀態')
-    history.current.redo.push(rows)
+    history.current.redo.push(all)
     const back = standard ? rebase(prev) : prev
     if (standard) say('已復原')
-    setRows(back)
-    setCursor((c) => ({ ...c, row: clamp(c.row, back.length) }))
+    setAll(back)
+    setCursor((c) => ({ ...c, row: clamp(c.row, shownLines(back).length) }))
   }
 
   function redo() {
     const next = history.current.redo.pop()
     if (!next) return say('已經是最新的狀態')
-    history.current.undo.push(rows)
+    history.current.undo.push(all)
     const forth = standard ? rebase(next) : next
     if (standard) say('已重做')
-    setRows(forth)
-    setCursor((c) => ({ ...c, row: clamp(c.row, forth.length) }))
+    setAll(forth)
+    setCursor((c) => ({ ...c, row: clamp(c.row, shownLines(forth).length) }))
   }
 
   function say(text: string, tone: Message['tone'] = 'info') {
@@ -683,7 +716,7 @@ export function ExpenseGrid({
    */
   function settle() {
     if (locked()) return
-    const transfers = settleUp(memberBalances(rows, people), people)
+    const transfers = settleUp(memberBalances(all, people), people)
     if (transfers.length === 0) return say('目前已結清，不用還款')
     const money = (n: number) => formatAmount(n, ctx.minorUnits)
     const lines = transfers.map((t): SplitRow => ({
@@ -728,7 +761,7 @@ export function ExpenseGrid({
     if (current.total || current.note) return false
     history.current.undo.pop()
     const next = rows.filter((r) => r.id !== o.id)
-    setRows(next)
+    setAll(withHidden(next, all))
     setCursor({ row: clamp(o.from.row, next.length), col: o.from.col })
     setMode('normal')
     say('已取消新增')
@@ -979,9 +1012,9 @@ export function ExpenseGrid({
         : '這筆分帳已標記刪除，按 u 復原或 dd 取消'
     if (col === 'mine') return '我的份是從金額和怎麼分算出來的'
     if (col === 'balance')
-      return friendName
-        ? `往來是到這一筆為止 ${friendName} 欠我（負的是我欠）多少`
-        : '往來是到這一筆為止群組欠我（負的是我欠群組）多少'
+      return row.settlement
+        ? '還款沒有還欠：金額就是它還了多少'
+        : '還欠是算出來的：這一筆還有多少沒還；展開看每個人，在成員列填已還'
     const need = needs(row, people)
     if (col === 'account' && !need.account)
       return row.settlement
@@ -1079,7 +1112,7 @@ export function ExpenseGrid({
 
   /**
    * The member line's field under a column: 金額 is what they paid (several
-   * paid, or a friend's parts), 誰付・怎麼分 their part, 往來 what they have
+   * paid, or a friend's parts), 誰付・怎麼分 their part, 還欠 what they have
    * paid back of it and 帳戶 that repayment's account (ADR-158).
    */
   function lineField(col: SplitColumn): LineField | null {
@@ -1087,6 +1120,7 @@ export function ExpenseGrid({
     if (col === 'split') return 'part'
     if (col === 'balance') return 'repaid'
     if (col === 'account') return 'account'
+    if (col === 'date') return 'date'
     return null
   }
 
@@ -1096,9 +1130,9 @@ export function ExpenseGrid({
     member: string,
     field: RepaidField,
   ): string | null {
-    const reason = repaidLocked(row, rows, people, member, field)
+    const reason = repaidLocked(row, all, people, member, field)
     if (reason) return reason
-    const paid = repaymentsOf(rows, row.id, member).at(0)
+    const paid = repaymentsOf(all, row.id, member).at(0)
     return paid ? lineLocked(paid, people) : null
   }
 
@@ -1118,7 +1152,7 @@ export function ExpenseGrid({
       say(blocked, 'error')
       return false
     }
-    const result = repaidPatch(row, rows, people, member, field, text, ctx, {
+    const result = repaidPatch(row, all, people, member, field, text, ctx, {
       id: crypto.randomUUID(),
       date: today,
       accountId: defaultAccount(),
@@ -1133,11 +1167,11 @@ export function ExpenseGrid({
         setMessage(null)
         return true
       case 'add': {
-        change([...rows, result.row])
+        changeAll([...all, result.row])
         const what = `${choiceText(result.row, people)} ${money(result.row.total)}`
         tell(
-          `已加入還款：${what}（日期今天，在最後一列，日期可以再改）；:w 儲存`,
-          `已加入還款：${what}（日期今天，在最後一列，日期可以再改）`,
+          `已加入還款：${what}（日期今天，在這一列的日期欄可以改）；:w 儲存`,
+          `已加入還款：${what}（日期今天，在這一列的日期欄可以改）`,
         )
         return true
       }
@@ -1146,14 +1180,12 @@ export function ExpenseGrid({
         setMessage(null)
         return true
       case 'remove': {
-        const target = rows.find((r) => r.id === result.id)
+        const target = all.find((r) => r.id === result.id)
         if (!target) return true
-        change(
+        changeAll(
           target.base
-            ? rows.map((r) =>
-                r.id === target.id ? { ...r, deleted: true } : r,
-              )
-            : rows.filter((r) => r.id !== target.id),
+            ? all.map((r) => (r.id === target.id ? { ...r, deleted: true } : r))
+            : all.filter((r) => r.id !== target.id),
         )
         clearProblems([target.id])
         tell(
@@ -1178,13 +1210,14 @@ export function ExpenseGrid({
     const id = people.members[member]?.id
     if (!field || !id)
       return say(
-        '成員列能改「誰付・怎麼分」欄的分攤、「金額」欄的付了多少、「往來」欄的已還和「帳戶」欄的還款帳戶',
+        '成員列能改「誰付・怎麼分」欄的分攤、「金額」欄的付了多少、「還欠」欄的已還、「帳戶」和「日期」欄的還款帳戶和日期',
         'error',
       )
     if (isRepaid(field)) {
       const blocked = repaidBlocked(row, id, field)
       if (blocked) return say(blocked, 'error')
-      setEdit(clear ? '' : repaidText(row, rows, people, id, field, ctx))
+      const left = owing.get(row.id)?.get(id)?.left ?? 0
+      setEdit(clear ? '' : repaidText(row, all, id, field, left, ctx))
       setPick(0)
       setNavigated(false)
       setBulk(false)
@@ -1232,7 +1265,7 @@ export function ExpenseGrid({
       : subLine === null
         ? cellText(current, column)
         : member && column === 'account'
-          ? repaidText(current, rows, people, member, 'account', ctx)
+          ? repaidText(current, all, member, 'account', 0, ctx)
           : null
     const pickFrom = (list: Array<Suggestion>) =>
       rankCell(list, edit, own, (o) => o.value)
@@ -1395,9 +1428,9 @@ export function ExpenseGrid({
     held: Map<string, SplitProblem> = new Map(),
   ): Promise<boolean> {
     const found = new Map<string, SplitProblem>(held)
-    for (const [i, row] of rows.entries()) {
+    for (const [i, row] of all.entries()) {
       if (row.id === except || found.has(row.id)) continue
-      if (states[i] === 'clean') continue
+      if (allStates[i] === 'clean') continue
       const p = validateSplit(row, ctx, people)
       if (p) found.set(row.id, p)
     }
@@ -1406,23 +1439,24 @@ export function ExpenseGrid({
       if (!standard) return false
     }
     const holds = (id: string) => id === except || found.has(id)
-    const unsaved = new Set(rows.filter((r) => !r.base).map((r) => r.id))
-    const present = new Set(rows.map((r) => r.id))
+    const unsaved = new Set(all.filter((r) => !r.base).map((r) => r.id))
+    const present = new Set(all.map((r) => r.id))
     // A repayment waits for its expense while that is new and waits too;
     // one whose expense was removed unsaved repays nothing (ADR-158).
     const waits = (r: SplitRow) =>
       holds(r.id) ||
       (r.settles !== null && unsaved.has(r.settles) && holds(r.settles))
-    const upserts = rows
+    const upserts = all
       .filter(
-        (r, i) => !waits(r) && (states[i] === 'new' || states[i] === 'changed'),
+        (r, i) =>
+          !waits(r) && (allStates[i] === 'new' || allStates[i] === 'changed'),
       )
       .map((r) => {
         const input = toSplitInput(r, people)
         if (input.settles && !present.has(input.settles)) delete input.settles
         return input
       })
-    const deletes = rows
+    const deletes = all
       .filter((r) => !waits(r) && r.deleted && r.base)
       .map((r) => r.id)
     if (upserts.length === 0 && deletes.length === 0) {
@@ -1432,8 +1466,8 @@ export function ExpenseGrid({
     }
     // What was sent, to tell it from what changed while it was out.
     const sent = new Map(
-      rows
-        .filter((r, i) => !waits(r) && states[i] !== 'clean')
+      all
+        .filter((r, i) => !waits(r) && allStates[i] !== 'clean')
         .map((r) => [r.id, JSON.stringify(r)]),
     )
     setSaving(true)
@@ -1491,12 +1525,13 @@ export function ExpenseGrid({
           },
           people,
         )
-        setRows(next)
+        setAll(next)
         setProblems(found)
         setCursor((c) => {
-          const at = lines[c.row]?.id
-          const i = next.findIndex((r) => r.id === at)
-          return { ...c, row: i >= 0 ? i : clamp(c.row, next.length) }
+          const at = shownLines(lines)[c.row]?.id
+          const shown = shownLines(next)
+          const i = shown.findIndex((r) => r.id === at)
+          return { ...c, row: i >= 0 ? i : clamp(c.row, shown.length) }
         })
         setSavedAt(Date.now())
         return true
@@ -1504,9 +1539,9 @@ export function ExpenseGrid({
       const next = fresh.map((x) => rowFromExpense(x, people))
       writeDraft(key, null, people)
       history.current = { undo: [], redo: [] }
-      setRows(next)
+      setAll(next)
       setProblems(new Map())
-      setCursor((c) => ({ ...c, row: clamp(c.row, next.length) }))
+      setCursor((c) => ({ ...c, row: clamp(c.row, shownLines(next).length) }))
       say(`已儲存：${data.upserted} 筆新增或修改，${data.deleted} 筆刪除`)
       return true
     } catch {
@@ -1519,8 +1554,8 @@ export function ExpenseGrid({
 
   function reportProblems(found: Map<string, SplitProblem>): false {
     setProblems(found)
-    const first = rows.findIndex((r) => found.has(r.id))
-    const p = found.get(rows[first]?.id ?? '')
+    const first = rows.findIndex((r) => problemOf(r, found))
+    const p = rows.at(first) && problemOf(rows[first], found)
     // Standard mode saved by itself: the problem stays on its line, the
     // cursor where the user went.
     if (standard) {
@@ -1538,13 +1573,30 @@ export function ExpenseGrid({
     return false
   }
 
+  /**
+   * A line's problem, or one of the repayments shown on its member lines
+   * (ADR-160), which have no line of their own to show it.
+   */
+  function problemOf(
+    row: SplitRow,
+    from: Map<string, SplitProblem> = problems,
+  ): SplitProblem | undefined {
+    const own = from.get(row.id)
+    if (own) return own
+    for (const r of all) {
+      const p = r.settles === row.id ? from.get(r.id) : undefined
+      if (p) return { field: null, message: `已還的還款：${p.message}` }
+    }
+    return undefined
+  }
+
   function discard() {
     if (locked()) return
     const fresh = expenses.map((x) => rowFromExpense(x, people))
     writeDraft(key, null, people)
-    change(fresh)
+    changeAll(fresh)
     setProblems(new Map())
-    setCursor((c) => ({ ...c, row: clamp(c.row, fresh.length) }))
+    setCursor((c) => ({ ...c, row: clamp(c.row, shownLines(fresh).length) }))
     say('已放棄所有未儲存的變更（u 可以復原）')
   }
 
@@ -2234,7 +2286,7 @@ export function ExpenseGrid({
   // ---------- render
 
   const options = suggestions()
-  const problem = current ? problems.get(current.id) : undefined
+  const problem = current ? problemOf(current) : undefined
   const cursorLine =
     current && !current.deleted
       ? describeLine(current, people, ctx.minorUnits)
@@ -2265,7 +2317,7 @@ export function ExpenseGrid({
         </p>
       ) : (
         <GroupSummary
-          rows={rows}
+          rows={all}
           people={people}
           minorUnits={ctx.minorUnits}
           unsaved={dirty > 0}
@@ -2461,9 +2513,10 @@ export function ExpenseGrid({
                             view={l}
                             repaid={repaidView(
                               row,
-                              rows,
+                              all,
                               people,
                               l.member,
+                              owing.get(row.id)?.get(l.member),
                               ctx,
                             )}
                             top={topOf(index) + (k + 1) * ROW_HEIGHT}
@@ -2508,10 +2561,10 @@ export function ExpenseGrid({
                       }}
                       layout={layout}
                       state={states[index]}
-                      problem={problems.get(row.id)}
+                      problem={problemOf(row)}
                       ctx={ctx}
                       people={people}
-                      balance={balances[index]}
+                      owing={owingView(row, owing, people, ctx.minorUnits)}
                       now={now}
                       ticked={standard ? ticked.has(row.id) : null}
                       onTick={(shift) => {
@@ -2663,7 +2716,7 @@ function ExpenseLine({
   problem,
   ctx,
   people,
-  balance,
+  owing,
   now,
   ticked,
   onTick,
@@ -2681,8 +2734,8 @@ function ExpenseLine({
   problem: SplitProblem | undefined
   ctx: Context
   people: People
-  /** The friend or group account's balance after this line. */
-  balance: number
+  /** What is still owed on it (還欠, ADR-159). */
+  owing: OwingView
   now: Date
   /** Standard mode's tick box: whether it is ticked; null in Vim mode. */
   ticked: boolean | null
@@ -2818,16 +2871,15 @@ function ExpenseLine({
             className={cn(
               cell,
               'amount justify-end',
-              row.deleted
-                ? muted
-                : balance > 0
-                  ? 'text-positive'
-                  : balance < 0
-                    ? 'amount-negative'
-                    : muted,
+              owing.settled
+                ? 'text-positive'
+                : row.settlement
+                  ? muted
+                  : 'text-foreground',
             )}
+            title={owing.title || undefined}
           >
-            {row.deleted ? '' : money(balance)}
+            {owing.text}
           </span>
         )
       case 'category':
@@ -3052,7 +3104,11 @@ function MemberLine({
             c === 'split' && 'amount text-foreground',
             c === 'amount' && 'amount justify-end text-foreground',
             c === 'mine' && 'amount justify-end',
-            c === 'balance' && 'amount justify-end text-positive',
+            c === 'balance' &&
+              cn(
+                'amount justify-end',
+                repaid.settled ? 'text-positive' : 'text-foreground',
+              ),
           )}
           title={c === 'balance' && repaid.title ? repaid.title : undefined}
         >
@@ -3070,11 +3126,11 @@ function MemberLine({
           ) : c === 'mine' ? (
             view.showShare && view.share
           ) : c === 'balance' ? (
-            repaid.amount || (
-              <span className="text-muted-foreground/50">{repaid.hint}</span>
-            )
+            repaid.text
           ) : c === 'account' ? (
             <span className="truncate">{repaid.account}</span>
+          ) : c === 'date' ? (
+            <span className="truncate font-mono">{repaid.date}</span>
           ) : (
             ''
           )}

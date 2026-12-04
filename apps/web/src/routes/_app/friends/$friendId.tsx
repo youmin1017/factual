@@ -125,7 +125,8 @@ function FriendPage() {
               <>
                 一起付的花費和還款。我的份記進「{budget.name}
                 」的類別，往來帳戶記著誰欠誰。每筆的箭頭
-                {standard ? '' : '（za）'}展開每個人付了多少、分攤多少。
+                {standard ? '' : '（za）'}
+                展開每個人付了多少、分攤多少、還欠多少（在那裡填已還）。
                 {friend.placeholder &&
                   ` ${friend.displayName} 還沒有帳號，只有你看得到這些分帳。`}
               </>

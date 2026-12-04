@@ -1,8 +1,9 @@
 import { amountInputValue, formatAmount } from './money.ts'
-import { evalAmount } from './register.ts'
+import { evalAmount, formatDate } from './register.ts'
 import {
   derivedSplitColumns,
   effectsOf,
+  memberBalances,
   nameOf,
   needs,
   newSplitRow,
@@ -35,10 +36,11 @@ import type { People, SplitColumn, SplitMethod, SplitRow } from './split.ts'
 // line may be typed: the friend's sets the caller's to the rest of the
 // total, or of 100%.
 // Whether the parts add up is checked at :w (validateSplit), as any other
-// problem. Under 往來 and 帳戶 a member line also says what that member has
-// paid back of it (已還, ADR-158): a settlement of its own, linked to the
-// expense, which typing there adds, changes or removes. Pure, tested with
-// node.
+// problem. Under 還欠, 帳戶 and 日期 a member line also says what that
+// member still owes on it and what they paid back of it (已還, ADR-158,
+// ADR-159): a settlement of its own, linked to the expense, which typing
+// there adds, changes or removes, and which is shown there rather than as
+// a line of its own (ADR-160). Pure, tested with node.
 
 /** A member line's editable cells: what they paid, their part. */
 export type SplitLineField = 'paid' | 'part'
@@ -550,7 +552,7 @@ export type Tally = 'short' | 'over' | 'even' | null
  * only; a total the parts say is offered in the expense's 金額 cell.
  */
 export interface SplitFooterView {
-  /** What each paid, against the total (還差 300); empty when one paid it all. */
+  /** What each paid, against the total (-300, +100, or the total when it adds up); empty when one paid it all. */
   paid: string
   paidTally: Tally
   /** The sums behind `paid`, for its tooltip. */
@@ -583,7 +585,8 @@ export function splitFooter(
   const sum = (r: Record<string, number>) =>
     Object.values(r).reduce((a, n) => a + n, 0)
   const money = (n: number) => formatAmount(n, minorUnits)
-  // Short enough for its column (還差 1,850); the sums in the tooltip.
+  // Short enough for its column (-1,850, +100, or the sum itself when it
+  // adds up); the sums in the tooltip.
   type Shown = [string, Tally, string]
   const tally = (
     have: number,
@@ -594,10 +597,10 @@ export function splitFooter(
     const title = `${of}加起來 ${show(have)}`
     if (want === null) return [show(have), null, title]
     const against = `${title}，要 ${show(want)}`
-    if (have === want) return ['剛好', 'even', against]
+    if (have === want) return [show(have), 'even', against]
     return have < want
-      ? [`還差 ${show(want - have)}`, 'short', against]
-      : [`多了 ${show(have - want)}`, 'over', against]
+      ? [`-${show(want - have)}`, 'short', against]
+      : [`+${show(have - want)}`, 'over', against]
   }
   const none: Shown = ['', null, '']
   const total = totalOf(row, people)
@@ -639,8 +642,48 @@ export function splitFooter(
 
 // ---------- paid back on the expense (ADR-158)
 
-/** A member line's cells for what was paid back: 已還 under 往來, its account under 帳戶. */
-export type RepaidField = 'repaid' | 'account'
+/**
+ * A member line's cells for what was paid back: 已還 under 還欠, its account
+ * under 帳戶, its date under 日期.
+ */
+export type RepaidField = 'repaid' | 'account' | 'date'
+
+/**
+ * Whether a line is a repayment shown on its expense's member line rather
+ * than as a line of its own (ADR-160): it names an expense that is there
+ * and not marked deleted.
+ */
+function onItsExpense(row: SplitRow, live: ReadonlySet<string>): boolean {
+  return row.settlement && row.settles !== null && live.has(row.settles)
+}
+
+function liveExpenses(all: Array<SplitRow>): Set<string> {
+  return new Set(
+    all.filter((r) => !r.settlement && !r.deleted).map((r) => r.id),
+  )
+}
+
+/** The lines of the page's grid: all of them but the repayments shown on their expense. */
+export function shownLines(all: Array<SplitRow>): Array<SplitRow> {
+  const live = liveExpenses(all)
+  return all.filter((r) => !onItsExpense(r, live))
+}
+
+/**
+ * The page's lines after a change to the shown ones (`next`): the
+ * repayments shown on their expense kept, after them.
+ */
+export function withHidden(
+  next: Array<SplitRow>,
+  all: Array<SplitRow>,
+): Array<SplitRow> {
+  const live = liveExpenses(all)
+  const ids = new Set(next.map((r) => r.id))
+  return [
+    ...next,
+    ...all.filter((r) => onItsExpense(r, live) && !ids.has(r.id)),
+  ]
+}
 
 /**
  * Whom `member` pays back on an expense: the one who paid it (with a
@@ -685,14 +728,102 @@ export function owedOn(row: SplitRow, people: People, member: string): number {
   return n < 0 ? -n : 0
 }
 
-/** What a member line shows of what was paid back. */
+/** What a member still owes on an expense (ADR-159). */
+export interface Owing {
+  /** Their share less what they paid. */
+  owed: number
+  /** Paid back on the expense's line (已還). */
+  repaid: number
+  /** Still owed: what is left of `owed`, as far as their balance says they still owe. */
+  left: number
+}
+
+/**
+ * What each member still owes on each expense, by expense id and member
+ * (ADR-159). A member's balance over the lines is what they still owe in
+ * all; it is laid on their latest expenses first, each up to what is left
+ * of it after what was paid back on its line, so a repayment that names no
+ * expense (:settle) pays off the oldest. Lines marked deleted count for
+ * nothing.
+ */
+export function owingOn(
+  rows: Array<SplitRow>,
+  people: People,
+): Map<string, Map<string, Owing>> {
+  const live = rows.filter((r) => !r.deleted)
+  const balances = memberBalances(live, people)
+  const out = new Map<string, Map<string, Owing>>()
+  const latest = live
+    .map((r, i) => ({ r, i }))
+    .filter(({ r }) => !r.settlement)
+    .toSorted((a, b) => b.r.date.localeCompare(a.r.date) || b.i - a.i)
+  for (const [member, balance] of balances) {
+    let due = Math.max(0, -balance)
+    for (const { r } of latest) {
+      const owed = owedOn(r, people, member)
+      if (owed === 0) continue
+      const repaid = repaymentsOf(live, r.id, member).reduce(
+        (a, x) => a + (x.total ?? 0),
+        0,
+      )
+      const left = Math.min(Math.max(0, owed - repaid), due)
+      due -= left
+      const of = out.get(r.id) ?? new Map<string, Owing>()
+      of.set(member, { owed, repaid, left })
+      out.set(r.id, of)
+    }
+  }
+  return out
+}
+
+/** What a line's 還欠 cell shows. */
+export interface OwingView {
+  text: string
+  /** Nothing left to pay: 已結清, 已還 300. */
+  settled: boolean
+  /** Who still owes what, for the tooltip. */
+  title: string
+}
+
+/**
+ * An expense's or a settlement's 還欠 cell: an expense says what is still
+ * owed on it in all (已結清 once nothing is; empty when nobody owed
+ * anything); a settlement's is empty, its amount says what it pays off.
+ */
+export function owingView(
+  row: SplitRow,
+  owing: Map<string, Map<string, Owing>>,
+  people: People,
+  minorUnits: number,
+): OwingView {
+  const money = (n: number) => formatAmount(n, minorUnits)
+  if (row.deleted) return { text: '', settled: false, title: '' }
+  // A settlement's amount already says what it pays off.
+  if (row.settlement) return { text: '', settled: false, title: '' }
+  const of = [...(owing.get(row.id) ?? new Map<string, Owing>())]
+  if (of.length === 0) return { text: '', settled: false, title: '' }
+  const left = of.reduce((a, [, o]) => a + o.left, 0)
+  const who = of.filter(([, o]) => o.left > 0)
+  return left === 0
+    ? { text: '已結清', settled: true, title: '這一筆大家都還清了' }
+    : {
+        text: money(left),
+        settled: false,
+        title: who
+          .map(([id, o]) => `${nameOf(people, id)}還欠 ${money(o.left)}`)
+          .join('、'),
+      }
+}
+
+/** What a member line shows of what they owe and paid back. */
 export interface RepaidView {
-  /** 已還 300, or empty. */
-  amount: string
+  /** 欠 300 while they still owe, else 已還 300 or 已結清; empty when they owed nothing. */
+  text: string
+  settled: boolean
   /** The caller's account the money went into or out of, when it went through them. */
   account: string
-  /** What the empty 已還 cell says, muted: 欠 300 while they owe. */
-  hint: string
+  /** When they paid it back. */
+  date: string
   /** The repayments' dates, for the tooltip. */
   title: string
 }
@@ -702,13 +833,12 @@ export function repaidView(
   rows: Array<SplitRow>,
   people: People,
   member: string,
+  owing: Owing | undefined,
   ctx: Context,
+  now: Date = new Date(),
 ): RepaidView {
   const money = (n: number) => formatAmount(n, ctx.minorUnits)
   const paid = repaymentsOf(rows, row.id, member)
-  const sum = paid.reduce((a, r) => a + (r.total ?? 0), 0)
-  const owed = owedOn(row, people, member)
-  const ok = typeof repaidTo(row, people, member) !== 'string'
   const accounts = [
     ...new Set(
       paid.flatMap((r) =>
@@ -718,11 +848,21 @@ export function repaidView(
       ),
     ),
   ]
-  return {
-    amount: paid.length > 0 ? `已還 ${money(sum)}` : '',
+  const title = paid
+    .map((r) => `${r.date} 還 ${money(r.total ?? 0)}`)
+    .join('\n')
+  const base = {
     account: accounts.join('、'),
-    hint: !ok ? '' : owed > 0 ? `欠 ${money(owed)}` : '已還',
-    title: paid.map((r) => `${r.date} 還 ${money(r.total ?? 0)}`).join('\n'),
+    date: [...new Set(paid.map((r) => formatDate(r.date, now)))].join('、'),
+    title,
+  }
+  if (!owing) return { ...base, text: '', settled: false }
+  if (owing.left > 0)
+    return { ...base, text: `欠 ${money(owing.left)}`, settled: false }
+  return {
+    ...base,
+    text: owing.repaid > 0 ? `已還 ${money(owing.repaid)}` : '已結清',
+    settled: true,
   }
 }
 
@@ -739,31 +879,36 @@ export function repaidLocked(
   const paid = repaymentsOf(rows, row.id, member)
   if (paid.length > 1)
     return `${nameOf(people, member)}這一筆還了 ${paid.length} 次，請到那幾筆還款修改`
+  if (field === 'date' && paid.length === 0)
+    return '先在「還欠」欄填已還多少，再改日期'
   if (field === 'account') {
-    if (paid.length === 0) return '先在「往來」欄填已還多少，再選帳戶'
+    if (paid.length === 0) return '先在「還欠」欄填已還多少，再選帳戶'
     if (!needs(paid[0], people).account) return '這筆還款沒有經過我，不用填帳戶'
   }
   return null
 }
 
-/** The text a 已還 or account cell starts with: the amount owed while nothing is paid back. */
+/**
+ * The text a 已還 or account cell starts with: what was paid back on the
+ * line, else what is still owed (`left`, owingOn).
+ */
 export function repaidText(
   row: SplitRow,
   rows: Array<SplitRow>,
-  people: People,
   member: string,
   field: RepaidField,
+  left: number,
   ctx: Context,
 ): string {
   const paid = repaymentsOf(rows, row.id, member).at(0)
+  if (field === 'date') return paid?.date ?? ''
   if (field === 'account')
     return paid?.accountId ? (ctx.accounts.get(paid.accountId)?.name ?? '') : ''
   if (paid)
     return paid.total === null
       ? ''
       : amountInputValue(paid.total, ctx.minorUnits)
-  const owed = owedOn(row, people, member)
-  return owed > 0 ? amountInputValue(owed, ctx.minorUnits) : ''
+  return left > 0 ? amountInputValue(left, ctx.minorUnits) : ''
 }
 
 /** What typing in a 已還 or account cell does to the lines. */
@@ -796,8 +941,21 @@ export function repaidPatch(
   if (typeof to === 'string') return to
   const paid = repaymentsOf(rows, row.id, member).at(0)
   const value = text.trim()
+  if (field === 'date') {
+    if (!paid) return '先在「還欠」欄填已還多少，再改日期'
+    const patch = splitPatch(
+      'date',
+      value,
+      ctx,
+      new Date(`${fresh.date}T00:00`),
+    )
+    if (typeof patch === 'string') return patch
+    return patch.date === paid.date
+      ? { kind: 'none' }
+      : { kind: 'update', id: paid.id, patch }
+  }
   if (field === 'account') {
-    if (!paid) return '先在「往來」欄填已還多少，再選帳戶'
+    if (!paid) return '先在「還欠」欄填已還多少，再選帳戶'
     const account = [...ctx.accounts.values()].find(
       (a) => a.name === value && a.onBudget && !a.closed,
     )
@@ -857,7 +1015,7 @@ const pasteOrder: Array<SplitColumn> = [
 /**
  * Expenses as spreadsheet cells (ADR-155): a header row of the typed
  * columns, then each expense as the grid shows it, amounts as typed, so
- * they paste into Excel and back. What is derived (我的份, 往來) is left out,
+ * they paste into Excel and back. What is derived (我的份, 還欠) is left out,
  * and so are a category or an account the expense does not need.
  */
 export function splitCells(
