@@ -81,7 +81,7 @@ delete from users where id = sqlc.arg(id) and username is null and created_by = 
 
 -- name: ListFriendExpenses :many
 select se.id, se.kind, se.date, se.description, se.note, se.currency, se.total_amount,
-       se.orig_currency, se.orig_amount, se.fx_rate, se.split_method, se.created_by, se.updated_by
+       se.orig_currency, se.orig_amount, se.fx_rate, se.split_method, se.created_by, se.updated_by, se.settles
   from shared_expenses se
  where se.group_id is null and se.deleted_at is null
    and exists (select 1 from shared_expense_shares s where s.expense_id = se.id and s.user_id = sqlc.arg(user_id))
@@ -112,7 +112,7 @@ select t.id as transaction_id, t.shared_expense_id, e.account_id, e.category_id,
 
 -- name: GetExpenseHeads :many
 -- What the batch needs to know about expenses that already exist.
-select se.id, se.created_by, se.group_id, (se.deleted_at is not null)::boolean as deleted,
+select se.id, se.created_by, se.group_id, (se.deleted_at is not null)::boolean as deleted, se.kind,
        exists (select 1 from shared_expense_shares s where s.expense_id = se.id and s.user_id = sqlc.arg(user_id))::boolean as with_user,
        exists (select 1 from shared_expense_shares s where s.expense_id = se.id and s.user_id = sqlc.arg(friend_id))::boolean as with_friend
   from shared_expenses se
@@ -125,15 +125,16 @@ select se.id, se.created_by, se.group_id, (se.deleted_at is not null)::boolean a
 -- expenses of one batch keep the order they were sent in (lines on the same
 -- date are listed by it).
 insert into shared_expenses (id, kind, group_id, date, description, note, currency, total_amount,
-                             orig_currency, orig_amount, fx_rate, split_method, category_hint, created_by, created_at)
+                             orig_currency, orig_amount, fx_rate, split_method, category_hint, settles, created_by, created_at)
 values (sqlc.arg(id), sqlc.arg(kind), sqlc.narg(group_id), sqlc.arg(date), sqlc.arg(description), sqlc.arg(note),
         sqlc.arg(currency), sqlc.arg(total_amount), sqlc.narg(orig_currency), sqlc.narg(orig_amount),
-        sqlc.narg(fx_rate), sqlc.arg(split_method), sqlc.narg(category_hint), sqlc.arg(created_by), clock_timestamp())
+        sqlc.narg(fx_rate), sqlc.arg(split_method), sqlc.narg(category_hint), sqlc.narg(settles), sqlc.arg(created_by),
+        clock_timestamp())
 on conflict (id) do update
    set kind = excluded.kind, date = excluded.date, description = excluded.description, note = excluded.note,
        total_amount = excluded.total_amount, orig_currency = excluded.orig_currency,
        orig_amount = excluded.orig_amount, fx_rate = excluded.fx_rate, split_method = excluded.split_method,
-       category_hint = excluded.category_hint, updated_by = excluded.created_by, updated_at = now()
+       category_hint = excluded.category_hint, settles = excluded.settles, updated_by = excluded.created_by, updated_at = now()
  where shared_expenses.deleted_at is null;
 
 -- name: DeleteExpensePayers :exec

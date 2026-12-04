@@ -6,6 +6,12 @@ import {
   choiceText,
   hasLines,
   needsLines,
+  owedOn,
+  repaidLocked,
+  repaidPatch,
+  repaidText,
+  repaidTo,
+  repaidView,
   splitCells,
   splitFooter,
   splitLineLocked,
@@ -63,6 +69,7 @@ const line = (extra: Partial<SplitRow> = {}): SplitRow => ({
   categoryId: null,
   accountId: null,
   note: '',
+  settles: null,
   ...extra,
 })
 const apply = (row: SplitRow, patch: Partial<SplitRow> | string): SplitRow => {
@@ -90,14 +97,18 @@ assert.ok(
   !options.some((o) => o.startsWith('多人付')),
   'no 多人付 with a friend',
 )
-assert.equal(hasLines(p, pair), false, 'an equal split has nothing to type')
+assert.equal(
+  hasLines(p, pair),
+  true,
+  'what was paid back is typed in the lines',
+)
 
 // 全算: the other one bears all of it, and stays so when the total changes.
 const mineAll = apply(p, choicePatch(p, pair, '小明付・全算我'))
 assert.equal(choiceText(mineAll, pair), '小明付・全算我')
 assert.equal(effectOf(mineAll, pair), -1000)
 assert.equal(effectOf({ ...mineAll, total: 1500 }, pair), -1500)
-assert.equal(hasLines(mineAll, pair), false)
+assert.equal(hasLines(mineAll, pair), true)
 const hisAll = apply(p, choicePatch(p, pair, '我付・全算小明'))
 assert.equal(choiceText(hisAll, pair), '我付・全算小明')
 assert.equal(effectOf(hisAll, pair), 1000)
@@ -538,6 +549,199 @@ assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
   )
   assert.match(loose.problems[0].message, /^金額：/)
   assert.match(loose.problems[1].message, /^誰付・怎麼分：/)
+}
+
+// ---------- paid repay on the expense (ADR-158)
+{
+  const bank = { id: 'bank', name: '台新', onBudget: true, closed: false }
+  const cash = { id: 'cash', name: '現金', onBudget: true, closed: false }
+  const money = {
+    ...ctx,
+    accounts: new Map([
+      ['bank', bank],
+      ['cash', cash],
+    ]),
+  }
+  const fresh = { id: 'r1', date: '2026-11-20', accountId: 'cash' }
+  // 小明 owes 300 of a 900 dinner I paid from the bank.
+  const dinner = line({ accountId: 'bank' })
+  assert.deepEqual(repaidTo(dinner, group, 'ming'), { to: 'me' })
+  assert.equal(typeof repaidTo(dinner, group, 'me'), 'string', 'the payer')
+  assert.equal(owedOn(dinner, group, 'ming'), 300)
+  assert.equal(owedOn(dinner, group, 'me'), 0)
+  assert.equal(
+    repaidText(dinner, [dinner], group, 'ming', 'repaid', money),
+    '300',
+  )
+  assert.equal(
+    repaidView(dinner, [dinner], group, 'ming', money).hint,
+    '欠 300',
+  )
+  assert.match(
+    String(repaidLocked(dinner, [dinner], group, 'ming', 'account')),
+    /先在/,
+  )
+
+  // Typing 已還 adds a settlement of its own, into the account I paid from.
+  const added = repaidPatch(
+    dinner,
+    [dinner],
+    group,
+    'ming',
+    'repaid',
+    '300',
+    money,
+    fresh,
+  )
+  assert.ok(typeof added === 'object' && added.kind === 'add')
+  const repay = added.row
+  assert.equal(repay.settlement, true)
+  assert.equal(repay.settles, 'x')
+  assert.equal(repay.payer, 'ming')
+  assert.equal(repay.receiver, 'me')
+  assert.equal(repay.total, 300)
+  assert.equal(repay.date, '2026-11-20')
+  assert.equal(repay.description, '還款：晚餐')
+  assert.equal(repay.accountId, 'bank')
+  assert.equal(validateSplit(repay, money, group), null)
+  assert.equal(toSplitInput(repay, group).settles, 'x')
+  assert.equal(effectOf(repay, group), -300, 'what 小明 owed me comes off')
+  const rows = [dinner, repay]
+  const view = repaidView(dinner, rows, group, 'ming', money)
+  assert.equal(view.amount, '已還 300')
+  assert.equal(view.account, '台新')
+  assert.equal(repaidText(dinner, rows, group, 'ming', 'repaid', money), '300')
+  assert.equal(
+    repaidText(dinner, rows, group, 'ming', 'account', money),
+    '台新',
+  )
+
+  // Changed, its account named, removed.
+  assert.deepEqual(
+    repaidPatch(dinner, rows, group, 'ming', 'repaid', '200', money, fresh),
+    { kind: 'update', id: 'r1', patch: { total: 200 } },
+  )
+  assert.deepEqual(
+    repaidPatch(dinner, rows, group, 'ming', 'repaid', '300', money, fresh),
+    { kind: 'none' },
+  )
+  assert.deepEqual(
+    repaidPatch(dinner, rows, group, 'ming', 'account', '現金', money, fresh),
+    { kind: 'update', id: 'r1', patch: { accountId: 'cash' } },
+  )
+  assert.equal(
+    typeof repaidPatch(
+      dinner,
+      rows,
+      group,
+      'ming',
+      'account',
+      '沒有',
+      money,
+      fresh,
+    ),
+    'string',
+  )
+  assert.deepEqual(
+    repaidPatch(dinner, rows, group, 'ming', 'repaid', '', money, fresh),
+    { kind: 'remove', id: 'r1' },
+  )
+  assert.equal(
+    typeof repaidPatch(
+      dinner,
+      rows,
+      group,
+      'ming',
+      'repaid',
+      '-5',
+      money,
+      fresh,
+    ),
+    'string',
+  )
+  // Twice paid repay: changed in those settlements.
+  const twice = [...rows, { ...repay, id: 'r2' }]
+  assert.match(
+    String(repaidLocked(dinner, twice, group, 'ming', 'repaid')),
+    /2 次/,
+  )
+  assert.equal(
+    repaidView(dinner, twice, group, 'ming', money).amount,
+    '已還 600',
+  )
+  // A deleted one does not count; turned into an expense it is unlinked.
+  assert.equal(
+    repaidView(
+      dinner,
+      [dinner, { ...repay, deleted: true }],
+      group,
+      'ming',
+      money,
+    ).amount,
+    '',
+  )
+  assert.equal(
+    apply(repay, choicePatch(repay, group, '我付・平分')).settles,
+    null,
+  )
+
+  // Between two others, no account of mine.
+  const hers = line({ payer: 'hua' })
+  const add2 = repaidPatch(
+    hers,
+    [hers],
+    group,
+    'ming',
+    'repaid',
+    '300',
+    money,
+    fresh,
+  )
+  assert.ok(typeof add2 === 'object' && add2.kind === 'add')
+  assert.equal(add2.row.receiver, 'hua')
+  assert.equal(add2.row.accountId, null)
+  assert.match(
+    String(repaidLocked(hers, [hers, add2.row], group, 'ming', 'account')),
+    /沒有經過我/,
+  )
+  // I pay 小華 repay: out of the account given.
+  const mine2 = repaidPatch(
+    hers,
+    [hers],
+    group,
+    'me',
+    'repaid',
+    '300',
+    money,
+    fresh,
+  )
+  assert.ok(typeof mine2 === 'object' && mine2.kind === 'add')
+  assert.equal(mine2.row.accountId, 'cash')
+  // Several paid: no one to pay repay on the line.
+  assert.equal(typeof repaidTo(line({ payer: null }), group, 'ming'), 'string')
+
+  // With a friend the other one is paid repay, also when bothPaid paid.
+  const bothPaid = line({
+    among: ['me', 'ming'],
+    payer: null,
+    paid: { me: 600 },
+  })
+  assert.deepEqual(repaidTo(bothPaid, pair, 'ming'), { to: 'me' })
+  assert.deepEqual(repaidTo(bothPaid, pair, 'me'), { to: 'ming' })
+  const fr = repaidPatch(
+    bothPaid,
+    [bothPaid],
+    pair,
+    'ming',
+    'repaid',
+    '150',
+    money,
+    fresh,
+  )
+  assert.ok(typeof fr === 'object' && fr.kind === 'add')
+  assert.equal(fr.row.receiver, null, 'the other one')
+  assert.equal(toSplitInput(fr.row, pair).shares.length, 1)
+  assert.equal(owedOn(bothPaid, pair, 'ming'), 150)
 }
 
 console.log('split-lines: ok')

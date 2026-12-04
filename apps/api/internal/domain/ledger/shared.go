@@ -100,6 +100,9 @@ func (s *Service) expensesResponse(ctx context.Context, budgetID *uuid.UUID, row
 		if r.UpdatedBy.Valid && r.UpdatedBy.UUID != r.CreatedBy {
 			x.UpdatedBy = &r.UpdatedBy.UUID
 		}
+		if r.Settles.Valid {
+			x.Settles = &r.Settles.UUID
+		}
 		if r.OrigCurrency.Valid {
 			fx := &api.ForeignAmount{Currency: r.OrigCurrency.String, Amount: r.OrigAmount.Int64}
 			if v, err := r.FxRate.Value(); err == nil && v != nil {
@@ -162,7 +165,7 @@ func (h *Handlers) SaveFriendExpenses(ctx context.Context, req api.SaveFriendExp
 			}
 			out := make(map[uuid.UUID]expenseHead, len(rows))
 			for _, x := range rows {
-				out[x.ID] = expenseHead{createdBy: x.CreatedBy, deleted: x.Deleted, here: !x.GroupID.Valid && x.WithUser && x.WithFriend}
+				out[x.ID] = expenseHead{createdBy: x.CreatedBy, deleted: x.Deleted, kind: x.Kind, here: !x.GroupID.Valid && x.WithUser && x.WithFriend}
 			}
 			return out, nil
 		},
@@ -197,6 +200,7 @@ type expensePlace struct {
 // expenseHead is what the batch needs to know about an existing expense.
 type expenseHead struct {
 	createdBy uuid.UUID
+	kind      db.SharedKind
 	// here: it belongs to this friend or group.
 	here, deleted bool
 }
@@ -231,6 +235,14 @@ func (s *Service) saveExpenses(ctx context.Context, caller uuid.UUID, budget db.
 		ids = append(ids, u.Id)
 	}
 	ids = append(ids, b.Deletes...)
+	// The expenses settlements say they repay (ADR-158).
+	upserting := make(map[uuid.UUID]api.SharedKind, len(b.Upserts))
+	for _, u := range b.Upserts {
+		upserting[u.Id] = u.Kind
+		if u.Settles != nil {
+			ids = append(ids, *u.Settles)
+		}
+	}
 	head, err := place.heads(ids)
 	if err != nil {
 		return saved, nil, err
@@ -268,6 +280,21 @@ func (s *Service) saveExpenses(ctx context.Context, caller uuid.UUID, budget db.
 		plan, ok := planExpense(&probs, u, caller, place.scope, budget.Currency)
 		if !ok {
 			continue
+		}
+		// A settlement may repay an expense of this friend or group, saved
+		// already or in this batch (ADR-158).
+		if t := u.Settles; t != nil {
+			x, saved := head[*t]
+			kind, sent := upserting[*t]
+			switch {
+			case u.Kind != api.SharedKindSettlement:
+				probs.add(u.Id, "split", "invalid_settles", "only a settlement repays an expense")
+				continue
+			case sent && kind != api.SharedKindExpense,
+				!sent && (!saved || !x.here || x.deleted || x.kind != db.SharedKindExpense):
+				probs.add(u.Id, "split", "invalid_settles", "the expense it repays is not one of these")
+				continue
+			}
 		}
 		// The caller says which account when money moves on their side.
 		owes := plan.paid != 0 || (plan.in.Kind == api.SharedKindSettlement && plan.share != 0)
@@ -341,6 +368,9 @@ func (s *Service) saveExpenses(ctx context.Context, caller uuid.UUID, budget db.
 				ID: u.Id, Kind: db.SharedKind(u.Kind), GroupID: place.group, Date: u.Date.Time,
 				Description: strings.TrimSpace(u.Description), Note: strings.TrimSpace(u.Note),
 				Currency: budget.Currency, TotalAmount: u.Total, SplitMethod: p.method, CreatedBy: caller,
+			}
+			if u.Settles != nil {
+				row.Settles = uuid.NullUUID{UUID: *u.Settles, Valid: true}
 			}
 			if hint := w.hintOf(p); hint != "" {
 				row.CategoryHint = pgtype.Text{String: hint, Valid: true}

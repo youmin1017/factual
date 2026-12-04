@@ -1113,11 +1113,16 @@ export function matchScore(query: string, text: string): number {
   return 500 - gaps * 5 - t.length
 }
 
+/**
+ * The items matching `query`, best first. Every match is offered by default:
+ * the completion list scrolls, and an option past the first few must still
+ * be reachable (`limit` only for callers that want a few).
+ */
 export function rank<T>(
   items: Array<T>,
   query: string,
   text: (item: T) => string,
-  limit = 8,
+  limit = Infinity,
 ): Array<T> {
   return items
     .map((item) => ({ item, score: matchScore(query, text(item)) }))
@@ -1138,7 +1143,7 @@ export function rankCell<T>(
   edit: string,
   own: string | null,
   text: (item: T) => string,
-  limit = 8,
+  limit = Infinity,
 ): Array<T> {
   if (own === null || edit === '' || edit !== own) {
     return rank(items, edit, text, limit)

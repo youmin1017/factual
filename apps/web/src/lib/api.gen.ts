@@ -3427,6 +3427,12 @@ export interface components {
       /** Format: uuid */
       recordedBy: string
       mine: components['schemas']['MySide']
+      /**
+       * Format: uuid
+       * @description A settlement: the expense it repays, when it was typed as 已還 on
+       *     that expense's member line (ADR-158); null otherwise.
+       */
+      settles: string | null
     }
     FriendExpenses: {
       friend: components['schemas']['Friend']
@@ -3476,6 +3482,12 @@ export interface components {
        * @description The category of the caller's share; required when it is not zero (not for settlements).
        */
       categoryId?: string
+      /**
+       * Format: uuid
+       * @description A settlement only: the expense of the same friend or group it
+       *     repays (ADR-158), saved before or in the same batch.
+       */
+      settles?: string
     }
     SharedExpenseBatch: {
       upserts: components['schemas']['SharedExpenseInput'][]

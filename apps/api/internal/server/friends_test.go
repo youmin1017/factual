@@ -200,14 +200,47 @@ func TestFriendsAndSharedExpenses(t *testing.T) {
 		t.Fatalf("after edit = %d", got)
 	}
 
-	// Ming pays me back 833 into the bank.
+	// Ming pays me back 833 into the bank, on the dinner's line (已還,
+	// ADR-158).
 	back := api.SharedExpenseInput{
 		Id: uuid.New(), Kind: api.SharedKindSettlement, Date: day(10), Description: "還錢", Total: 833,
 		SplitMethod: api.Exact, Payers: []api.SharedPayer{{UserId: ming.Id, Amount: 833}},
-		Shares: []api.SharedShareInput{}, AccountId: &f.bank.Id,
+		Shares: []api.SharedShareInput{}, AccountId: &f.bank.Id, Settles: &dinner.Id,
 	}
 	if code, probs := saveShared(admin, ming, []api.SharedExpenseInput{back}); code != http.StatusOK {
 		t.Fatalf("settle = %d %+v", code, probs)
+	}
+	for _, x := range friendExpenses(t, admin, ming).Expenses {
+		if want := x.Id == back.Id; want != (x.Settles != nil && *x.Settles == dinner.Id) {
+			t.Fatalf("settles of %s = %v", x.Description, x.Settles)
+		}
+	}
+	// Only a settlement repays, and only an expense of the same two; an
+	// expense saved in the same batch, after it, will do.
+	settles := func(kind api.SharedKind, target uuid.UUID) api.SharedExpenseInput {
+		x := back
+		x.Id, x.Kind, x.Settles = uuid.New(), kind, &target
+		if kind == api.SharedKindExpense {
+			x.Shares = []api.SharedShareInput{{UserId: me.Id}, {UserId: ming.Id}}
+			x.SplitMethod, x.CategoryId = api.Equal, &f.food.Id
+		}
+		return x
+	}
+	notExpense, unknown, ofSettlement := settles(api.SharedKindExpense, dinner.Id), settles(api.SharedKindSettlement, uuid.New()), settles(api.SharedKindSettlement, back.Id)
+	if code, p := saveShared(admin, ming, []api.SharedExpenseInput{notExpense, unknown, ofSettlement}); code != http.StatusUnprocessableEntity ||
+		p[notExpense.Id].Code != "invalid_settles" || p[unknown.Id].Code != "invalid_settles" || p[ofSettlement.Id].Code != "invalid_settles" {
+		t.Fatalf("bad settles = %d %+v", code, p)
+	}
+	snack := settles(api.SharedKindExpense, uuid.Nil)
+	snack.Settles, snack.Description, snack.Total = nil, "點心", 200
+	snack.Payers = []api.SharedPayer{{UserId: me.Id, Amount: 200}}
+	snackBack := settles(api.SharedKindSettlement, snack.Id)
+	snackBack.Total, snackBack.Payers = 100, []api.SharedPayer{{UserId: ming.Id, Amount: 100}}
+	if code, p := saveShared(admin, ming, []api.SharedExpenseInput{snackBack, snack}); code != http.StatusOK {
+		t.Fatalf("settled in the same batch = %d %+v", code, p)
+	}
+	if code, p := saveShared(admin, ming, nil, snack.Id, snackBack.Id); code != http.StatusOK {
+		t.Fatalf("delete snack = %d %+v", code, p)
 	}
 	if got := balanceOf(t, admin, f.budget, account.Id); got != 0 {
 		t.Fatalf("settled = %d", got)

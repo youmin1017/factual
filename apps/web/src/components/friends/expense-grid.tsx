@@ -62,6 +62,11 @@ import {
   choiceText,
   hasLines,
   needsLines,
+  repaidLocked,
+  repaidPatch,
+  repaidText,
+  repaidView,
+  repaymentsOf,
   splitCells,
   splitFooter,
   splitLineLocked,
@@ -87,6 +92,8 @@ import type {
   SplitRowStatus,
 } from '#/lib/split'
 import type {
+  RepaidField,
+  RepaidView,
   SplitFooterView,
   SplitLineField,
   SplitLineView,
@@ -194,8 +201,15 @@ interface Props {
   onQuit: () => void
 }
 
-// 2: lines name members (M13).
-const DRAFT_VERSION = 2
+// 2: lines name members (M13). 3: settlements say what they repay (ADR-158).
+const DRAFT_VERSION = 3
+
+/** A member line's cells: its part and payment, what it paid back (ADR-158). */
+type LineField = SplitLineField | RepaidField
+
+function isRepaid(field: LineField): field is RepaidField {
+  return field === 'repaid' || field === 'account'
+}
 
 interface Draft {
   version: number
@@ -799,6 +813,7 @@ export function ExpenseGrid({
       ...r,
       id: crypto.randomUUID(),
       base: null,
+      settles: null,
     }))
     const last = rows.indexOf(picked[picked.length - 1])
     change(rows.toSpliced(last + 1, 0, ...copies))
@@ -864,6 +879,7 @@ export function ExpenseGrid({
       id: crypto.randomUUID(),
       base: null,
       deleted: false,
+      settles: null,
     }))
     const at = rows.length === 0 ? 0 : cursor.row + (after ? 1 : 0)
     const next = rows.toSpliced(at, 0, ...lines)
@@ -986,11 +1002,17 @@ export function ExpenseGrid({
     clear = false,
     member: number | null = index === cursor.row ? subLine : null,
   ) {
-    if (locked() || linesLocked(rows.slice(index, index + 1))) return
+    if (locked()) return
     const row = rows.at(index)
     const col = columns[colIndex]
     if (!row)
       return tell('還沒有分帳，按 o 新增一筆', '還沒有分帳，按「新增分帳」')
+    // Paying back is a settlement of its own: anyone may record it, also on
+    // an expense they may not change (ADR-158).
+    const field = lineField(col)
+    const repaying =
+      member !== null && member < memberCount && field && isRepaid(field)
+    if (!repaying && linesLocked([row])) return
     if (member === memberCount) return footerAction(index)
     if (member !== null) return startLineEdit(row, member, col, clear)
     const reason = editable(row, col)
@@ -1055,11 +1077,94 @@ export function ExpenseGrid({
     return { row: r, sub: k }
   }
 
-  /** The member line's field under a column: 金額 is what they paid (several paid, or a friend's parts), 誰付・怎麼分 their part. */
-  function lineField(col: SplitColumn): SplitLineField | null {
+  /**
+   * The member line's field under a column: 金額 is what they paid (several
+   * paid, or a friend's parts), 誰付・怎麼分 their part, 往來 what they have
+   * paid back of it and 帳戶 that repayment's account (ADR-158).
+   */
+  function lineField(col: SplitColumn): LineField | null {
     if (col === 'amount') return 'paid'
     if (col === 'split') return 'part'
+    if (col === 'balance') return 'repaid'
+    if (col === 'account') return 'account'
     return null
+  }
+
+  /** Why the caller may not change a member's repayment of the expense, or null. */
+  function repaidBlocked(
+    row: SplitRow,
+    member: string,
+    field: RepaidField,
+  ): string | null {
+    const reason = repaidLocked(row, rows, people, member, field)
+    if (reason) return reason
+    const paid = repaymentsOf(rows, row.id, member).at(0)
+    return paid ? lineLocked(paid, people) : null
+  }
+
+  /**
+   * 已還 or its account typed on a member line (ADR-158): the repayment, a
+   * settlement of its own, added at the end (dated today), changed, or
+   * removed. False when what was typed cannot be kept.
+   */
+  function applyRepaid(
+    row: SplitRow,
+    member: string,
+    field: RepaidField,
+    text: string,
+  ): boolean {
+    const blocked = repaidBlocked(row, member, field)
+    if (blocked) {
+      say(blocked, 'error')
+      return false
+    }
+    const result = repaidPatch(row, rows, people, member, field, text, ctx, {
+      id: crypto.randomUUID(),
+      date: today,
+      accountId: defaultAccount(),
+    })
+    if (typeof result === 'string') {
+      say(result, 'error')
+      return false
+    }
+    const money = (n: number | null) => formatAmount(n ?? 0, ctx.minorUnits)
+    switch (result.kind) {
+      case 'none':
+        setMessage(null)
+        return true
+      case 'add': {
+        change([...rows, result.row])
+        const what = `${choiceText(result.row, people)} ${money(result.row.total)}`
+        tell(
+          `已加入還款：${what}（日期今天，在最後一列，日期可以再改）；:w 儲存`,
+          `已加入還款：${what}（日期今天，在最後一列，日期可以再改）`,
+        )
+        return true
+      }
+      case 'update':
+        patchRows([result.id], () => result.patch)
+        setMessage(null)
+        return true
+      case 'remove': {
+        const target = rows.find((r) => r.id === result.id)
+        if (!target) return true
+        change(
+          target.base
+            ? rows.map((r) =>
+                r.id === target.id ? { ...r, deleted: true } : r,
+              )
+            : rows.filter((r) => r.id !== target.id),
+        )
+        clearProblems([target.id])
+        tell(
+          target.base
+            ? '已標記刪除這筆還款（:w 儲存後才會刪除），u 可以復原'
+            : '已移除這筆還款，u 可以復原',
+          '已刪除這筆還款，Ctrl-Z 可以復原',
+        )
+        return true
+      }
+    }
   }
 
   /** Starts editing a member line's cell (a switch is switched at once). */
@@ -1073,9 +1178,19 @@ export function ExpenseGrid({
     const id = people.members[member]?.id
     if (!field || !id)
       return say(
-        '成員列只能改「誰付・怎麼分」欄的分攤，和「金額」欄的付了多少',
+        '成員列能改「誰付・怎麼分」欄的分攤、「金額」欄的付了多少、「往來」欄的已還和「帳戶」欄的還款帳戶',
         'error',
       )
+    if (isRepaid(field)) {
+      const blocked = repaidBlocked(row, id, field)
+      if (blocked) return say(blocked, 'error')
+      setEdit(clear ? '' : repaidText(row, rows, people, id, field, ctx))
+      setPick(0)
+      setNavigated(false)
+      setBulk(false)
+      setMode('insert')
+      return
+    }
     const reason = splitLineLocked(row, people, id, field)
     if (reason) return say(reason, 'error')
     if (splitLineToggles(row, field)) {
@@ -1111,10 +1226,18 @@ export function ExpenseGrid({
     if (mode !== 'insert' || !current) return []
     // The cell's own text, while nothing has been typed over it: every
     // option is offered, that one first (rankCell).
-    const own = bulk ? null : cellText(current, column)
+    const member = subLine === null ? null : people.members[subLine]?.id
+    const own = bulk
+      ? null
+      : subLine === null
+        ? cellText(current, column)
+        : member && column === 'account'
+          ? repaidText(current, rows, people, member, 'account', ctx)
+          : null
     const pickFrom = (list: Array<Suggestion>) =>
       rankCell(list, edit, own, (o) => o.value)
-    if (subLine !== null) return []
+    // On a member line only a repayment's account is picked from a list.
+    if (subLine !== null && column !== 'account') return []
     switch (column) {
       case 'amount': {
         // The total the parts say, when the typed one is not it (ADR-147).
@@ -1192,10 +1315,19 @@ export function ExpenseGrid({
     opened.current = null
     const member = subLine === null ? null : people.members[subLine]?.id
     const field = lineField(column)
-    const patch =
-      member && field
-        ? splitLinePatch(current, people, member, field, text, ctx.minorUnits)
-        : cellPatch(current, column, text)
+    let patch: Partial<SplitRow> | string
+    if (member && field) {
+      if (isRepaid(field))
+        return applyRepaid(current, member, field, text) ? current : null
+      patch = splitLinePatch(
+        current,
+        people,
+        member,
+        field,
+        text,
+        ctx.minorUnits,
+      )
+    } else patch = cellPatch(current, column, text)
     if (typeof patch === 'string') {
       say(patch, 'error')
       return null
@@ -1273,12 +1405,23 @@ export function ExpenseGrid({
       reportProblems(found)
       if (!standard) return false
     }
-    const waits = (r: SplitRow) => r.id === except || found.has(r.id)
+    const holds = (id: string) => id === except || found.has(id)
+    const unsaved = new Set(rows.filter((r) => !r.base).map((r) => r.id))
+    const present = new Set(rows.map((r) => r.id))
+    // A repayment waits for its expense while that is new and waits too;
+    // one whose expense was removed unsaved repays nothing (ADR-158).
+    const waits = (r: SplitRow) =>
+      holds(r.id) ||
+      (r.settles !== null && unsaved.has(r.settles) && holds(r.settles))
     const upserts = rows
       .filter(
         (r, i) => !waits(r) && (states[i] === 'new' || states[i] === 'changed'),
       )
-      .map((r) => toSplitInput(r, people))
+      .map((r) => {
+        const input = toSplitInput(r, people)
+        if (input.settles && !present.has(input.settles)) delete input.settles
+        return input
+      })
     const deletes = rows
       .filter((r) => !waits(r) && r.deleted && r.base)
       .map((r) => r.id)
@@ -1790,7 +1933,12 @@ export function ExpenseGrid({
   function clearMemberCell() {
     const id = subLine === null ? null : people.members[subLine]?.id
     const field = lineField(column)
-    if (!current || !id || !field || locked() || linesLocked([current])) return
+    if (!current || !id || !field || locked()) return
+    if (isRepaid(field)) {
+      if (field === 'repaid') applyRepaid(current, id, field, '')
+      return
+    }
+    if (linesLocked([current])) return
     if (splitLineToggles(current, field)) return
     const patch = splitLinePatch(current, people, id, field, '', ctx.minorUnits)
     if (typeof patch === 'string') return say(patch, 'error')
@@ -2311,6 +2459,13 @@ export function ExpenseGrid({
                             rowId={row.id}
                             sub={k}
                             view={l}
+                            repaid={repaidView(
+                              row,
+                              rows,
+                              people,
+                              l.member,
+                              ctx,
+                            )}
                             top={topOf(index) + (k + 1) * ROW_HEIGHT}
                             layout={layout}
                             standard={standard}
@@ -2847,6 +3002,7 @@ function MemberLine({
   rowId,
   sub,
   view,
+  repaid,
   top,
   layout,
   standard,
@@ -2856,6 +3012,8 @@ function MemberLine({
   rowId: string
   sub: number
   view: SplitLineView
+  /** What the member has paid back of the expense (ADR-158). */
+  repaid: RepaidView
   top: number
   layout: Layout
   standard: boolean
@@ -2894,7 +3052,9 @@ function MemberLine({
             c === 'split' && 'amount text-foreground',
             c === 'amount' && 'amount justify-end text-foreground',
             c === 'mine' && 'amount justify-end',
+            c === 'balance' && 'amount justify-end text-positive',
           )}
+          title={c === 'balance' && repaid.title ? repaid.title : undefined}
         >
           {c === 'description' ? (
             <span className="truncate pl-5">{view.name}</span>
@@ -2909,6 +3069,12 @@ function MemberLine({
             )
           ) : c === 'mine' ? (
             view.showShare && view.share
+          ) : c === 'balance' ? (
+            repaid.amount || (
+              <span className="text-muted-foreground/50">{repaid.hint}</span>
+            )
+          ) : c === 'account' ? (
+            <span className="truncate">{repaid.account}</span>
           ) : (
             ''
           )}
