@@ -80,7 +80,7 @@ delete from friendships
 delete from users where id = sqlc.arg(id) and username is null and created_by = sqlc.arg(created_by);
 
 -- name: ListFriendExpenses :many
-select se.id, se.kind, se.date, se.description, se.note, se.currency, se.total_amount,
+select se.id, se.kind, se.date, se.description, se.payee, se.note, se.currency, se.total_amount,
        se.orig_currency, se.orig_amount, se.fx_rate, se.split_method, se.created_by, se.updated_by, se.settles
   from shared_expenses se
  where se.group_id is null and se.deleted_at is null
@@ -124,14 +124,14 @@ select se.id, se.created_by, se.group_id, (se.deleted_at is not null)::boolean a
 -- created_at is the clock's, not the transaction's start, so that the
 -- expenses of one batch keep the order they were sent in (lines on the same
 -- date are listed by it).
-insert into shared_expenses (id, kind, group_id, date, description, note, currency, total_amount,
+insert into shared_expenses (id, kind, group_id, date, description, payee, note, currency, total_amount,
                              orig_currency, orig_amount, fx_rate, split_method, category_hint, settles, created_by, created_at)
-values (sqlc.arg(id), sqlc.arg(kind), sqlc.narg(group_id), sqlc.arg(date), sqlc.arg(description), sqlc.arg(note),
+values (sqlc.arg(id), sqlc.arg(kind), sqlc.narg(group_id), sqlc.arg(date), sqlc.arg(description), sqlc.arg(payee), sqlc.arg(note),
         sqlc.arg(currency), sqlc.arg(total_amount), sqlc.narg(orig_currency), sqlc.narg(orig_amount),
         sqlc.narg(fx_rate), sqlc.arg(split_method), sqlc.narg(category_hint), sqlc.narg(settles), sqlc.arg(created_by),
         clock_timestamp())
 on conflict (id) do update
-   set kind = excluded.kind, date = excluded.date, description = excluded.description, note = excluded.note,
+   set kind = excluded.kind, date = excluded.date, description = excluded.description, payee = excluded.payee, note = excluded.note,
        total_amount = excluded.total_amount, orig_currency = excluded.orig_currency,
        orig_amount = excluded.orig_amount, fx_rate = excluded.fx_rate, split_method = excluded.split_method,
        category_hint = excluded.category_hint, settles = excluded.settles, updated_by = excluded.created_by, updated_at = now()
@@ -158,14 +158,15 @@ update shared_expenses set deleted_at = now(), updated_at = now(), updated_by = 
 select id from transactions where budget_id = $1 and shared_expense_id = $2;
 
 -- name: CreateSharedTransaction :one
-insert into transactions (budget_id, date, note, shared_expense_id, created_by, needs_review)
-values (sqlc.arg(budget_id), sqlc.arg(date), sqlc.arg(note), sqlc.arg(shared_expense_id), sqlc.arg(created_by),
-        sqlc.arg(needs_review))
+insert into transactions (budget_id, date, payee_id, note, shared_expense_id, created_by, needs_review)
+values (sqlc.arg(budget_id), sqlc.arg(date), sqlc.narg(payee_id), sqlc.arg(note), sqlc.arg(shared_expense_id),
+        sqlc.arg(created_by), sqlc.arg(needs_review))
 returning id;
 
 -- name: UpdateSharedTransaction :exec
 update transactions
-   set date = sqlc.arg(date), note = sqlc.arg(note), needs_review = sqlc.arg(needs_review), updated_at = now()
+   set date = sqlc.arg(date), payee_id = sqlc.narg(payee_id), note = sqlc.arg(note),
+       needs_review = sqlc.arg(needs_review), updated_at = now()
  where budget_id = sqlc.arg(budget_id) and id = sqlc.arg(id);
 
 -- name: ListEntryCleared :many
@@ -380,12 +381,15 @@ delete from transactions
 delete from transactions where shared_expense_id = $1;
 
 -- name: GetSharedTransactionInfo :one
--- A participant's transaction of an expense: its id and note.
-select id, note from transactions where budget_id = $1 and shared_expense_id = $2;
+-- A participant's transaction of an expense: its id, note and payee.
+select t.id, t.note, coalesce(p.name, '')::text as payee
+  from transactions t
+  left join payees p on p.budget_id = t.budget_id and p.id = t.payee_id
+ where t.budget_id = $1 and t.shared_expense_id = $2;
 
 -- name: ListExpenseDescriptions :many
--- What the expenses said before a save (a note still saying it follows it).
-select id, description from shared_expenses where id = any(sqlc.arg(ids)::uuid[]);
+-- What the expenses said before a save (a note or payee still saying it follows it).
+select id, description, payee from shared_expenses where id = any(sqlc.arg(ids)::uuid[]);
 
 -- name: ListCategoryPaths :many
 -- The budget's categories with their path (名稱/名稱), for category hints

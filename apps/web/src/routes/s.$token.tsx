@@ -159,7 +159,8 @@ function Splitting({ data }: { data: Shared }) {
                   {x.kind === 'settlement' ? (
                     <span className="text-muted-foreground">還款</span>
                   ) : (
-                    x.description
+                    // Whom it was paid to and what it was (ADR-162).
+                    [x.payee, x.description].filter(Boolean).join('・')
                   )}
                 </td>
                 <td className="py-1.5">

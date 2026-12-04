@@ -93,7 +93,7 @@ func (s *Service) expensesResponse(ctx context.Context, budgetID *uuid.UUID, row
 	for i, r := range rows {
 		x := api.SharedExpense{
 			Id: r.ID, Kind: api.SharedKind(r.Kind), Date: openapi_types.Date{Time: r.Date},
-			Description: r.Description, Note: r.Note, Currency: r.Currency, Total: r.TotalAmount,
+			Payee: r.Payee, Description: r.Description, Note: r.Note, Currency: r.Currency, Total: r.TotalAmount,
 			SplitMethod: api.SplitMethod(r.SplitMethod), RecordedBy: r.CreatedBy,
 			Payers: []api.SharedPayer{}, Shares: []api.SharedShare{}, Editable: canEdit(r.CreatedBy),
 		}
@@ -366,7 +366,7 @@ func (s *Service) saveExpenses(ctx context.Context, caller uuid.UUID, budget db.
 			u := p.in
 			row := db.UpsertSharedExpenseParams{
 				ID: u.Id, Kind: db.SharedKind(u.Kind), GroupID: place.group, Date: u.Date.Time,
-				Description: strings.TrimSpace(u.Description), Note: strings.TrimSpace(u.Note),
+				Description: strings.TrimSpace(u.Description), Payee: payeeIn(u), Note: strings.TrimSpace(u.Note),
 				Currency: budget.Currency, TotalAmount: u.Total, SplitMethod: p.method, CreatedBy: caller,
 			}
 			if u.Settles != nil {
@@ -432,7 +432,7 @@ func (s *Service) notifyExpenses(ctx context.Context, caller uuid.UUID, place ex
 	}
 	names := make([]string, 0, len(plans))
 	for _, p := range plans {
-		names = append(names, "「"+strings.TrimSpace(p.in.Description)+"」")
+		names = append(names, "「"+expenseLabel(p.in)+"」")
 	}
 	s.notify(ctx, users, "expenses", expensesText(reqctx.Caller(ctx).DisplayName, place.where, names, deleted))
 }
@@ -453,11 +453,16 @@ func planExpense(p *problems, u api.SharedExpenseInput, caller uuid.UUID, scope 
 	plan := expensePlan{in: u, method: db.SplitMethod(u.SplitMethod)}
 	n := len(*p)
 	desc := strings.TrimSpace(u.Description)
+	payee := payeeIn(u)
 	switch {
-	case desc == "":
+	// An expense says whom it was paid to, what it was, or both (ADR-162).
+	case desc == "" && (payee == "" || u.Kind == api.SharedKindSettlement):
 		p.add(u.Id, "description", "description_required", "say what the expense was")
 	case utf8.RuneCountInString(desc) > maxDescriptionLen:
 		p.add(u.Id, "description", "too_long", fmt.Sprintf("a description is at most %d characters", maxDescriptionLen))
+	}
+	if utf8.RuneCountInString(payee) > maxPayeeLen {
+		p.add(u.Id, "payee", "too_long", fmt.Sprintf("a payee is at most %d characters", maxPayeeLen))
 	}
 	if utf8.RuneCountInString(u.Note) > maxSharedNoteLen {
 		p.add(u.Id, "note", "too_long", fmt.Sprintf("a note is at most %d characters", maxSharedNoteLen))
@@ -646,4 +651,22 @@ func groupEditor(caller uuid.UUID, g api.Group) func(uuid.UUID) bool {
 		}
 		return false
 	}
+}
+
+// payeeIn is an expense's payee as saved (ADR-162): a settlement has none,
+// its transactions naming the other one.
+func payeeIn(u api.SharedExpenseInput) string {
+	if u.Payee == nil || u.Kind == api.SharedKindSettlement {
+		return ""
+	}
+	return strings.TrimSpace(*u.Payee)
+}
+
+// expenseLabel is how a notification names an expense: what it was, else
+// whom it was paid to.
+func expenseLabel(u api.SharedExpenseInput) string {
+	if desc := strings.TrimSpace(u.Description); desc != "" {
+		return desc
+	}
+	return payeeIn(u)
 }

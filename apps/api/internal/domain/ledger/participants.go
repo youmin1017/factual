@@ -24,7 +24,9 @@ import (
 //     the inbox category 待分類;
 //   - what they paid comes from the account they last said, or from their
 //     budget's suspense account until they say (ADR-038);
-//   - their note is kept unless it still says what the expense said.
+//   - their note is kept unless it still says what the expense said, and
+//     so is their payee (ADR-162): the expense's, or with a settlement the
+//     other one's name, always.
 //
 // Placeholders and users without a budget have no transaction (a claimed
 // placeholder's first budget opens from what the expenses leave it,
@@ -50,7 +52,10 @@ type side struct {
 	paid     int64
 	share    int64
 	note     string
-	review   bool
+	// payee is the transaction's payee by name, made in their budget when
+	// missing; empty for none.
+	payee  string
+	review bool
 }
 
 // writeSide writes a participant's transaction of the expense, keeping
@@ -91,6 +96,15 @@ func writeSide(ctx context.Context, q *db.Queries, u api.SharedExpenseInput, by 
 		return false, nil
 	}
 
+	payee := uuid.NullUUID{}
+	if sd.payee != "" {
+		id, err := q.UpsertPayee(ctx, db.UpsertPayeeParams{BudgetID: budgetID, Name: sd.payee})
+		if err != nil {
+			return false, err
+		}
+		payee = uuid.NullUUID{UUID: id, Valid: true}
+	}
+
 	type key struct {
 		account       uuid.UUID
 		uncategorized bool
@@ -109,7 +123,7 @@ func writeSide(ctx context.Context, q *db.Queries, u api.SharedExpenseInput, by 
 			return false, err
 		}
 		if err := q.UpdateSharedTransaction(ctx, db.UpdateSharedTransactionParams{
-			BudgetID: budgetID, ID: txID, Date: u.Date.Time, Note: sd.note, NeedsReview: sd.review,
+			BudgetID: budgetID, ID: txID, Date: u.Date.Time, PayeeID: payee, Note: sd.note, NeedsReview: sd.review,
 		}); err != nil {
 			return false, err
 		}
@@ -118,7 +132,7 @@ func writeSide(ctx context.Context, q *db.Queries, u api.SharedExpenseInput, by 
 		}
 	} else {
 		txID, err = q.CreateSharedTransaction(ctx, db.CreateSharedTransactionParams{
-			BudgetID: budgetID, Date: u.Date.Time, Note: sd.note, SharedExpenseID: expense,
+			BudgetID: budgetID, Date: u.Date.Time, PayeeID: payee, Note: sd.note, SharedExpenseID: expense,
 			CreatedBy: uuid.NullUUID{UUID: by, Valid: true}, NeedsReview: sd.review,
 		})
 		if err != nil {
@@ -151,6 +165,7 @@ func writeSide(ctx context.Context, q *db.Queries, u api.SharedExpenseInput, by 
 type existingSide struct {
 	found    bool
 	note     string
+	payee    string
 	category *uuid.UUID
 	paysFrom uuid.UUID
 }
@@ -166,7 +181,7 @@ func readSide(ctx context.Context, q *db.Queries, budgetID, expense uuid.UUID) (
 	if err != nil {
 		return out, err
 	}
-	out.found, out.note = true, info.Note
+	out.found, out.note, out.payee = true, info.Note, info.Payee
 	entries, err := q.ListMySharedEntries(ctx, db.ListMySharedEntriesParams{BudgetID: budgetID, Ids: []uuid.UUID{expense}})
 	if err != nil {
 		return out, err
@@ -192,6 +207,25 @@ func noteOf(old existingSide, before, description string) string {
 	return strings.TrimSpace(description)
 }
 
+// payeeOf is the payee a transaction keeps (ADR-162): its own, unless it
+// still says what the expense said before (or it is new); a settlement's
+// is always the other one's name (`other`).
+func payeeOf(old existingSide, before, payee string, settlement bool, other string) string {
+	if settlement {
+		return other
+	}
+	if old.found && old.payee != before {
+		return old.payee
+	}
+	return payee
+}
+
+// said is what an expense said before a save.
+type said struct {
+	description string
+	payee       string
+}
+
 // sides writes every participant's transaction of a saved expense and
 // takes away those of budgets no longer concerned; the caller's account,
 // paying account and category are those they chose.
@@ -202,7 +236,8 @@ type sides struct {
 	budget   db.GetSplittingBudgetRow
 	account  uuid.UUID
 	group    uuid.NullUUID
-	before   map[uuid.UUID]string // descriptions before the save
+	before   map[uuid.UUID]said   // what the expenses said before the save
+	names    map[uuid.UUID]string // people's names, for settlements' payees
 	paths    map[uuid.UUID]string // the caller's categories' paths
 	register map[uuid.UUID]bool   // participants whose budgets are written
 }
@@ -218,6 +253,7 @@ func (w *sides) hintOf(p expensePlan) string {
 func (w *sides) write(ctx context.Context, p expensePlan) error {
 	u := p.in
 	before := w.before[u.Id]
+	settlement := u.Kind == api.SharedKindSettlement
 	keep := []uuid.UUID{}
 
 	mine, err := readSide(ctx, w.q, w.budget.ID, u.Id)
@@ -226,7 +262,8 @@ func (w *sides) write(ctx context.Context, p expensePlan) error {
 	}
 	my := side{
 		budgetID: w.budget.ID, account: w.account, category: u.CategoryId, paid: p.paid, share: p.share,
-		note: noteOf(mine, before, u.Description),
+		note:  noteOf(mine, before.description, u.Description),
+		payee: payeeOf(mine, before.payee, payeeIn(u), settlement, w.otherOf(ctx, p, w.caller)),
 	}
 	if u.AccountId != nil {
 		my.paysFrom = *u.AccountId
@@ -284,7 +321,8 @@ func (w *sides) write(ctx context.Context, p expensePlan) error {
 		}
 		sd := side{
 			budgetID: b.ID, account: account, paid: paid[id], share: share[id], category: old.category,
-			paysFrom: old.paysFrom, note: noteOf(old, before, u.Description), review: true,
+			paysFrom: old.paysFrom, note: noteOf(old, before.description, u.Description), review: true,
+			payee: payeeOf(old, before.payee, payeeIn(u), settlement, w.otherOf(ctx, p, id)),
 		}
 		if u.Kind == api.SharedKindExpense && sd.share > 0 && sd.category == nil {
 			if sd.category, err = categoryFor(ctx, w.q, b.ID, id, account, hint); err != nil {
@@ -367,7 +405,7 @@ func (s *Service) newSides(ctx context.Context, q *db.Queries, caller uuid.UUID,
 ) (*sides, error) {
 	w := &sides{
 		s: s, q: q, caller: caller, budget: budget, account: account, group: group,
-		before: map[uuid.UUID]string{}, paths: map[uuid.UUID]string{}, register: map[uuid.UUID]bool{},
+		before: map[uuid.UUID]said{}, names: map[uuid.UUID]string{}, paths: map[uuid.UUID]string{}, register: map[uuid.UUID]bool{},
 	}
 	ids := make([]uuid.UUID, 0, len(plans))
 	var people []uuid.UUID
@@ -385,7 +423,7 @@ func (s *Service) newSides(ctx context.Context, q *db.Queries, caller uuid.UUID,
 		return nil, err
 	}
 	for _, b := range before {
-		w.before[b.ID] = b.Description
+		w.before[b.ID] = said{description: b.Description, payee: b.Payee}
 	}
 	paths, err := q.ListCategoryPaths(ctx, budget.ID)
 	if err != nil {
@@ -404,4 +442,32 @@ func (s *Service) newSides(ctx context.Context, q *db.Queries, caller uuid.UUID,
 		}
 	}
 	return w, nil
+}
+
+// otherOf is, in a settlement, the name of the one `id` paid or was paid
+// by: the receiver for the payer, the payer for the receiver (ADR-162).
+func (w *sides) otherOf(ctx context.Context, p expensePlan, id uuid.UUID) string {
+	if p.in.Kind != api.SharedKindSettlement {
+		return ""
+	}
+	var other uuid.UUID
+	for _, x := range p.payers {
+		if x.UserID != id {
+			other = x.UserID
+		}
+	}
+	for _, x := range p.shares {
+		if x.UserID != id && other == uuid.Nil {
+			other = x.UserID
+		}
+	}
+	if other == uuid.Nil {
+		return ""
+	}
+	if name, ok := w.names[other]; ok {
+		return name
+	}
+	name := w.s.displayName(ctx, w.q, other)
+	w.names[other] = name
+	return name
 }

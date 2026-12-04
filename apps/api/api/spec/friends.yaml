@@ -478,7 +478,7 @@ schemas:
 
   SharedExpense:
     type: object
-    required: [id, kind, date, description, note, currency, total, foreign, splitMethod, payers, shares, recordedBy, mine, updatedBy, editable, settles]
+    required: [id, kind, date, payee, description, note, currency, total, foreign, splitMethod, payers, shares, recordedBy, mine, updatedBy, editable, settles]
     properties:
       updatedBy:
         type: string
@@ -498,8 +498,12 @@ schemas:
       date:
         type: string
         format: date
+      payee:
+        type: string
+        description: Whom the money went to (ADR-162); every participant's transaction carries it as its payee. Empty for settlements and older expenses.
       description:
         type: string
+        description: What it was; it goes into the transactions' notes.
       note:
         type: string
       currency:
@@ -575,6 +579,13 @@ schemas:
       date:
         type: string
         format: date
+      payee:
+        type: string
+        maxLength: 64
+        description: |
+          Whom the money went to (ADR-162), the transactions' payee;
+          ignored for settlements, whose transactions name the other one.
+          A payee or a description is required.
       description:
         type: string
         maxLength: 200

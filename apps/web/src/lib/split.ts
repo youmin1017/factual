@@ -19,6 +19,7 @@ export type SplitMethod = Schemas['SplitMethod']
 
 export type SplitColumn =
   | 'date'
+  | 'payee'
   | 'description'
   | 'amount'
   | 'split'
@@ -30,6 +31,7 @@ export type SplitColumn =
 
 export const splitColumns: Array<SplitColumn> = [
   'date',
+  'payee',
   'description',
   'amount',
   'split',
@@ -42,7 +44,8 @@ export const splitColumns: Array<SplitColumn> = [
 
 export const splitLabels: Record<SplitColumn, string> = {
   date: '日期',
-  description: '項目',
+  payee: '收付款對象',
+  description: '說明',
   amount: '金額',
   split: '誰付・怎麼分',
   mine: '我的份',
@@ -86,6 +89,9 @@ export interface SplitRow {
   deleted: boolean
   /** ISO date. */
   date: string
+  /** Whom the money went to, the transactions' payee (ADR-162); a settlement's is the other one. */
+  payee: string
+  /** What it was; it goes into the transactions' notes. */
   description: string
   total: number | null
   foreign: Foreign | null
@@ -522,6 +528,7 @@ export function rowFromExpense(x: SharedExpense, people: People): SplitRow {
     base: x,
     deleted: false,
     date: x.date,
+    payee: x.payee,
     description: x.description,
     total: x.total,
     foreign: x.foreign
@@ -570,6 +577,7 @@ export function newSplitRow(
     base: null,
     deleted: false,
     date,
+    payee: '',
     description: '',
     total: null,
     foreign: null,
@@ -662,6 +670,8 @@ export function toSplitInput(
           ]
     }
   }
+  // A settlement's transactions name the other one (ADR-162).
+  if (!row.settlement && row.payee.trim()) input.payee = row.payee.trim()
   if (row.foreign) input.foreign = { ...row.foreign }
   if (need.account && row.accountId) input.accountId = row.accountId
   if (need.category && row.categoryId) input.categoryId = row.categoryId
@@ -684,8 +694,14 @@ export function validateSplit(
 ): SplitProblem | null {
   if (row.deleted) return null
   const friend = friendOf(people)
-  if (!row.description.trim())
-    return { field: 'description', message: '請輸入項目，例如：晚餐、計程車' }
+  // A payee, what it was, or both (ADR-162); a settlement says what it was.
+  if (!row.description.trim() && (row.settlement || !row.payee.trim()))
+    return row.settlement
+      ? { field: 'description', message: '請輸入說明，例如：還款' }
+      : {
+          field: 'payee',
+          message: '請輸入收付款對象或說明，例如：鼎泰豐、晚餐',
+        }
   const total = totalOf(row, people)
   if (!total || total <= 0)
     return {
@@ -776,6 +792,8 @@ export function splitCellText(
   switch (column) {
     case 'date':
       return row.date
+    case 'payee':
+      return row.payee
     case 'description':
       return row.description
     case 'amount':
@@ -819,9 +837,11 @@ export function splitPatch(
       if (!date) return '看不懂這個日期：可以輸入 11/5、5、t（今天）或 -1'
       return { date }
     }
+    case 'payee':
+      if ([...value].length > 64) return '收付款對象最多 64 個字'
+      return { payee: value }
     case 'description':
-      if (!value) return '請輸入項目'
-      if ([...value].length > 200) return '項目最多 200 個字'
+      if ([...value].length > 200) return '說明最多 200 個字'
       return { description: value }
     case 'amount':
       return parseTotal(value, ctx.minorUnits)
@@ -869,7 +889,7 @@ export function splitProblemColumn(field: string): SplitColumn | null {
 
 /** zh-TW messages for the problems the server reports per expense. */
 export const splitProblemMessages: Record<string, string> = {
-  description_required: '請輸入項目',
+  description_required: '請輸入收付款對象或說明',
   too_long: '內容太長',
   invalid_amount: '金額要大於 0',
   invalid_kind: '分法看不懂',

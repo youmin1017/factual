@@ -170,15 +170,16 @@ func (q *Queries) CreatePlaceholderWithID(ctx context.Context, arg CreatePlaceho
 }
 
 const createSharedTransaction = `-- name: CreateSharedTransaction :one
-insert into transactions (budget_id, date, note, shared_expense_id, created_by, needs_review)
+insert into transactions (budget_id, date, payee_id, note, shared_expense_id, created_by, needs_review)
 values ($1, $2, $3, $4, $5,
-        $6)
+        $6, $7)
 returning id
 `
 
 type CreateSharedTransactionParams struct {
 	BudgetID        uuid.UUID
 	Date            time.Time
+	PayeeID         uuid.NullUUID
 	Note            string
 	SharedExpenseID uuid.NullUUID
 	CreatedBy       uuid.NullUUID
@@ -189,6 +190,7 @@ func (q *Queries) CreateSharedTransaction(ctx context.Context, arg CreateSharedT
 	row := q.db.QueryRow(ctx, createSharedTransaction,
 		arg.BudgetID,
 		arg.Date,
+		arg.PayeeID,
 		arg.Note,
 		arg.SharedExpenseID,
 		arg.CreatedBy,
@@ -572,7 +574,10 @@ func (q *Queries) GetSharedTransaction(ctx context.Context, arg GetSharedTransac
 }
 
 const getSharedTransactionInfo = `-- name: GetSharedTransactionInfo :one
-select id, note from transactions where budget_id = $1 and shared_expense_id = $2
+select t.id, t.note, coalesce(p.name, '')::text as payee
+  from transactions t
+  left join payees p on p.budget_id = t.budget_id and p.id = t.payee_id
+ where t.budget_id = $1 and t.shared_expense_id = $2
 `
 
 type GetSharedTransactionInfoParams struct {
@@ -581,15 +586,16 @@ type GetSharedTransactionInfoParams struct {
 }
 
 type GetSharedTransactionInfoRow struct {
-	ID   uuid.UUID
-	Note string
+	ID    uuid.UUID
+	Note  string
+	Payee string
 }
 
-// A participant's transaction of an expense: its id and note.
+// A participant's transaction of an expense: its id, note and payee.
 func (q *Queries) GetSharedTransactionInfo(ctx context.Context, arg GetSharedTransactionInfoParams) (GetSharedTransactionInfoRow, error) {
 	row := q.db.QueryRow(ctx, getSharedTransactionInfo, arg.BudgetID, arg.SharedExpenseID)
 	var i GetSharedTransactionInfoRow
-	err := row.Scan(&i.ID, &i.Note)
+	err := row.Scan(&i.ID, &i.Note, &i.Payee)
 	return i, err
 }
 
@@ -817,15 +823,16 @@ func (q *Queries) ListEntryCleared(ctx context.Context, transactionID uuid.UUID)
 }
 
 const listExpenseDescriptions = `-- name: ListExpenseDescriptions :many
-select id, description from shared_expenses where id = any($1::uuid[])
+select id, description, payee from shared_expenses where id = any($1::uuid[])
 `
 
 type ListExpenseDescriptionsRow struct {
 	ID          uuid.UUID
 	Description string
+	Payee       string
 }
 
-// What the expenses said before a save (a note still saying it follows it).
+// What the expenses said before a save (a note or payee still saying it follows it).
 func (q *Queries) ListExpenseDescriptions(ctx context.Context, ids []uuid.UUID) ([]ListExpenseDescriptionsRow, error) {
 	rows, err := q.db.Query(ctx, listExpenseDescriptions, ids)
 	if err != nil {
@@ -835,7 +842,7 @@ func (q *Queries) ListExpenseDescriptions(ctx context.Context, ids []uuid.UUID) 
 	var items []ListExpenseDescriptionsRow
 	for rows.Next() {
 		var i ListExpenseDescriptionsRow
-		if err := rows.Scan(&i.ID, &i.Description); err != nil {
+		if err := rows.Scan(&i.ID, &i.Description, &i.Payee); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -906,7 +913,7 @@ func (q *Queries) ListExpenseShares(ctx context.Context, ids []uuid.UUID) ([]Sha
 }
 
 const listFriendExpenses = `-- name: ListFriendExpenses :many
-select se.id, se.kind, se.date, se.description, se.note, se.currency, se.total_amount,
+select se.id, se.kind, se.date, se.description, se.payee, se.note, se.currency, se.total_amount,
        se.orig_currency, se.orig_amount, se.fx_rate, se.split_method, se.created_by, se.updated_by, se.settles
   from shared_expenses se
  where se.group_id is null and se.deleted_at is null
@@ -925,6 +932,7 @@ type ListFriendExpensesRow struct {
 	Kind         SharedKind
 	Date         time.Time
 	Description  string
+	Payee        string
 	Note         string
 	Currency     string
 	TotalAmount  int64
@@ -951,6 +959,7 @@ func (q *Queries) ListFriendExpenses(ctx context.Context, arg ListFriendExpenses
 			&i.Kind,
 			&i.Date,
 			&i.Description,
+			&i.Payee,
 			&i.Note,
 			&i.Currency,
 			&i.TotalAmount,
@@ -1659,12 +1668,14 @@ func (q *Queries) SoftDeleteSharedExpense(ctx context.Context, arg SoftDeleteSha
 
 const updateSharedTransaction = `-- name: UpdateSharedTransaction :exec
 update transactions
-   set date = $1, note = $2, needs_review = $3, updated_at = now()
- where budget_id = $4 and id = $5
+   set date = $1, payee_id = $2, note = $3,
+       needs_review = $4, updated_at = now()
+ where budget_id = $5 and id = $6
 `
 
 type UpdateSharedTransactionParams struct {
 	Date        time.Time
+	PayeeID     uuid.NullUUID
 	Note        string
 	NeedsReview bool
 	BudgetID    uuid.UUID
@@ -1674,6 +1685,7 @@ type UpdateSharedTransactionParams struct {
 func (q *Queries) UpdateSharedTransaction(ctx context.Context, arg UpdateSharedTransactionParams) error {
 	_, err := q.db.Exec(ctx, updateSharedTransaction,
 		arg.Date,
+		arg.PayeeID,
 		arg.Note,
 		arg.NeedsReview,
 		arg.BudgetID,
@@ -1705,14 +1717,14 @@ func (q *Queries) UpsertCategoryMapping(ctx context.Context, arg UpsertCategoryM
 }
 
 const upsertSharedExpense = `-- name: UpsertSharedExpense :exec
-insert into shared_expenses (id, kind, group_id, date, description, note, currency, total_amount,
+insert into shared_expenses (id, kind, group_id, date, description, payee, note, currency, total_amount,
                              orig_currency, orig_amount, fx_rate, split_method, category_hint, settles, created_by, created_at)
-values ($1, $2, $3, $4, $5, $6,
-        $7, $8, $9, $10,
-        $11, $12, $13, $14, $15,
+values ($1, $2, $3, $4, $5, $6, $7,
+        $8, $9, $10, $11,
+        $12, $13, $14, $15, $16,
         clock_timestamp())
 on conflict (id) do update
-   set kind = excluded.kind, date = excluded.date, description = excluded.description, note = excluded.note,
+   set kind = excluded.kind, date = excluded.date, description = excluded.description, payee = excluded.payee, note = excluded.note,
        total_amount = excluded.total_amount, orig_currency = excluded.orig_currency,
        orig_amount = excluded.orig_amount, fx_rate = excluded.fx_rate, split_method = excluded.split_method,
        category_hint = excluded.category_hint, settles = excluded.settles, updated_by = excluded.created_by, updated_at = now()
@@ -1725,6 +1737,7 @@ type UpsertSharedExpenseParams struct {
 	GroupID      uuid.NullUUID
 	Date         time.Time
 	Description  string
+	Payee        string
 	Note         string
 	Currency     string
 	TotalAmount  int64
@@ -1749,6 +1762,7 @@ func (q *Queries) UpsertSharedExpense(ctx context.Context, arg UpsertSharedExpen
 		arg.GroupID,
 		arg.Date,
 		arg.Description,
+		arg.Payee,
 		arg.Note,
 		arg.Currency,
 		arg.TotalAmount,

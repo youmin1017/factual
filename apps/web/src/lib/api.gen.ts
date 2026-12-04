@@ -3263,6 +3263,7 @@ export interface components {
       kind: components['schemas']['SharedKind']
       /** Format: date */
       date: string
+      payee: string
       description: string
       /** Format: int64 */
       total: number
@@ -3411,6 +3412,9 @@ export interface components {
       kind: components['schemas']['SharedKind']
       /** Format: date */
       date: string
+      /** @description Whom the money went to (ADR-162); every participant's transaction carries it as its payee. Empty for settlements and older expenses. */
+      payee: string
+      /** @description What it was; it goes into the transactions' notes. */
       description: string
       note: string
       currency: string
@@ -3458,6 +3462,12 @@ export interface components {
       kind: components['schemas']['SharedKind']
       /** Format: date */
       date: string
+      /**
+       * @description Whom the money went to (ADR-162), the transactions' payee;
+       *     ignored for settlements, whose transactions name the other one.
+       *     A payee or a description is required.
+       */
+      payee?: string
       description: string
       note: string
       /** Format: int64 */

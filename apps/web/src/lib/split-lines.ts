@@ -973,7 +973,7 @@ export function repaidPatch(
     return n === paid.total
       ? { kind: 'none' }
       : { kind: 'update', id: paid.id, patch: { total: n } }
-  const what = row.description.trim()
+  const what = row.description.trim() || row.payee.trim()
   const settlement: SplitRow = {
     ...newSplitRow(fresh.id, fresh.date, null, null, people),
     description: [...(what ? `還款：${what}` : '還款')].slice(0, 200).join(''),
@@ -1157,6 +1157,7 @@ const pasteOrder: Array<SplitColumn> = [
   'amount',
   'split',
   'date',
+  'payee',
   'description',
   'note',
   'category',
