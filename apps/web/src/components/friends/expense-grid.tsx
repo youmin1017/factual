@@ -60,9 +60,11 @@ import {
   choicePatch,
   choiceText,
   hasLines,
+  memberLinesBetween,
   needsLines,
   owingOn,
   owingView,
+  patchMemberLines,
   repaidLocked,
   repaidPatch,
   repaidText,
@@ -95,6 +97,7 @@ import type {
   SplitRowStatus,
 } from '#/lib/split'
 import type {
+  LinePlace,
   OwingView,
   RepaidField,
   RepaidView,
@@ -264,12 +267,23 @@ function writeDraft(
   }
 }
 
+/**
+ * The saved expenses as lines, newest first (ADR-161): the server lists
+ * them oldest first (by date, then as recorded).
+ */
+function savedRows(
+  expenses: Array<SharedExpense>,
+  people: People,
+): Array<SplitRow> {
+  return expenses.toReversed().map((x) => rowFromExpense(x, people))
+}
+
 function initialRows(
   expenses: Array<SharedExpense>,
   draft: Draft | null,
   people: People,
 ): Array<SplitRow> {
-  const saved = expenses.map((x) => rowFromExpense(x, people))
+  const saved = savedRows(expenses, people)
   if (!draft) return saved
   const at = new Map(saved.map((r, i) => [r.id, i]))
   const fresh: Array<SplitRow> = []
@@ -327,10 +341,8 @@ export function ExpenseGrid({
    * shown there, not as a line of its own (ADR-160).
    */
   const rows = shownLines(all)
-  const [cursor, setCursor] = useState(() => ({
-    row: Math.max(0, rows.length - 1),
-    col: 0,
-  }))
+  // The newest expense is the first line (ADR-161).
+  const [cursor, setCursor] = useState({ row: 0, col: 0 })
   const [mode, setMode] = useState<Mode>('normal')
   const [edit, setEdit] = useState('')
   const [pick, setPick] = useState(0)
@@ -342,6 +354,11 @@ export function ExpenseGrid({
   const [problems, setProblems] = useState<Map<string, SplitProblem>>(new Map())
   const [saving, setSaving] = useState(false)
   const [anchor, setAnchor] = useState(0)
+  /**
+   * Where under the anchor's expense a selection started on a member line
+   * began (-1: the expense's own line); null when it selects expenses.
+   */
+  const [anchorSub, setAnchorSub] = useState<number | null>(null)
   const [bulk, setBulk] = useState(false)
   const [help, setHelp] = useState(false)
   /** Expenses whose member lines are open under them (ADR-142). */
@@ -368,7 +385,12 @@ export function ExpenseGrid({
   const pending = useRef({ count: '', op: '' })
   const yanked = useRef<Array<SplitRow>>([])
   const lastChange = useRef<{ op: 'd' | 'p' | 'P'; lines: number } | null>(null)
-  const lastVisual = useRef<{ anchor: number; row: number } | null>(null)
+  const lastVisual = useRef<{
+    anchor: number
+    anchorSub: number | null
+    row: number
+    sub: number | null
+  } | null>(null)
   const opened = useRef<{ id: string; from: typeof cursor } | null>(null)
   /** The lines a command typed on ticked lines, or from the menu, acts on. */
   const commandIds = useRef<Array<string> | null>(null)
@@ -448,6 +470,22 @@ export function ExpenseGrid({
   const subLine =
     sub !== null && current && linesOpen(current) && sub < subCount(current)
       ? sub
+      : null
+  /**
+   * The member lines selected, when the selection started on one (ADR-161):
+   * those from the anchor to the cursor, under the open expenses.
+   */
+  const memberSelection: Array<LinePlace> | null =
+    selection && anchorSub !== null
+      ? memberLinesBetween(
+          { row: clamp(anchor), sub: anchorSub },
+          { row: cursor.row, sub: subLine ?? -1 },
+          memberCount,
+          (index) => {
+            const row = rows.at(index)
+            return row !== undefined && linesOpen(row)
+          },
+        )
       : null
   /** Where each line starts, the open ones' member lines below them. */
   const tops: Array<number> = []
@@ -734,11 +772,11 @@ export function ExpenseGrid({
       payer: t.from,
       receiver: people.friend ? null : t.to,
     }))
-    const index = rows.length
-    change([...rows, ...lines])
+    // Dated today, they go first (newest first, ADR-161).
+    change([...lines, ...rows])
     const mine = lines.findIndex((l) => needs(l, people).account)
     setCursor({
-      row: index + Math.max(0, mine),
+      row: Math.max(0, mine),
       col: columns.indexOf(mine >= 0 ? 'account' : 'date'),
     })
     const said = transfers
@@ -772,9 +810,10 @@ export function ExpenseGrid({
   // standard layer both call these
 
   /**
-   * `dd`: saved lines are marked deleted until :w and kept for `p`; unsaved
-   * lines are removed. Lines already marked have the mark taken off. False
-   * when nothing was done.
+   * `dd`: saved lines are marked deleted until :w and kept for `p`, which
+   * puts the same expense back rather than a copy beside it (ADR-161);
+   * unsaved lines are removed. Lines already marked have the mark taken
+   * off. False when nothing was done.
    */
   function deleteLines(ids: Array<string>): boolean {
     const targets = linesOf(ids)
@@ -788,7 +827,8 @@ export function ExpenseGrid({
       say(`已取消 ${chosen.size} 筆分帳的刪除標記`)
       return true
     }
-    yanked.current = targets.map((r) => ({ ...r, deleted: false, base: null }))
+    // Saved ones keep their id: `p` puts them back while they are marked.
+    yanked.current = targets.map((r) => ({ ...r, deleted: false }))
     const first = rows.findIndex((r) => chosen.has(r.id))
     const next = rows.flatMap((r) =>
       !chosen.has(r.id) ? [r] : r.base ? [{ ...r, deleted: true }] : [],
@@ -799,7 +839,7 @@ export function ExpenseGrid({
     tell(
       marked > 0
         ? `已標記刪除 ${marked} 筆分帳（:w 儲存後才會刪除，帳本裡的交易也會一起刪掉），u 可以復原`
-        : `已移除 ${targets.length} 筆未儲存的分帳，u 可以復原，p 可以貼上`,
+        : `已移除 ${targets.length} 筆未儲存的分帳，u 可以復原，p 可以貼回`,
       `已刪除 ${targets.length} 筆分帳（帳本裡的交易也會一起刪掉），Ctrl-Z 可以復原`,
     )
     return true
@@ -907,19 +947,39 @@ export function ExpenseGrid({
         '還沒有複製任何分帳：先勾選或在一行上按右鍵複製',
       )
     }
-    const lines = yanked.current.map((r) => ({
-      ...r,
-      id: crypto.randomUUID(),
-      base: null,
-      deleted: false,
-      settles: null,
-    }))
+    // An expense cut with dd and still marked deleted is put back as
+    // itself, at the cursor (ADR-161); anything else becomes a new one.
+    const marked = new Set(rows.filter((r) => r.deleted).map((r) => r.id))
+    const back = new Set<string>()
+    const lines = yanked.current.map((r) => {
+      if (r.base && marked.has(r.id)) {
+        back.add(r.id)
+        return { ...r, deleted: false }
+      }
+      return {
+        ...r,
+        id: crypto.randomUUID(),
+        base: null,
+        deleted: false,
+        settles: null,
+      }
+    })
     const at = rows.length === 0 ? 0 : cursor.row + (after ? 1 : 0)
-    const next = rows.toSpliced(at, 0, ...lines)
+    const index = at - rows.slice(0, at).filter((r) => back.has(r.id)).length
+    const kept = rows.filter((r) => !back.has(r.id))
+    const next = kept.toSpliced(index, 0, ...lines)
     change(next)
-    setCursor((c) => ({ ...c, row: clamp(at, next.length) }))
+    setCursor((c) => ({ ...c, row: clamp(index, next.length) }))
+    setSub(null)
     lastChange.current = { op: after ? 'p' : 'P', lines: 1 }
-    if (lines.length > 1) say(`已貼上 ${lines.length} 筆分帳`)
+    if (back.size > 0) {
+      // Put back once; pasting again makes copies.
+      yanked.current = yanked.current.map((r) => ({ ...r, base: null }))
+      tell(
+        `已放回 ${back.size} 筆分帳，取消刪除標記（分帳依日期排列，:w 後回到日期的位置）`,
+        `已放回 ${back.size} 筆分帳`,
+      )
+    } else if (lines.length > 1) say(`已貼上 ${lines.length} 筆分帳`)
   }
 
   function repeat() {
@@ -933,18 +993,109 @@ export function ExpenseGrid({
 
   // ---------- visual mode
 
-  function startVisual(from: number, to: number) {
+  /**
+   * Starts selecting from line `from` to `to`; from a member line
+   * (`fromSub`) it selects member lines rather than expenses (ADR-161).
+   */
+  function startVisual(from: number, to: number, fromSub: number | null) {
     if (rows.length === 0) return say('還沒有分帳，按 o 新增一筆')
     setAnchor(clamp(from))
+    setAnchorSub(fromSub)
+    if (clamp(to) !== cursor.row) setSub(null)
     setCursor((c) => ({ ...c, row: clamp(to) }))
     setMessage(null)
     setMode('visual')
   }
 
   function endVisual() {
-    lastVisual.current = { anchor, row: cursor.row }
+    lastVisual.current = { anchor, anchorSub, row: cursor.row, sub: subLine }
     setBulk(false)
     setMode('normal')
+  }
+
+  /** The expense's and the member's ids of the selected member lines. */
+  function selectedMembers(
+    places: Array<LinePlace>,
+  ): Array<{ id: string; member: string }> {
+    return places.flatMap(({ row, sub: k }) => {
+      const id = rows.at(row)?.id
+      const member = people.members[k]?.id
+      return id && member ? [{ id, member }] : []
+    })
+  }
+
+  /** c on selected member lines: one value typed for all of them (ADR-161). */
+  function changeMemberSelection(places: Array<LinePlace>) {
+    if (locked()) return
+    const field = lineField(column)
+    if (!field)
+      return say(
+        '成員列能一次改「誰付・怎麼分」「金額」「還欠」「帳戶」「日期」欄',
+        'error',
+      )
+    if (places.length === 0)
+      return say(
+        '沒有選到成員列：先展開分帳（za），再選取底下的成員列',
+        'error',
+      )
+    setEdit('')
+    setPick(0)
+    setNavigated(false)
+    setBulk(true)
+    setMode('insert')
+    say(
+      `輸入的${splitLabels[column]}會套用到 ${places.length} 個成員列${
+        field === 'part' && memberSelectionToggles(places)
+          ? '（平分的輸入「分」或「不分」）'
+          : ''
+      }；Enter 套用，沒輸入就按 Esc 取消`,
+    )
+  }
+
+  function memberSelectionToggles(places: Array<LinePlace>): boolean {
+    return places.some(({ row }) => {
+      const r = rows.at(row)
+      return r !== undefined && splitLineToggles(r, 'part')
+    })
+  }
+
+  /** The value typed for the selected member lines, kept on each that takes it. */
+  function commitMemberBulk(places: Array<LinePlace>, text: string): boolean {
+    const field = lineField(column)
+    if (!field) return true
+    const result = patchMemberLines(
+      all,
+      selectedMembers(places),
+      field,
+      text,
+      people,
+      ctx,
+      () => ({
+        id: crypto.randomUUID(),
+        date: today,
+        accountId: defaultAccount(),
+      }),
+    )
+    if (result.error && result.changed.length === 0) {
+      say(result.error, 'error')
+      return false
+    }
+    if (result.changed.length > 0) {
+      changeAll(result.rows)
+      clearProblems(result.changed)
+    }
+    lastVisual.current = { anchor, anchorSub, row: cursor.row, sub: subLine }
+    setBulk(false)
+    const done = places.length - result.skipped
+    say(
+      `已修改 ${done} 個成員列的${splitLabels[column]}${
+        result.skipped > 0 ? `，略過 ${result.skipped} 個` : ''
+      }${result.error ? `（${result.error}）` : ''}${
+        result.changed.length > 0 && !standard ? '；:w 儲存' : ''
+      }`,
+      result.error ? 'error' : 'info',
+    )
+    return true
   }
 
   function changeSelection(range: Range) {
@@ -972,6 +1123,7 @@ export function ExpenseGrid({
       say('沒有輸入，未修改任何分帳')
       return true
     }
+    if (memberSelection) return commitMemberBulk(memberSelection, text)
     let error = ''
     let skipped = 0
     const changed = patchRows(idsIn(selection), (row) => {
@@ -991,8 +1143,9 @@ export function ExpenseGrid({
       say(error, 'error')
       return false
     }
-    lastVisual.current = { anchor, row: cursor.row }
+    lastVisual.current = { anchor, anchorSub, row: cursor.row, sub: subLine }
     setBulk(false)
+    setSub(null)
     setCursor((c) => ({ ...c, row: selection.from }))
     say(
       `已修改 ${changed} 筆分帳的${splitLabels[column]}${
@@ -1255,6 +1408,15 @@ export function ExpenseGrid({
     return splitCellText(row, col, ctx)
   }
 
+  /**
+   * Whether the cell being typed in is a member line's: the cursor's, or
+   * every selected one's (ADR-161); a value for selected expenses is the
+   * expenses' own, wherever the cursor is.
+   */
+  function onMemberCell(): boolean {
+    return bulk ? memberSelection !== null : subLine !== null
+  }
+
   function suggestions(): Array<Suggestion> {
     if (mode !== 'insert' || !current) return []
     // The cell's own text, while nothing has been typed over it: every
@@ -1270,7 +1432,7 @@ export function ExpenseGrid({
     const pickFrom = (list: Array<Suggestion>) =>
       rankCell(list, edit, own, (o) => o.value)
     // On a member line only a repayment's account is picked from a list.
-    if (subLine !== null && column !== 'account') return []
+    if (onMemberCell() && column !== 'account') return []
     switch (column) {
       case 'amount': {
         // The total the parts say, when the typed one is not it (ADR-147).
@@ -1326,7 +1488,7 @@ export function ExpenseGrid({
         ? edit
         : highlighted
     }
-    if (subLine === null && column === 'split')
+    if (!onMemberCell() && column === 'split')
       return options.some((o) => o.value === edit.trim()) ? edit : highlighted
     return edit
   }
@@ -1536,7 +1698,7 @@ export function ExpenseGrid({
         setSavedAt(Date.now())
         return true
       }
-      const next = fresh.map((x) => rowFromExpense(x, people))
+      const next = savedRows(fresh, people)
       writeDraft(key, null, people)
       history.current = { undo: [], redo: [] }
       setAll(next)
@@ -1592,7 +1754,7 @@ export function ExpenseGrid({
 
   function discard() {
     if (locked()) return
-    const fresh = expenses.map((x) => rowFromExpense(x, people))
+    const fresh = savedRows(expenses, people)
     writeDraft(key, null, people)
     changeAll(fresh)
     setProblems(new Map())
@@ -1671,7 +1833,8 @@ export function ExpenseGrid({
         return done(() => {
           const last = lastVisual.current
           if (!last) return say('還沒有選取過（V 開始選取）')
-          startVisual(last.anchor, last.row)
+          startVisual(last.anchor, last.row, last.anchorSub)
+          setSub(last.sub)
         })
       }
       const dir = p.op === '<C-w>' ? windowDirection(k) : null
@@ -1746,23 +1909,35 @@ export function ExpenseGrid({
           return done(() => {
             setAnchor(cursor.row)
             setCursor((c) => ({ ...c, row: anchor }))
+            // Selecting member lines, the anchor's member line too.
+            if (anchorSub === null) return setSub(null)
+            setAnchorSub(subLine ?? -1)
+            setSub(anchorSub < 0 ? null : anchorSub)
           })
         case 'd':
         case 'D':
         case 'X':
-          return done(() => {
-            endVisual()
-            deleteRange(range)
-          })
         case 'y':
         case 'Y':
+          if (memberSelection)
+            return done(() =>
+              say(
+                '成員列不能刪除或複製：要改就按 c（清空還欠就是移除已還）；要選分帳，從分帳那一列開始 V',
+                'error',
+              ),
+            )
           return done(() => {
             endVisual()
-            yank(range)
+            if (k === 'y' || k === 'Y') yank(range)
+            else deleteRange(range)
           })
         case 'c':
         case 's':
-          return done(() => changeSelection(range))
+          return done(() =>
+            memberSelection
+              ? changeMemberSelection(memberSelection)
+              : changeSelection(range),
+          )
         default:
           pending.current = { count: '', op: '' }
           return false
@@ -1772,7 +1947,12 @@ export function ExpenseGrid({
     switch (k) {
       case 'v':
       case 'V':
-        return done(() => startVisual(cursor.row, cursor.row + count - 1))
+        // On a member line, member lines are selected (ADR-161).
+        return done(() =>
+          subLine !== null && subLine < memberCount
+            ? startVisual(cursor.row, cursor.row, subLine)
+            : startVisual(cursor.row, cursor.row + count - 1, null),
+        )
       case 'd':
       case 'y':
         pending.current = { count: p.count, op: k }
@@ -1936,8 +2116,12 @@ export function ExpenseGrid({
     }
     if (mode === 'insert' && !commitCell(edit)) return
     if (click.extend) {
-      if (mode !== 'visual') setAnchor(cursor.row)
+      if (mode !== 'visual') {
+        setAnchor(cursor.row)
+        setAnchorSub(null)
+      }
       setMode('visual')
+      setSub(null)
       setCursor({ row: index, col })
       gridRef.current?.focus({ preventScroll: true })
       return
@@ -1965,6 +2149,18 @@ export function ExpenseGrid({
       return
     }
     if (mode === 'insert' && !commitCell(edit)) return
+    // Shift-click from a member line selects member lines (ADR-161).
+    if (click.extend && (mode === 'visual' || subLine !== null)) {
+      if (mode !== 'visual') {
+        setAnchor(cursor.row)
+        setAnchorSub(subLine)
+      }
+      setMode('visual')
+      setCursor({ row: index, col })
+      setSub(k)
+      gridRef.current?.focus({ preventScroll: true })
+      return
+    }
     if (mode === 'visual') endVisual()
     setMode('normal')
     setCursor({ row: index, col })
@@ -2469,7 +2665,7 @@ export function ExpenseGrid({
                 )}
 
                 <div style={{ height: bottom }} className="relative">
-                  {selection && (
+                  {selection && !memberSelection && (
                     <div
                       aria-hidden
                       className="pointer-events-none absolute inset-x-0 border-l-2 border-kraft bg-kraft/15"
@@ -2481,6 +2677,17 @@ export function ExpenseGrid({
                       }}
                     />
                   )}
+                  {memberSelection?.map(({ row, sub: k }) => (
+                    <div
+                      key={`${row}:${k}`}
+                      aria-hidden
+                      className="pointer-events-none absolute inset-x-0 border-l-2 border-kraft bg-kraft/15"
+                      style={{
+                        top: topOf(row) + (k + 1) * ROW_HEIGHT,
+                        height: ROW_HEIGHT,
+                      }}
+                    />
+                  ))}
                   {current && (
                     <>
                       <div
@@ -2590,9 +2797,11 @@ export function ExpenseGrid({
                         inputRef={inputRef}
                         value={edit}
                         label={
-                          bulk && selection
-                            ? `${splitLabels[column]}（選取的分帳）`
-                            : splitLabels[column]
+                          bulk && memberSelection
+                            ? `${splitLabels[column]}（選取的成員列）`
+                            : bulk && selection
+                              ? `${splitLabels[column]}（選取的分帳）`
+                              : splitLabels[column]
                         }
                         numeric={
                           column === 'date'
@@ -2680,13 +2889,15 @@ export function ExpenseGrid({
           </span>
         ) : (
           <span className="truncate text-muted-foreground">
-            {selection
-              ? `已選 ${selection.to - selection.from + 1} 筆 · d 刪除 · y 複製 · c 修改 · ? 快捷鍵`
-              : mode === 'normal' && cursorLine
-                ? cursorLine
-                : standard
-                  ? '點格子編輯 · Enter 下一列 · Tab 下一格 · 點箭頭看每個人的分攤 · 右鍵更多動作 · : 指令 · 改完自動儲存'
-                  : 'hjkl 移動 · i 編輯 · o 新增 · :settle 結清 · :w 儲存 · ? 快捷鍵'}
+            {memberSelection
+              ? `已選 ${memberSelection.length} 個成員列 · c 這一欄一起改 · ? 快捷鍵`
+              : selection
+                ? `已選 ${selection.to - selection.from + 1} 筆 · d 刪除 · y 複製 · c 修改 · ? 快捷鍵`
+                : mode === 'normal' && cursorLine
+                  ? cursorLine
+                  : standard
+                    ? '點格子編輯 · Enter 下一列 · Tab 下一格 · 點箭頭看每個人的分攤 · 右鍵更多動作 · : 指令 · 改完自動儲存'
+                    : 'hjkl 移動 · i 編輯 · o 新增 · :settle 結清 · :w 儲存 · ? 快捷鍵'}
           </span>
         )}
       </div>

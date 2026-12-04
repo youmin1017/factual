@@ -5,10 +5,12 @@ import {
   choicePatch,
   choiceText,
   hasLines,
+  memberLinesBetween,
   needsLines,
   owedOn,
   owingOn,
   owingView,
+  patchMemberLines,
   repaidLocked,
   repaidPatch,
   repaidText,
@@ -701,6 +703,11 @@ assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
   assert.equal(fifo.get('x')?.get('hua')?.left, 0)
   assert.equal(fifo.get('y')?.get('hua')?.left, 0, '100 + 300 = 400')
   assert.equal(fifo.get('y')?.get('ming')?.left, 100)
+  // Of two on one day, the one higher up (newest first, ADR-161) is the later.
+  const sameDay = line({ id: 'z', date: dinner.date, total: 300 })
+  const order = owingOn([sameDay, dinner, { ...settle, total: 300 }], group)
+  assert.equal(order.get('z')?.get('hua')?.left, 100)
+  assert.equal(order.get('x')?.get('hua')?.left, 0)
   // Marked deleted, a line counts for nothing.
   assert.equal(
     owingOn([dinner, { ...repay, deleted: true }], group)
@@ -833,6 +840,112 @@ assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
   assert.equal(fr.row.receiver, null, 'the other one')
   assert.equal(toSplitInput(fr.row, pair).shares.length, 1)
   assert.equal(owedOn(bothPaid, pair, 'ming'), 150)
+}
+
+// ---------- several member lines at once (ADR-161)
+
+{
+  // Three expenses, the first and the last open: from the second member
+  // line of the first to the first of the last, expense lines left out.
+  const open = (index: number) => index !== 1
+  assert.deepEqual(
+    memberLinesBetween({ row: 2, sub: 0 }, { row: 0, sub: 1 }, 3, open),
+    [
+      { row: 0, sub: 1 },
+      { row: 0, sub: 2 },
+      { row: 2, sub: 0 },
+    ],
+  )
+  // From an expense's own line (-1), all its members.
+  assert.equal(
+    memberLinesBetween({ row: 0, sub: -1 }, { row: 0, sub: 5 }, 3, open).length,
+    3,
+  )
+
+  const bank = { id: 'bank', name: '台新', onBudget: true, closed: false }
+  const cash = { id: 'cash', name: '現金', onBudget: true, closed: false }
+  const money = {
+    ...ctx,
+    accounts: new Map([
+      ['bank', bank],
+      ['cash', cash],
+    ]),
+  }
+  let n = 0
+  const fresh = () => ({
+    id: `r${++n}`,
+    date: '2026-11-20',
+    accountId: 'cash',
+  })
+  const dinner = line({ accountId: 'bank' })
+  const twoOwe = [
+    { id: 'x', member: 'ming' },
+    { id: 'x', member: 'hua' },
+  ]
+  // 已還 on twoOwe: two repayments; the payer's own line is passed over.
+  const paid = patchMemberLines(
+    [dinner],
+    [...twoOwe, { id: 'x', member: 'me' }],
+    'repaid',
+    '300',
+    group,
+    money,
+    fresh,
+  )
+  assert.equal(paid.rows.length, 3)
+  assert.deepEqual(paid.changed, ['r1', 'r2'])
+  assert.equal(paid.skipped, 1)
+  assert.match(paid.error, /我付的/)
+  // Their account changed on twoOwe at once.
+  const moved = patchMemberLines(
+    paid.rows,
+    twoOwe,
+    'account',
+    '現金',
+    group,
+    money,
+    fresh,
+  )
+  assert.deepEqual(
+    moved.rows.filter((r) => r.settlement).map((r) => r.accountId),
+    ['cash', 'cash'],
+  )
+  assert.deepEqual(moved.changed, ['r1', 'r2'])
+  // Emptied: the unsaved repayments go.
+  const gone = patchMemberLines(
+    moved.rows,
+    twoOwe,
+    'repaid',
+    '',
+    group,
+    money,
+    fresh,
+  )
+  assert.deepEqual(
+    gone.rows.map((r) => r.id),
+    ['x'],
+  )
+  // 平分: 不分 takes twoOwe out, a second time changes nothing.
+  const out = patchMemberLines(
+    [dinner],
+    twoOwe,
+    'part',
+    '不分',
+    group,
+    money,
+    fresh,
+  )
+  assert.deepEqual(out.rows[0].among, ['me'])
+  assert.equal(
+    patchMemberLines(out.rows, twoOwe, 'part', '不分', group, money, fresh)
+      .changed.length,
+    0,
+  )
+  assert.equal(
+    patchMemberLines([dinner], twoOwe, 'part', '300', group, money, fresh)
+      .skipped,
+    2,
+  )
 }
 
 console.log('split-lines: ok')

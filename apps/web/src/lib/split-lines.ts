@@ -3,6 +3,7 @@ import { evalAmount, formatDate } from './register.ts'
 import {
   derivedSplitColumns,
   effectsOf,
+  lineLocked,
   memberBalances,
   nameOf,
   needs,
@@ -744,7 +745,8 @@ export interface Owing {
  * all; it is laid on their latest expenses first, each up to what is left
  * of it after what was paid back on its line, so a repayment that names no
  * expense (:settle) pays off the oldest. Lines marked deleted count for
- * nothing.
+ * nothing. The rows are in the page's order, newest first (ADR-161): of
+ * two on one day, the one higher up is the later.
  */
 export function owingOn(
   rows: Array<SplitRow>,
@@ -756,7 +758,7 @@ export function owingOn(
   const latest = live
     .map((r, i) => ({ r, i }))
     .filter(({ r }) => !r.settlement)
-    .toSorted((a, b) => b.r.date.localeCompare(a.r.date) || b.i - a.i)
+    .toSorted((a, b) => b.r.date.localeCompare(a.r.date) || a.i - b.i)
   for (const [member, balance] of balances) {
     let due = Math.max(0, -balance)
     for (const { r } of latest) {
@@ -988,6 +990,155 @@ export function repaidPatch(
     settlement.accountId = own ?? fresh.accountId
   }
   return { kind: 'add', row: settlement }
+}
+
+// ---------- several member lines at once (ADR-161)
+
+/** A line of the grid: an expense's own (`sub` -1) or one of its member lines. */
+export interface LinePlace {
+  row: number
+  sub: number
+}
+
+/**
+ * The member lines from one place of the grid to another, both included,
+ * in the grid's order: those of the open expenses (`open`, by row),
+ * `members` under each. Expense lines and 合計 lines are not among them.
+ */
+export function memberLinesBetween(
+  a: LinePlace,
+  b: LinePlace,
+  members: number,
+  open: (row: number) => boolean,
+): Array<LinePlace> {
+  const upTo = (x: LinePlace, y: LinePlace) =>
+    x.row < y.row || (x.row === y.row && x.sub <= y.sub)
+  const [lo, hi] = upTo(a, b) ? [a, b] : [b, a]
+  const out: Array<LinePlace> = []
+  for (let row = lo.row; row <= hi.row; row++) {
+    if (!open(row)) continue
+    for (let sub = 0; sub < members; sub++) {
+      const at = { row, sub }
+      if (upTo(lo, at) && upTo(at, hi)) out.push(at)
+    }
+  }
+  return out
+}
+
+/** What a value typed for several member lines at once does. */
+export interface MemberLinesChange {
+  rows: Array<SplitRow>
+  /** The lines changed, added or removed, by id. */
+  changed: Array<string>
+  /** Member lines left as they were: they cannot take the value. */
+  skipped: number
+  /** Why the first of those cannot. */
+  error: string
+}
+
+/**
+ * A value typed for several member lines at once (ADR-161), as typing it
+ * on each in turn would do: their part or what they paid
+ * (splitLinePatch; 分 or 不分 for a member in or out of 平分), or what
+ * they paid back, its account or its date (repaidPatch, a new repayment
+ * from `fresh`). A line that cannot take it is passed over and the first
+ * reason kept. Paying back may be recorded also on an expense the caller
+ * may not change (ADR-158), not on a repayment they may not change.
+ */
+export function patchMemberLines(
+  all: Array<SplitRow>,
+  lines: Array<{ id: string; member: string }>,
+  field: SplitLineField | RepaidField,
+  text: string,
+  people: People,
+  ctx: Context,
+  fresh: () => { id: string; date: string; accountId: string | null },
+): MemberLinesChange {
+  let rows = all
+  const changed = new Set<string>()
+  let skipped = 0
+  let error = ''
+  const skip = (why: string) => {
+    skipped++
+    error ||= why
+  }
+  for (const { id, member } of lines) {
+    const row = rows.find((r) => r.id === id)
+    if (!row) continue
+    if (row.deleted) {
+      skip('這筆分帳已標記刪除')
+      continue
+    }
+    if (field === 'repaid' || field === 'account' || field === 'date') {
+      const paid = repaymentsOf(rows, id, member).at(0)
+      const locked = paid ? lineLocked(paid, people) : null
+      if (locked) {
+        skip(locked)
+        continue
+      }
+      const result = repaidPatch(
+        row,
+        rows,
+        people,
+        member,
+        field,
+        text,
+        ctx,
+        fresh(),
+      )
+      if (typeof result === 'string') {
+        skip(result)
+        continue
+      }
+      switch (result.kind) {
+        case 'none':
+          break
+        case 'add':
+          rows = [...rows, result.row]
+          changed.add(result.row.id)
+          break
+        case 'update':
+          rows = rows.map((r) =>
+            r.id === result.id ? { ...r, ...result.patch } : r,
+          )
+          changed.add(result.id)
+          break
+        case 'remove':
+          rows = rows.flatMap((r) =>
+            r.id !== result.id ? [r] : r.base ? [{ ...r, deleted: true }] : [],
+          )
+          changed.add(result.id)
+          break
+      }
+      continue
+    }
+    const locked = lineLocked(row, people)
+    if (locked) {
+      skip(locked)
+      continue
+    }
+    let patch: Partial<SplitRow> | string
+    if (splitLineToggles(row, field)) {
+      // A switch: 分 puts them in the split, 不分 takes them out.
+      const want = text.trim()
+      if (want !== '分' && want !== '不分') {
+        skip('平分的成員列輸入「分」或「不分」')
+        continue
+      }
+      if (row.among.includes(member) === (want === '分')) continue
+      patch = splitLinePatch(row, people, member, field, '', ctx.minorUnits)
+    } else
+      patch = splitLinePatch(row, people, member, field, text, ctx.minorUnits)
+    if (typeof patch === 'string') {
+      skip(patch)
+      continue
+    }
+    const next = { ...row, ...patch }
+    if (JSON.stringify(next) === JSON.stringify(row)) continue
+    rows = rows.map((r) => (r.id === id ? next : r))
+    changed.add(id)
+  }
+  return { rows, changed: [...changed], skipped, error }
 }
 
 // ---------- spreadsheet cells (ADR-155)
