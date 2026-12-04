@@ -2,8 +2,10 @@ import { amountInputValue, formatAmount } from './money.ts'
 import { evalAmount } from './register.ts'
 import {
   derivedSplitColumns,
+  effectsOf,
   nameOf,
   needs,
+  newSplitRow,
   paidBy,
   receiverOf,
   sharesOf,
@@ -33,7 +35,10 @@ import type { People, SplitColumn, SplitMethod, SplitRow } from './split.ts'
 // line may be typed: the friend's sets the caller's to the rest of the
 // total, or of 100%.
 // Whether the parts add up is checked at :w (validateSplit), as any other
-// problem. Pure, tested with node.
+// problem. Under 往來 and 帳戶 a member line also says what that member has
+// paid back of it (已還, ADR-158): a settlement of its own, linked to the
+// expense, which typing there adds, changes or removes. Pure, tested with
+// node.
 
 /** A member line's editable cells: what they paid, their part. */
 export type SplitLineField = 'paid' | 'part'
@@ -227,6 +232,7 @@ function expensePatch(
   const patch: Partial<SplitRow> = {
     settlement: false,
     receiver: null,
+    settles: null,
     payer,
     paid:
       payer === null && row.payer === null && !row.settlement ? row.paid : {},
@@ -258,11 +264,13 @@ function expensePatch(
   }
 }
 
-/** Whether an expense has member lines to show under it. */
-export function hasLines(row: SplitRow, people: People): boolean {
-  if (row.settlement || bearsAll(row, people)) return false
-  if (row.payer === null) return true
-  return !friendOf(people) || row.method !== 'equal'
+/**
+ * Whether an expense has member lines to show under it: every expense,
+ * since what each has paid back (已還) is typed there even where the parts
+ * are not.
+ */
+export function hasLines(row: SplitRow, _people: People): boolean {
+  return !row.settlement
 }
 
 /** Whether the lines under an expense need filling in for it to be saved. */
@@ -627,6 +635,201 @@ export function splitFooter(
     fix,
     fixFrom,
   }
+}
+
+// ---------- paid back on the expense (ADR-158)
+
+/** A member line's cells for what was paid back: 已還 under 往來, its account under 帳戶. */
+export type RepaidField = 'repaid' | 'account'
+
+/**
+ * Whom `member` pays back on an expense: the one who paid it (with a
+ * friend, the other one); a string says why they cannot.
+ */
+export function repaidTo(
+  row: SplitRow,
+  people: People,
+  member: string,
+): { to: string } | string {
+  const friend = friendOf(people)
+  const name = nameOf(people, member)
+  if (row.settlement) return '還款沒有成員列'
+  if (friend) {
+    if (row.payer === member) return `${name}付了全部，是對方還${name}`
+    return { to: member === people.me ? friend : people.me }
+  }
+  if (row.payer === null)
+    return '幾個人一起付的分帳，誰還誰請用 :settle 或新增一筆還款'
+  if (row.payer === member) return `${name}付的，是別人還${name}`
+  return { to: row.payer }
+}
+
+/** The settlements typed as 已還 on the expense's line of `member`. */
+export function repaymentsOf(
+  rows: Array<SplitRow>,
+  expenseId: string,
+  member: string,
+): Array<SplitRow> {
+  return rows.filter(
+    (r) =>
+      !r.deleted &&
+      r.settlement &&
+      r.settles === expenseId &&
+      r.payer === member,
+  )
+}
+
+/** What `member` owes on the expense (their share less what they paid), 0 when nothing. */
+export function owedOn(row: SplitRow, people: People, member: string): number {
+  const n = effectsOf(row, people)?.get(member) ?? 0
+  return n < 0 ? -n : 0
+}
+
+/** What a member line shows of what was paid back. */
+export interface RepaidView {
+  /** 已還 300, or empty. */
+  amount: string
+  /** The caller's account the money went into or out of, when it went through them. */
+  account: string
+  /** What the empty 已還 cell says, muted: 欠 300 while they owe. */
+  hint: string
+  /** The repayments' dates, for the tooltip. */
+  title: string
+}
+
+export function repaidView(
+  row: SplitRow,
+  rows: Array<SplitRow>,
+  people: People,
+  member: string,
+  ctx: Context,
+): RepaidView {
+  const money = (n: number) => formatAmount(n, ctx.minorUnits)
+  const paid = repaymentsOf(rows, row.id, member)
+  const sum = paid.reduce((a, r) => a + (r.total ?? 0), 0)
+  const owed = owedOn(row, people, member)
+  const ok = typeof repaidTo(row, people, member) !== 'string'
+  const accounts = [
+    ...new Set(
+      paid.flatMap((r) =>
+        needs(r, people).account && r.accountId
+          ? [ctx.accounts.get(r.accountId)?.name ?? '']
+          : [],
+      ),
+    ),
+  ]
+  return {
+    amount: paid.length > 0 ? `已還 ${money(sum)}` : '',
+    account: accounts.join('、'),
+    hint: !ok ? '' : owed > 0 ? `欠 ${money(owed)}` : '已還',
+    title: paid.map((r) => `${r.date} 還 ${money(r.total ?? 0)}`).join('\n'),
+  }
+}
+
+/** Why a member line's 已還 or its account cannot be typed, or null. */
+export function repaidLocked(
+  row: SplitRow,
+  rows: Array<SplitRow>,
+  people: People,
+  member: string,
+  field: RepaidField,
+): string | null {
+  const to = repaidTo(row, people, member)
+  if (typeof to === 'string') return to
+  const paid = repaymentsOf(rows, row.id, member)
+  if (paid.length > 1)
+    return `${nameOf(people, member)}這一筆還了 ${paid.length} 次，請到那幾筆還款修改`
+  if (field === 'account') {
+    if (paid.length === 0) return '先在「往來」欄填已還多少，再選帳戶'
+    if (!needs(paid[0], people).account) return '這筆還款沒有經過我，不用填帳戶'
+  }
+  return null
+}
+
+/** The text a 已還 or account cell starts with: the amount owed while nothing is paid back. */
+export function repaidText(
+  row: SplitRow,
+  rows: Array<SplitRow>,
+  people: People,
+  member: string,
+  field: RepaidField,
+  ctx: Context,
+): string {
+  const paid = repaymentsOf(rows, row.id, member).at(0)
+  if (field === 'account')
+    return paid?.accountId ? (ctx.accounts.get(paid.accountId)?.name ?? '') : ''
+  if (paid)
+    return paid.total === null
+      ? ''
+      : amountInputValue(paid.total, ctx.minorUnits)
+  const owed = owedOn(row, people, member)
+  return owed > 0 ? amountInputValue(owed, ctx.minorUnits) : ''
+}
+
+/** What typing in a 已還 or account cell does to the lines. */
+export type RepaidChange =
+  | { kind: 'none' }
+  | { kind: 'add'; row: SplitRow }
+  | { kind: 'update'; id: string; patch: Partial<SplitRow> }
+  /** Removed when never saved, else marked deleted. */
+  | { kind: 'remove'; id: string }
+
+/**
+ * What a 已還 or account cell's value does, or why it cannot: 已還 adds the
+ * settlement (dated `fresh.date`, into or out of `fresh.accountId` when it
+ * goes through the caller), changes its amount, or removes it when emptied
+ * or 0; the account cell names the settlement's account.
+ */
+export function repaidPatch(
+  row: SplitRow,
+  rows: Array<SplitRow>,
+  people: People,
+  member: string,
+  field: RepaidField,
+  text: string,
+  ctx: Context,
+  fresh: { id: string; date: string; accountId: string | null },
+): RepaidChange | string {
+  const locked = repaidLocked(row, rows, people, member, field)
+  if (locked) return locked
+  const to = repaidTo(row, people, member)
+  if (typeof to === 'string') return to
+  const paid = repaymentsOf(rows, row.id, member).at(0)
+  const value = text.trim()
+  if (field === 'account') {
+    if (!paid) return '先在「往來」欄填已還多少，再選帳戶'
+    const account = [...ctx.accounts.values()].find(
+      (a) => a.name === value && a.onBudget && !a.closed,
+    )
+    if (!account) return '要選預算內、沒有關閉的帳戶'
+    return account.id === paid.accountId
+      ? { kind: 'none' }
+      : { kind: 'update', id: paid.id, patch: { accountId: account.id } }
+  }
+  const n = value === '' ? 0 : evalAmount(value, ctx.minorUnits)
+  if (n === null || n < 0) return '還了多少？例如 300 或 120+80'
+  if (n === 0) return paid ? { kind: 'remove', id: paid.id } : { kind: 'none' }
+  if (paid)
+    return n === paid.total
+      ? { kind: 'none' }
+      : { kind: 'update', id: paid.id, patch: { total: n } }
+  const what = row.description.trim()
+  const settlement: SplitRow = {
+    ...newSplitRow(fresh.id, fresh.date, null, null, people),
+    description: [...(what ? `還款：${what}` : '還款')].slice(0, 200).join(''),
+    total: n,
+    settlement: true,
+    payer: member,
+    receiver: friendOf(people) ? null : to.to,
+    method: 'exact',
+    settles: row.id,
+  }
+  if (needs(settlement, people).account) {
+    // Paid back to the caller: into the account they paid from.
+    const own = to.to === people.me ? row.accountId : null
+    settlement.accountId = own ?? fresh.accountId
+  }
+  return { kind: 'add', row: settlement }
 }
 
 // ---------- spreadsheet cells (ADR-155)

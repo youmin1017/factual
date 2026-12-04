@@ -255,7 +255,7 @@ func (h *Handlers) SaveGroupExpenses(ctx context.Context, req api.SaveGroupExpen
 			}
 			out := make(map[uuid.UUID]expenseHead, len(rows))
 			for _, x := range rows {
-				out[x.ID] = expenseHead{createdBy: x.CreatedBy, deleted: x.Deleted, here: x.GroupID.Valid && x.GroupID.UUID == g.Id}
+				out[x.ID] = expenseHead{createdBy: x.CreatedBy, deleted: x.Deleted, kind: x.Kind, here: x.GroupID.Valid && x.GroupID.UUID == g.Id}
 			}
 			return out, nil
 		},

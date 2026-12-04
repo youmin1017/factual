@@ -411,7 +411,7 @@ func (q *Queries) GetCategoryMapping(ctx context.Context, arg GetCategoryMapping
 }
 
 const getExpenseHeads = `-- name: GetExpenseHeads :many
-select se.id, se.created_by, se.group_id, (se.deleted_at is not null)::boolean as deleted,
+select se.id, se.created_by, se.group_id, (se.deleted_at is not null)::boolean as deleted, se.kind,
        exists (select 1 from shared_expense_shares s where s.expense_id = se.id and s.user_id = $1)::boolean as with_user,
        exists (select 1 from shared_expense_shares s where s.expense_id = se.id and s.user_id = $2)::boolean as with_friend
   from shared_expenses se
@@ -429,6 +429,7 @@ type GetExpenseHeadsRow struct {
 	CreatedBy  uuid.UUID
 	GroupID    uuid.NullUUID
 	Deleted    bool
+	Kind       SharedKind
 	WithUser   bool
 	WithFriend bool
 }
@@ -448,6 +449,7 @@ func (q *Queries) GetExpenseHeads(ctx context.Context, arg GetExpenseHeadsParams
 			&i.CreatedBy,
 			&i.GroupID,
 			&i.Deleted,
+			&i.Kind,
 			&i.WithUser,
 			&i.WithFriend,
 		); err != nil {
@@ -905,7 +907,7 @@ func (q *Queries) ListExpenseShares(ctx context.Context, ids []uuid.UUID) ([]Sha
 
 const listFriendExpenses = `-- name: ListFriendExpenses :many
 select se.id, se.kind, se.date, se.description, se.note, se.currency, se.total_amount,
-       se.orig_currency, se.orig_amount, se.fx_rate, se.split_method, se.created_by, se.updated_by
+       se.orig_currency, se.orig_amount, se.fx_rate, se.split_method, se.created_by, se.updated_by, se.settles
   from shared_expenses se
  where se.group_id is null and se.deleted_at is null
    and exists (select 1 from shared_expense_shares s where s.expense_id = se.id and s.user_id = $1)
@@ -932,6 +934,7 @@ type ListFriendExpensesRow struct {
 	SplitMethod  SplitMethod
 	CreatedBy    uuid.UUID
 	UpdatedBy    uuid.NullUUID
+	Settles      uuid.NullUUID
 }
 
 func (q *Queries) ListFriendExpenses(ctx context.Context, arg ListFriendExpensesParams) ([]ListFriendExpensesRow, error) {
@@ -957,6 +960,7 @@ func (q *Queries) ListFriendExpenses(ctx context.Context, arg ListFriendExpenses
 			&i.SplitMethod,
 			&i.CreatedBy,
 			&i.UpdatedBy,
+			&i.Settles,
 		); err != nil {
 			return nil, err
 		}
@@ -1702,15 +1706,16 @@ func (q *Queries) UpsertCategoryMapping(ctx context.Context, arg UpsertCategoryM
 
 const upsertSharedExpense = `-- name: UpsertSharedExpense :exec
 insert into shared_expenses (id, kind, group_id, date, description, note, currency, total_amount,
-                             orig_currency, orig_amount, fx_rate, split_method, category_hint, created_by, created_at)
+                             orig_currency, orig_amount, fx_rate, split_method, category_hint, settles, created_by, created_at)
 values ($1, $2, $3, $4, $5, $6,
         $7, $8, $9, $10,
-        $11, $12, $13, $14, clock_timestamp())
+        $11, $12, $13, $14, $15,
+        clock_timestamp())
 on conflict (id) do update
    set kind = excluded.kind, date = excluded.date, description = excluded.description, note = excluded.note,
        total_amount = excluded.total_amount, orig_currency = excluded.orig_currency,
        orig_amount = excluded.orig_amount, fx_rate = excluded.fx_rate, split_method = excluded.split_method,
-       category_hint = excluded.category_hint, updated_by = excluded.created_by, updated_at = now()
+       category_hint = excluded.category_hint, settles = excluded.settles, updated_by = excluded.created_by, updated_at = now()
  where shared_expenses.deleted_at is null
 `
 
@@ -1728,6 +1733,7 @@ type UpsertSharedExpenseParams struct {
 	FxRate       pgtype.Numeric
 	SplitMethod  SplitMethod
 	CategoryHint pgtype.Text
+	Settles      uuid.NullUUID
 	CreatedBy    uuid.UUID
 }
 
@@ -1751,6 +1757,7 @@ func (q *Queries) UpsertSharedExpense(ctx context.Context, arg UpsertSharedExpen
 		arg.FxRate,
 		arg.SplitMethod,
 		arg.CategoryHint,
+		arg.Settles,
 		arg.CreatedBy,
 	)
 	return err

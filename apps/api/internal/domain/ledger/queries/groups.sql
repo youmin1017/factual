@@ -103,14 +103,14 @@ delete from groups where id = $1;
 
 -- name: ListGroupExpenses :many
 select se.id, se.kind, se.date, se.description, se.note, se.currency, se.total_amount,
-       se.orig_currency, se.orig_amount, se.fx_rate, se.split_method, se.created_by, se.updated_by
+       se.orig_currency, se.orig_amount, se.fx_rate, se.split_method, se.created_by, se.updated_by, se.settles
   from shared_expenses se
  where se.group_id = $1 and se.deleted_at is null
  order by se.date, se.created_at, se.id;
 
 -- name: GetGroupExpenseHeads :many
 -- What the batch needs to know about expenses that already exist.
-select se.id, se.created_by, se.group_id, (se.deleted_at is not null)::boolean as deleted
+select se.id, se.created_by, se.group_id, (se.deleted_at is not null)::boolean as deleted, se.kind
   from shared_expenses se
  where se.id = any(sqlc.arg(ids)::uuid[]);
 

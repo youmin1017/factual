@@ -107,6 +107,11 @@ export interface SplitRow {
   categoryId: string | null
   accountId: string | null
   note: string
+  /**
+   * A settlement typed as 已還 on an expense's member line: that expense's
+   * id (ADR-158); null otherwise.
+   */
+  settles: string | null
 }
 
 export type SplitRowStatus = 'clean' | 'new' | 'changed' | 'deleted'
@@ -545,6 +550,7 @@ export function rowFromExpense(x: SharedExpense, people: People): SplitRow {
     categoryId: x.mine.categoryId,
     accountId: x.mine.accountId,
     note: x.note,
+    settles: x.settles,
   }
 }
 
@@ -574,6 +580,7 @@ export function newSplitRow(
     categoryId,
     accountId,
     note: '',
+    settles: null,
   }
 }
 
@@ -628,6 +635,7 @@ export function toSplitInput(
   if (row.settlement) {
     const receiver = receiverOf(row, people)
     input.shares = receiver ? [{ userId: receiver }] : []
+    if (row.settles) input.settles = row.settles
   } else {
     switch (row.method) {
       case 'equal':
@@ -865,6 +873,7 @@ export const splitProblemMessages: Record<string, string> = {
   invalid_payers: '付款的人要是成員，每人一次，金額大於 0',
   payers_total: '付的錢要加起來等於總額',
   invalid_shares: '分攤的人要是成員，每人一次；還款要還給另一位成員',
+  invalid_settles: '已還的那一筆分帳不在這裡，或已經刪除',
   shares_total: '每個人的份要加起來等於總額',
   percent_total: '比例要加起來 100%',
   account_required: '要選錢進出的帳戶',

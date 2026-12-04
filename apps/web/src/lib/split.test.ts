@@ -249,6 +249,7 @@ const saved: SharedExpense = {
   ],
   recordedBy: 'me',
   updatedBy: null,
+  settles: null,
   editable: true,
   mine: { transactionId: 't', accountId: null, categoryId: 'food' },
 }

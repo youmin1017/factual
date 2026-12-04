@@ -478,7 +478,7 @@ schemas:
 
   SharedExpense:
     type: object
-    required: [id, kind, date, description, note, currency, total, foreign, splitMethod, payers, shares, recordedBy, mine, updatedBy, editable]
+    required: [id, kind, date, description, note, currency, total, foreign, splitMethod, payers, shares, recordedBy, mine, updatedBy, editable, settles]
     properties:
       updatedBy:
         type: string
@@ -528,6 +528,13 @@ schemas:
         format: uuid
       mine:
         $ref: '#/schemas/MySide'
+      settles:
+        type: string
+        format: uuid
+        nullable: true
+        description: |
+          A settlement: the expense it repays, when it was typed as 已還 on
+          that expense's member line (ADR-158); null otherwise.
 
   FriendExpenses:
     type: object
@@ -604,6 +611,12 @@ schemas:
         type: string
         format: uuid
         description: The category of the caller's share; required when it is not zero (not for settlements).
+      settles:
+        type: string
+        format: uuid
+        description: |
+          A settlement only: the expense of the same friend or group it
+          repays (ADR-158), saved before or in the same batch.
 
   SharedExpenseBatch:
     type: object
