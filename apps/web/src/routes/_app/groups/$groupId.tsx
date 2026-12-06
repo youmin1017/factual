@@ -10,6 +10,7 @@ import {
   friendsQuery,
   groupExpensesQuery,
   groupsQuery,
+  payeesQuery,
 } from '#/lib/budget'
 import { useKeymap, useStandardMode } from '#/lib/preferences'
 import { categoryRefs } from '#/lib/register'
@@ -46,6 +47,8 @@ function GroupPage() {
     ...categoriesQuery(budgetId),
     enabled: !!budget,
   })
+  // The payees offered in the 收付款對象 cell; the grid works without them.
+  const payees = useQuery({ ...payeesQuery(budgetId), enabled: !!budget })
 
   const failed = [expenses, accounts, categories].find((q) => q.isError)
   if (failed) {
@@ -105,6 +108,9 @@ function GroupPage() {
       queryClient.invalidateQueries({ queryKey: ['budget-month', budgetId] }),
       queryClient.invalidateQueries({ queryKey: ['register', budgetId] }),
       queryClient.invalidateQueries({
+        queryKey: payeesQuery(budgetId).queryKey,
+      }),
+      queryClient.invalidateQueries({
         queryKey: ['get', '/budgets/{budgetId}/summary'],
       }),
       refreshLists(),
@@ -161,6 +167,7 @@ function GroupPage() {
         currency={budget.currency}
         ctx={ctx}
         expenses={expenses.data.expenses}
+        payees={payees.data?.map((x) => x.name) ?? []}
         keymap={keymap}
         reload={reload}
         onQuit={() => void navigate({ to: '/friends' })}

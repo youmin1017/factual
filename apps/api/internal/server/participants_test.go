@@ -81,7 +81,7 @@ func TestParticipantsTransactions(t *testing.T) {
 	// I pay 2,400 for dinner (飲食), split equally: ming's budget gets their
 	// share, in their 飲食 (the same path), marked for review.
 	dinner := api.SharedExpenseInput{
-		Id: uuid.New(), Kind: api.SharedKindExpense, Date: day(5), Description: "晚餐", Total: 2400,
+		Id: uuid.New(), Kind: api.SharedKindExpense, Date: day(5), Description: "晚餐", Payee: ptr("鼎泰豐"), Total: 2400,
 		SplitMethod: api.Equal, Payers: []api.SharedPayer{{UserId: me.Id, Amount: 2400}},
 		Shares:    []api.SharedShareInput{{UserId: me.Id}, {UserId: mingUser.Id}},
 		AccountId: &f.bank.Id, CategoryId: &f.food.Id,
@@ -98,6 +98,10 @@ func TestParticipantsTransactions(t *testing.T) {
 		t.Fatalf("save = %d %+v", code, probs)
 	}
 	d := sharedTransaction(t, ming, mb, theirAccount, dinner.Id)
+	// The expense's payee is every participant's transaction's (ADR-162).
+	if d == nil || d.PayeeName == nil || *d.PayeeName != "鼎泰豐" {
+		t.Fatalf("ming's dinner payee = %+v", d)
+	}
 	if d == nil || !d.NeedsReview || d.Note != "晚餐" || len(d.Entries) != 1 || d.Entries[0].Amount != -1200 ||
 		d.Entries[0].CategoryId == nil || categoryPath(t, ming, mb, *d.Entries[0].CategoryId) != "飲食" {
 		t.Fatalf("ming's dinner = %+v", d)
@@ -141,7 +145,7 @@ func TestParticipantsTransactions(t *testing.T) {
 			transport = c.Id
 		}
 	}
-	edit := api.TransactionInput{Id: x.Id, Date: x.Date, Note: "回家", Entries: []api.EntryInput{}}
+	edit := api.TransactionInput{Id: x.Id, Date: x.Date, Payee: "大都會車隊", Note: "回家", Entries: []api.EntryInput{}}
 	for _, e := range x.Entries {
 		in := api.EntryInput{AccountId: e.AccountId, CategoryId: e.CategoryId, Amount: e.Amount, Cleared: e.Cleared}
 		if e.AccountId == suspense {
@@ -166,8 +170,24 @@ func TestParticipantsTransactions(t *testing.T) {
 		t.Fatalf("taxi again = %d %+v", code, probs)
 	}
 	x = sharedTransaction(t, ming, mb, theirAccount, taxi.Id)
-	if x == nil || x.Note != "回家" || !x.NeedsReview {
+	if x == nil || x.Note != "回家" || !x.NeedsReview || x.PayeeName == nil || *x.PayeeName != "大都會車隊" {
 		t.Fatalf("ming's taxi again = %+v", x)
+	}
+	// A settlement's payee is the other one's name, on both sides.
+	back := api.SharedExpenseInput{
+		Id: uuid.New(), Kind: api.SharedKindSettlement, Date: day(8), Description: "還款", Payee: ptr("忽略"), Total: 300,
+		SplitMethod: api.Exact, Payers: []api.SharedPayer{{UserId: mingUser.Id, Amount: 300}},
+		Shares: []api.SharedShareInput{}, AccountId: &f.bank.Id,
+	}
+	if code, probs := saveShared(admin, friend, []api.SharedExpenseInput{back}); code != http.StatusOK {
+		t.Fatalf("settlement = %d %+v", code, probs)
+	}
+	if s := sharedTransaction(t, ming, mb, theirAccount, back.Id); s == nil || s.PayeeName == nil || *s.PayeeName != me.DisplayName {
+		t.Fatalf("ming's settlement = %+v", s)
+	}
+	if s := sharedTransaction(t, admin, f.budget, accountByID(t, admin, f.budget, *friend.AccountId), back.Id); s == nil ||
+		s.PayeeName == nil || *s.PayeeName != mingUser.DisplayName {
+		t.Fatalf("my settlement = %+v", s)
 	}
 	for _, e := range x.Entries {
 		if e.CategoryId != nil && (*e.CategoryId != transport || e.Amount != -400) {
@@ -180,7 +200,7 @@ func TestParticipantsTransactions(t *testing.T) {
 
 	// Their 交通 for my 車貸本金 is remembered: the next one goes there.
 	bus := api.SharedExpenseInput{
-		Id: uuid.New(), Kind: api.SharedKindExpense, Date: day(7), Description: "公車", Total: 100,
+		Id: uuid.New(), Kind: api.SharedKindExpense, Date: day(7), Payee: ptr("台北客運"), Total: 100, // a payee and no description
 		SplitMethod: api.Equal, Payers: []api.SharedPayer{{UserId: me.Id, Amount: 100}},
 		Shares:    []api.SharedShareInput{{UserId: me.Id}, {UserId: mingUser.Id}},
 		AccountId: &f.bank.Id, CategoryId: &f.principal.Id,
@@ -199,8 +219,9 @@ func TestParticipantsTransactions(t *testing.T) {
 	if d := sharedTransaction(t, ming, mb, theirAccount, dinner.Id); d != nil {
 		t.Fatalf("ming's dinner after deleting = %+v", d)
 	}
-	if got := balanceOf(t, ming, mb, theirAccount.Id); got != 400-50 {
-		t.Fatalf("ming's friend account = %d, want 350", got)
+	// The taxi and the bus, and the 300 ming paid me back.
+	if got := balanceOf(t, ming, mb, theirAccount.Id); got != 400-50+300 {
+		t.Fatalf("ming's friend account = %d, want 650", got)
 	}
 	if got := summary(t, ming, mb); got.Pool+got.EnvelopeBalance != got.OnBudgetBalance {
 		t.Fatalf("ming's budget does not balance: %+v", got)

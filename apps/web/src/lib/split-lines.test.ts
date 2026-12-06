@@ -61,6 +61,7 @@ const line = (extra: Partial<SplitRow> = {}): SplitRow => ({
   base: null,
   deleted: false,
   date: '2026-11-05',
+  payee: '',
   description: '晚餐',
   total: 900,
   foreign: null,
@@ -453,6 +454,7 @@ assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
   }
   const today = new Date(2026, 10, 20)
   const dinner = line({
+    payee: '鼎泰豐',
     accountId: 'bank',
     categoryId: 'food',
     note: '生日',
@@ -469,7 +471,8 @@ assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
   const cells = splitCells([dinner, taxi], group, full)
   assert.deepEqual(cells[0], [
     '日期',
-    '項目',
+    '收付款對象',
+    '說明',
     '金額',
     '誰付・怎麼分',
     '類別',
@@ -478,6 +481,7 @@ assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
   ])
   assert.deepEqual(cells[1], [
     '2026-11-05',
+    '鼎泰豐',
     '晚餐',
     '900',
     '我付・平分',
@@ -485,13 +489,13 @@ assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
     '台新',
     '生日',
   ])
-  assert.deepEqual(cells[2].slice(3), ['小明付・2 人平分', '飲食', '', ''])
+  assert.deepEqual(cells[2].slice(4), ['小明付・2 人平分', '飲食', '', ''])
   // A group's 指定金額 with no total shows its parts' sum.
   let parts = line({ total: null })
   parts = apply(parts, choicePatch(parts, group, '指定金額'))
   parts = apply(parts, splitLinePatch(parts, group, 'me', 'part', '400', 0))
   parts = apply(parts, splitLinePatch(parts, group, 'ming', 'part', '200', 0))
-  assert.equal(splitCells([parts], group, full)[1][2], '600')
+  assert.equal(splitCells([parts], group, full)[1][3], '600')
 
   let n = 0
   const fresh = () => newSplitRow(`p${++n}`, '2026-11-20', 'cash', null, group)
@@ -501,6 +505,7 @@ assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
   assert.equal(copy.id, 'p1')
   for (const k of [
     'date',
+    'payee',
     'description',
     'total',
     'payer',
@@ -537,9 +542,9 @@ assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
   // leaves its line out, named by its number.
   const loose = splitsFromCells(
     [
-      ['11/3', '早餐', '120', '小華付・平分'],
-      ['11/4', '午餐', '兩百'],
-      ['11/4', '飲料', '90', '我付', '飲食'],
+      ['11/3', '', '早餐', '120', '小華付・平分'],
+      ['11/4', '', '午餐', '兩百'],
+      ['11/4', '50嵐', '飲料', '90', '我付', '飲食'],
     ],
     group,
     full,

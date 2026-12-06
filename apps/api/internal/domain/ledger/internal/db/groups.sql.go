@@ -242,7 +242,7 @@ func (q *Queries) GetUsersExist(ctx context.Context, ids []uuid.UUID) ([]uuid.UU
 }
 
 const listGroupExpenses = `-- name: ListGroupExpenses :many
-select se.id, se.kind, se.date, se.description, se.note, se.currency, se.total_amount,
+select se.id, se.kind, se.date, se.description, se.payee, se.note, se.currency, se.total_amount,
        se.orig_currency, se.orig_amount, se.fx_rate, se.split_method, se.created_by, se.updated_by, se.settles
   from shared_expenses se
  where se.group_id = $1 and se.deleted_at is null
@@ -254,6 +254,7 @@ type ListGroupExpensesRow struct {
 	Kind         SharedKind
 	Date         time.Time
 	Description  string
+	Payee        string
 	Note         string
 	Currency     string
 	TotalAmount  int64
@@ -280,6 +281,7 @@ func (q *Queries) ListGroupExpenses(ctx context.Context, groupID uuid.NullUUID) 
 			&i.Kind,
 			&i.Date,
 			&i.Description,
+			&i.Payee,
 			&i.Note,
 			&i.Currency,
 			&i.TotalAmount,

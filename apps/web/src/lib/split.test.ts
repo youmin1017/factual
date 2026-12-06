@@ -215,7 +215,28 @@ assert.deepEqual(toSplitInput(back, people), {
 // Validation, field by field.
 const check = (r: SplitRow, who = people) => validateSplit(r, ctx, who)
 assert.equal(check(row({})), null)
-assert.equal(check(row({ description: ' ' }))?.field, 'description')
+// A payee, what it was, or both (ADR-162); a settlement says what it was.
+assert.equal(check(row({ description: ' ' }))?.field, 'payee')
+assert.equal(check(row({ description: '', payee: '鼎泰豐' })), null)
+assert.equal(
+  check(
+    row({
+      description: '',
+      payee: '小明',
+      settlement: true,
+      payer: 'ming',
+      method: 'exact',
+    }),
+  )?.field,
+  'description',
+)
+assert.equal(toSplitInput(row({ payee: ' 鼎泰豐 ' }), people).payee, '鼎泰豐')
+assert.equal(
+  toSplitInput(row({ payee: '小明', settlement: true, payer: 'ming' }), people)
+    .payee,
+  undefined,
+  "a settlement's transactions name the other one",
+)
 assert.equal(check(row({ total: null }))?.field, 'amount')
 assert.equal(check(row({ payer: null, paid: { me: 2400 } }))?.field, 'split')
 assert.equal(
@@ -236,6 +257,7 @@ const saved: SharedExpense = {
   id: 'x',
   kind: 'expense',
   date: '2026-11-06',
+  payee: '大都會車隊',
   description: '計程車',
   note: '',
   currency: 'TWD',

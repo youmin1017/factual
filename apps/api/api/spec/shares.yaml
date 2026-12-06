@@ -84,7 +84,7 @@ schemas:
 
   SharedEntry:
     type: object
-    required: [id, kind, date, description, total, payers, shares]
+    required: [id, kind, date, payee, description, total, payers, shares]
     properties:
       id:
         type: string
@@ -94,6 +94,8 @@ schemas:
       date:
         type: string
         format: date
+      payee:
+        type: string
       description:
         type: string
       total:

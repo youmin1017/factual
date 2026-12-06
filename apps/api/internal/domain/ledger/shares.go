@@ -167,7 +167,7 @@ func (s *Service) sharedEntries(ctx context.Context, rows []db.ListFriendExpense
 		at[r.ID] = i
 		out = append(out, api.SharedEntry{
 			Id: r.ID, Kind: api.SharedKind(r.Kind), Date: openapi_types.Date{Time: r.Date},
-			Description: r.Description, Total: r.TotalAmount, Payers: []api.SharedPayer{}, Shares: []api.SharedPayer{},
+			Payee: r.Payee, Description: r.Description, Total: r.TotalAmount, Payers: []api.SharedPayer{}, Shares: []api.SharedPayer{},
 		})
 	}
 	for _, p := range payers {

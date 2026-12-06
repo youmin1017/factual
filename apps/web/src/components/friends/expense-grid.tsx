@@ -119,7 +119,8 @@ const GUTTER = 28
 const STANDARD_GUTTER = 52
 const widths: Record<SplitColumn, number> = {
   date: 72,
-  description: 140,
+  payee: 128,
+  description: 120,
   amount: 120,
   split: 168,
   mine: 88,
@@ -129,10 +130,11 @@ const widths: Record<SplitColumn, number> = {
   note: 120,
 }
 const stretch: Partial<Record<SplitColumn, number>> = {
-  description: 0.35,
+  payee: 0.2,
+  description: 0.2,
   category: 0.15,
   account: 0.15,
-  note: 0.35,
+  note: 0.3,
 }
 const amountColumns: ReadonlySet<SplitColumn> = new Set([
   'amount',
@@ -203,6 +205,8 @@ interface Props {
   ctx: Context
   /** The expenses as last loaded, oldest first. */
   expenses: Array<SharedExpense>
+  /** The budget's payees, offered in the 收付款對象 cell (ADR-162). */
+  payees: Array<string>
   keymap: Keymap
   /** Fetches the expenses again. */
   reload: () => Promise<Array<SharedExpense>>
@@ -236,11 +240,22 @@ function readDraft(key: string): Draft | null {
     const raw = localStorage.getItem(key)
     if (!raw) return null
     const parsed = JSON.parse(raw) as Partial<Draft>
-    return parsed.version === DRAFT_VERSION &&
-      Array.isArray(parsed.rows) &&
-      Array.isArray(parsed.order)
-      ? (parsed as Draft)
-      : null
+    if (
+      parsed.version !== DRAFT_VERSION ||
+      !Array.isArray(parsed.rows) ||
+      !Array.isArray(parsed.order)
+    )
+      return null
+    // Lines drafted before expenses had a payee (ADR-162) have none.
+    return {
+      ...(parsed as Draft),
+      rows: parsed.rows.map(
+        (r: Omit<SplitRow, 'payee'> & { payee?: string }) => ({
+          ...r,
+          payee: r.payee ?? '',
+        }),
+      ),
+    }
   } catch {
     return null
   }
@@ -313,6 +328,7 @@ export function ExpenseGrid({
   people,
   ctx,
   expenses,
+  payees,
   keymap,
   reload,
   onQuit,
@@ -701,8 +717,8 @@ export function ExpenseGrid({
     insertRow(
       at,
       row,
-      'description',
-      '輸入項目，例如：晚餐、計程車；Tab 到下一欄（金額、誰付・怎麼分）',
+      'payee',
+      '輸入收付款對象，例如：鼎泰豐；Tab 到說明（晚餐）、金額、誰付・怎麼分',
     )
   }
 
@@ -796,6 +812,7 @@ export function ExpenseGrid({
     opened.current = null
     if (!o || !current || current.id !== o.id || bulk) return false
     if (edit.trim() !== '' || current.base || current.description) return false
+    if (current.payee) return false
     if (current.total || current.note) return false
     history.current.undo.pop()
     const next = rows.filter((r) => r.id !== o.id)
@@ -1164,6 +1181,8 @@ export function ExpenseGrid({
         ? '這筆分帳已刪除，按 Ctrl-Z 復原'
         : '這筆分帳已標記刪除，按 u 復原或 dd 取消'
     if (col === 'mine') return '我的份是從金額和怎麼分算出來的'
+    if (col === 'payee' && row.settlement)
+      return '還款的收付款對象就是對方，交易會自動填上'
     if (col === 'balance')
       return row.settlement
         ? '還款沒有還欠：金額就是它還了多少'
@@ -1434,6 +1453,9 @@ export function ExpenseGrid({
     // On a member line only a repayment's account is picked from a list.
     if (onMemberCell() && column !== 'account') return []
     switch (column) {
+      case 'payee':
+        // Typed freely; the budget's payees are offered (ADR-162).
+        return pickFrom(payees.map((name) => ({ value: name, label: name })))
       case 'amount': {
         // The total the parts say, when the typed one is not it (ADR-147).
         const footer = splitFooter(current, people, ctx.minorUnits)
@@ -2977,6 +2999,12 @@ function ExpenseLine({
       case 'description':
         return (
           <span key={c} data-col={col} className={cn(cell, bad)}>
+            <span className="truncate">{row.description}</span>
+          </span>
+        )
+      case 'payee':
+        return (
+          <span key={c} data-col={col} className={cn(cell, bad)}>
             {/* The mouse's za: the member lines under the line. */}
             <button
               type="button"
@@ -3004,7 +3032,7 @@ function ExpenseLine({
                 <ChevronRightIcon className="size-3.5" />
               )}
             </button>
-            <span className="truncate">{row.description}</span>
+            <span className="truncate">{row.payee}</span>
             {changedByText(row, people) && (
               <span className="ml-2 shrink-0 text-xs text-muted-foreground">
                 {changedByText(row, people)}
@@ -3323,7 +3351,7 @@ function MemberLine({
           )}
           title={c === 'balance' && repaid.title ? repaid.title : undefined}
         >
-          {c === 'description' ? (
+          {c === 'payee' ? (
             <span className="truncate pl-5">{view.name}</span>
           ) : c === 'amount' ? (
             view.showPaid &&
@@ -3417,7 +3445,7 @@ function FooterLine({
             c === 'split' && view.partTally && tallyClass[view.partTally],
           )}
         >
-          {c === 'description' ? (
+          {c === 'payee' ? (
             <span className="truncate pl-5">合計</span>
           ) : c === 'amount' ? (
             view.paid
