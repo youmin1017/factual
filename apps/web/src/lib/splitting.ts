@@ -262,6 +262,23 @@ export function newPartyRow(id: string, kind: PartyKind): PartyRow {
   }
 }
 
+/**
+ * A new line with nothing typed or picked in it: `:w` leaves it out rather
+ * than refuse it for its missing name (ADR-166).
+ */
+export function isBlankNewParty(row: PartyRow): boolean {
+  return (
+    !row.base &&
+    !row.name.trim() &&
+    row.members.length === 0 &&
+    !row.archived &&
+    !row.invite &&
+    !row.share &&
+    row.budgetId === null &&
+    !row.becomes
+  )
+}
+
 /** Where a new line of a kind goes: after the last line of that kind. */
 export function insertIndex(
   rows: Array<PartyRow>,

@@ -7,6 +7,7 @@ import {
   divide,
   effectOf,
   friendPeople,
+  isBlankNewSplit,
   lineLocked,
   memberBalances,
   needs,
@@ -64,6 +65,18 @@ function row(extra: Partial<SplitRow>, who: People = people): SplitRow {
   }
 }
 const list = (m: Map<string, number> | null) => (m ? [...m.values()] : null)
+
+// A new line with nothing typed is left out by :w (ADR-166).
+{
+  const blank = newSplitRow('n', '2026-11-05', 'bank', 'food', people)
+  assert.ok(isBlankNewSplit(blank))
+  assert.ok(isBlankNewSplit({ ...blank, date: '2026-11-01' }), 'a date alone')
+  assert.ok(!isBlankNewSplit({ ...blank, payee: '鼎泰豐' }))
+  assert.ok(!isBlankNewSplit({ ...blank, total: 300 }))
+  assert.ok(!isBlankNewSplit({ ...blank, note: '備註' }))
+  assert.ok(!isBlankNewSplit({ ...blank, method: 'exact' }))
+  assert.ok(!isBlankNewSplit({ ...blank, settlement: true }))
+}
 
 // divide matches the server's (split_test.go).
 assert.deepEqual(divide(1001, [1, 1]), [501, 500])

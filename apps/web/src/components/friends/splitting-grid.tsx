@@ -55,6 +55,7 @@ import {
   inviteLine,
   inviteText,
   inviteUrl,
+  isBlankNewParty,
   keepOrder,
   kindLabels,
   lockedReason,
@@ -1387,9 +1388,18 @@ export function SplittingGrid({
     except: string | null = null,
     confirmed: ReadonlySet<string> = new Set(),
   ): Promise<boolean> {
+    // New lines left blank are not saved, and leave the page (ADR-166);
+    // the one being typed in stays.
+    const blank = rows.filter((r) => isBlankNewParty(r) && r.id !== except)
+    if (blank.length > 0) {
+      const kept = rows.filter((r) => !blank.includes(r))
+      put(kept)
+      setCursor((c) => ({ ...c, row: clamp(c.row, kept.length) }))
+    }
     const found = new Map<string, PartyProblem>()
     for (const [i, row] of rows.entries()) {
       if (row.id === except || states[i] === 'clean') continue
+      if (blank.includes(row)) continue
       const refused =
         standard && rejected.current.get(row.id) === JSON.stringify(row)
           ? problems.get(row.id)
@@ -1403,7 +1413,11 @@ export function SplittingGrid({
     }
     let held = heldWith(
       rows,
-      new Set([...found.keys(), ...(except === null ? [] : [except])]),
+      new Set([
+        ...found.keys(),
+        ...blank.map((r) => r.id),
+        ...(except === null ? [] : [except]),
+      ]),
     )
     if (
       batchSize(
@@ -1503,6 +1517,7 @@ export function SplittingGrid({
           const saved = new Map(next.map((r) => [r.id, r]))
           const left = lines.flatMap((r) => {
             if (partyStatus(r, me) === 'clean') return []
+            if (isBlankNewParty(r) && r.id !== except) return []
             const was = sent.get(r.id)
             if (!was) return [r]
             if (JSON.stringify(was) === JSON.stringify(r)) return []
@@ -1794,9 +1809,13 @@ export function SplittingGrid({
         finishCell('stay')
         return true
       case '<Esc>':
-        if (dropOpened()) return true
-        if (edit.trim() === '' && column === 'name' && current?.name === '')
+        // A new line left blank stays (ADR-166): Ctrl-c drops it, :w
+        // leaves it out.
+        opened.current = null
+        if (edit.trim() === '' && column === 'name' && current?.name === '') {
+          setMode('normal')
           return true
+        }
         if (commitCell(chosenText())) setMode('normal')
         return true
       case '<C-c>':

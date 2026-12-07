@@ -34,6 +34,7 @@ import {
   derivedSplitColumns,
   describeLine,
   effectOf,
+  isBlankNewSplit,
   lineLocked,
   memberBalanceText,
   memberBalances,
@@ -1389,7 +1390,10 @@ export function ExpenseGrid({
       const blocked = repaidBlocked(row, id, field)
       if (blocked) return say(blocked, 'error')
       const left = owing.get(row.id)?.get(id)?.left ?? 0
-      setEdit(clear ? '' : repaidText(row, all, id, field, left, ctx))
+      const text = repaidText(row, all, id, field, left, ctx)
+      setEdit(
+        clear ? '' : field === 'date' && text ? formatDate(text, now) : text,
+      )
       setPick(0)
       setNavigated(false)
       setBulk(false)
@@ -1424,6 +1428,8 @@ export function ExpenseGrid({
   /** The text a cell starts with when edited. */
   function cellText(row: SplitRow, col: SplitColumn): string {
     if (col === 'split') return choiceText(row, people)
+    // Dates are typed as the register types them: 12/07 this year.
+    if (col === 'date') return formatDate(row.date, now)
     return splitCellText(row, col, ctx)
   }
 
@@ -1611,10 +1617,22 @@ export function ExpenseGrid({
     except: string | null = null,
     held: Map<string, SplitProblem> = new Map(),
   ): Promise<boolean> {
+    // New lines left blank are not saved, and leave the page (ADR-166);
+    // the one being typed in stays.
+    const pool = all.filter((r) => !isBlankNewSplit(r) || r.id === except)
+    const poolStates = pool.map((r) => splitStatus(r, people))
+    if (pool.length < all.length) {
+      setAll(pool)
+      latest.current = pool
+      setCursor((c) => ({
+        ...c,
+        row: clamp(c.row, shownLines(pool).length),
+      }))
+    }
     const found = new Map<string, SplitProblem>(held)
-    for (const [i, row] of all.entries()) {
+    for (const [i, row] of pool.entries()) {
       if (row.id === except || found.has(row.id)) continue
-      if (allStates[i] === 'clean') continue
+      if (poolStates[i] === 'clean') continue
       const p = validateSplit(row, ctx, people)
       if (p) found.set(row.id, p)
     }
@@ -1623,24 +1641,24 @@ export function ExpenseGrid({
       if (!standard) return false
     }
     const holds = (id: string) => id === except || found.has(id)
-    const unsaved = new Set(all.filter((r) => !r.base).map((r) => r.id))
-    const present = new Set(all.map((r) => r.id))
+    const unsaved = new Set(pool.filter((r) => !r.base).map((r) => r.id))
+    const present = new Set(pool.map((r) => r.id))
     // A repayment waits for its expense while that is new and waits too;
     // one whose expense was removed unsaved repays nothing (ADR-158).
     const waits = (r: SplitRow) =>
       holds(r.id) ||
       (r.settles !== null && unsaved.has(r.settles) && holds(r.settles))
-    const upserts = all
+    const upserts = pool
       .filter(
         (r, i) =>
-          !waits(r) && (allStates[i] === 'new' || allStates[i] === 'changed'),
+          !waits(r) && (poolStates[i] === 'new' || poolStates[i] === 'changed'),
       )
       .map((r) => {
         const input = toSplitInput(r, people)
         if (input.settles && !present.has(input.settles)) delete input.settles
         return input
       })
-    const deletes = all
+    const deletes = pool
       .filter((r) => !waits(r) && r.deleted && r.base)
       .map((r) => r.id)
     if (upserts.length === 0 && deletes.length === 0) {
@@ -1650,8 +1668,8 @@ export function ExpenseGrid({
     }
     // What was sent, to tell it from what changed while it was out.
     const sent = new Map(
-      all
-        .filter((r, i) => !waits(r) && allStates[i] !== 'clean')
+      pool
+        .filter((r, i) => !waits(r) && poolStates[i] !== 'clean')
         .map((r) => [r.id, JSON.stringify(r)]),
     )
     setSaving(true)
@@ -1698,7 +1716,8 @@ export function ExpenseGrid({
         const left = lines.filter(
           (r) =>
             splitStatus(r, people) !== 'clean' &&
-            sent.get(r.id) !== JSON.stringify(r),
+            sent.get(r.id) !== JSON.stringify(r) &&
+            (!isBlankNewSplit(r) || r.id === except),
         )
         const next = initialRows(
           fresh,
@@ -2034,7 +2053,9 @@ export function ExpenseGrid({
         finishCell('stay')
         return true
       case '<Esc>': {
-        if (dropOpened()) return true
+        // A new line left blank stays, as in the register (ADR-149, ADR-166):
+        // Ctrl-c drops it, :w leaves it out.
+        opened.current = null
         if (commitCell(navigated ? chosenText() : edit, true)) setMode('normal')
         return true
       }

@@ -122,6 +122,27 @@ export interface SplitRow {
 
 export type SplitRowStatus = 'clean' | 'new' | 'changed' | 'deleted'
 
+/**
+ * A new line with nothing typed in it but what it starts with (its date,
+ * account, category and an equal split): `:w` leaves it out rather than
+ * save an empty expense (ADR-166), as the register does (ADR-149).
+ */
+export function isBlankNewSplit(row: SplitRow): boolean {
+  return (
+    !row.base &&
+    !row.settlement &&
+    !row.payee.trim() &&
+    !row.description.trim() &&
+    row.total === null &&
+    row.foreign === null &&
+    !row.note.trim() &&
+    row.method === 'equal' &&
+    Object.keys(row.paid).length === 0 &&
+    Object.keys(row.amounts).length === 0 &&
+    Object.keys(row.weights).length === 0
+  )
+}
+
 export interface SplitProblem {
   field: SplitColumn | null
   message: string

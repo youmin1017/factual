@@ -27,6 +27,7 @@ import {
   inviteLine,
   inviteText,
   inviteUrl,
+  isBlankNewParty,
   keepOrder,
   lockedReason,
   memberOptions,
@@ -767,6 +768,15 @@ assert.deepEqual(savedBecomes(waitingHua), { username: 'ming' })
   assert.deepEqual(copy.members, ['ming', 'hua'])
   assert.equal(partyStatus(copy, 'me'), 'new')
   assert.equal(copyName('花蓮', [...rows, copy]), '花蓮（複製 2）')
+}
+
+// A new line with nothing in it is left out by :w (ADR-166).
+{
+  const blank = newPartyRow('b', 'group')
+  assert.ok(isBlankNewParty(blank))
+  assert.ok(!isBlankNewParty({ ...blank, name: '日本旅行' }))
+  assert.ok(!isBlankNewParty({ ...blank, members: ['ming'] }))
+  assert.ok(!isBlankNewParty({ ...blank, budgetId: 'b2' }))
 }
 
 console.log('splitting: ok')

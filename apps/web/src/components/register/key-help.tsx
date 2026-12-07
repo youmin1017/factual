@@ -453,8 +453,8 @@ export const splittingKeys: Array<KeyGroup> = [
       ['Ctrl-n Ctrl-p ↑↓', '在清單裡上下選'],
       ['Enter', '加入選到的朋友（什麼都沒打時就是完成）'],
       ['Backspace', '沒打字時拿掉最後一位（有分帳的成員不能拿掉）'],
-      ['Tab Esc', '完成'],
-      ['Ctrl-c', '放棄這次的修改'],
+      ['Tab Esc', '完成；剛新增的空白行會留著（:w 時沒填的不會存）'],
+      ['Ctrl-c', '放棄這次的修改；剛新增的空白行就不新增了'],
     ],
   },
   {
@@ -563,11 +563,11 @@ export const friendKeys: Array<KeyGroup> = [
   {
     title: '輸入中',
     entries: [
-      ['Enter Esc', '完成這一格'],
+      ['Enter Esc', '完成這一格；剛新增的空白分帳會留著，可以先改日期'],
       ['Tab Shift-Tab', '完成，到下一格、上一格'],
       ['Ctrl-n Ctrl-p', '選建議'],
       ['t -1 11/5', '日期欄：今天、昨天、11 月 5 日'],
-      ['Ctrl-c', '放棄這次輸入'],
+      ['Ctrl-c', '放棄這次輸入；剛新增的空白分帳就不新增了'],
     ],
   },
   {
