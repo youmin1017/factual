@@ -43,6 +43,7 @@ function cat(
     archived: false,
     sortOrder: 0,
     budgetBase: null,
+    labels: [],
     ...extra,
   }
 }

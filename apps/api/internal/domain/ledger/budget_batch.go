@@ -90,13 +90,18 @@ func (h *Handlers) SaveBudget(ctx context.Context, req api.SaveBudgetRequestObje
 			probs.add(c.Id, "name", "invalid_category_name", "a category name cannot be empty or contain /")
 			continue
 		}
+		labels, ok := categoryLabels(c.Labels)
+		if !ok {
+			probs.add(c.Id, "labels", "invalid_label", "labels are at most 8, each 1 to 32 characters without / ・ 、 or ,")
+			continue
+		}
 		kind := db.CategoryKind(c.Kind)
 		if exists {
 			kind = cur.Kind // a category keeps its kind
 		}
 		final[c.Id] = db.ListCategoriesRow{
 			ID: c.Id, ParentID: nullID(c.ParentId), Name: name, Kind: kind, Pooled: c.Pooled,
-			SortOrder: c.SortOrder, Archived: c.Archived, BudgetBase: cur.BudgetBase,
+			SortOrder: c.SortOrder, Archived: c.Archived, BudgetBase: cur.BudgetBase, Labels: labels,
 		}
 		upserted[c.Id] = true
 	}
@@ -173,7 +178,7 @@ func (h *Handlers) SaveBudget(ctx context.Context, req api.SaveBudgetRequestObje
 			if _, ok := saved[id]; ok {
 				err := q.SaveCategory(ctx, db.SaveCategoryParams{
 					BudgetID: budgetID, ID: id, ParentID: c.ParentID, Name: c.Name, Pooled: c.Pooled,
-					SortOrder: c.SortOrder, Archived: c.Archived,
+					SortOrder: c.SortOrder, Archived: c.Archived, Labels: c.Labels,
 				})
 				if err != nil {
 					return err
@@ -182,7 +187,7 @@ func (h *Handlers) SaveBudget(ctx context.Context, req api.SaveBudgetRequestObje
 			}
 			err := q.CreateCategoryWithID(ctx, db.CreateCategoryWithIDParams{
 				ID: id, BudgetID: budgetID, ParentID: c.ParentID, Name: c.Name, Kind: c.Kind, Pooled: c.Pooled,
-				SortOrder: c.SortOrder, Archived: c.Archived,
+				SortOrder: c.SortOrder, Archived: c.Archived, Labels: c.Labels,
 			})
 			if err != nil {
 				return err

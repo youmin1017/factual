@@ -35,6 +35,7 @@ function category(
     sortOrder,
     archived: false,
     budgetBase: null,
+    labels: [],
     ...extra,
   }
 }
@@ -219,6 +220,7 @@ assert.deepEqual(batchOf(b, saved).deleteCategories, [])
         pooled: true,
         archived: false,
         sortOrder: 1,
+        labels: [],
       },
     ],
     deleteCategories: ['rent'],
@@ -231,6 +233,37 @@ assert.deepEqual(batchOf(b, saved).deleteCategories, [])
   assert.equal(next.allocations['2026-01|food'].from, 100)
   // Nothing done meanwhile: nothing left.
   assert.equal(changeCount(rebaseBuffer(sent, sent, fresh), fresh), 0)
+}
+
+// Labels (ADR-164): a change to them alone is a change, sent with the category.
+{
+  let l = emptyBuffer(saved)
+  l = updateCategory(l, 'gas', { labels: ['車'] })
+  assert.equal(changeCount(l, saved), 1)
+  assert.deepEqual(batchOf(l, saved).categories, [
+    {
+      id: 'gas',
+      parentId: 'car',
+      name: '加油',
+      kind: 'expense',
+      pooled: true,
+      archived: false,
+      sortOrder: 0,
+      labels: ['車'],
+    },
+  ])
+  l = updateCategory(l, 'gas', { labels: [] })
+  assert.equal(changeCount(l, saved), 0, 'back to none')
+  // New categories start without labels, unless given some (a copy).
+  l = createCategory(l, 'new', { parentId: null, name: '新', kind: 'expense' })
+  assert.deepEqual(l.categories.find((c) => c.id === 'new')?.labels, [])
+  l = createCategory(l, 'copy', {
+    parentId: null,
+    name: '副本',
+    kind: 'expense',
+    labels: ['車'],
+  })
+  assert.deepEqual(l.categories.find((c) => c.id === 'copy')?.labels, ['車'])
 }
 
 console.log('budget-buffer: ok')

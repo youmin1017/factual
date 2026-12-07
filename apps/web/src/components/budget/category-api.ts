@@ -27,6 +27,8 @@ export interface NewCategory {
   kind: Category['kind']
   pooled?: boolean
   archived?: boolean
+  /** Its labels (ADR-164); none when absent. */
+  labels?: Array<string>
   /** Position among its siblings of the same kind; last when absent. */
   index?: number
 }
@@ -44,7 +46,7 @@ export interface CategoryApi {
   ) => Promise<{ id: string } | { error: string }>
   update: (
     category: Category,
-    changes: Partial<Pick<Category, 'name' | 'pooled' | 'archived'>>,
+    changes: Partial<Pick<Category, 'name' | 'pooled' | 'archived' | 'labels'>>,
     quiet?: boolean,
   ) => Promise<Result>
   remove: (id: string, quiet?: boolean) => Promise<Result>

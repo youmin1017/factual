@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -294,6 +295,32 @@ func categoryName(raw string) (string, error) {
 	return name, nil
 }
 
+// maxLabels and maxLabelLength bound a category's labels (ADR-164).
+const (
+	maxLabels      = 8
+	maxLabelLength = 32
+)
+
+// categoryLabels trims a category's labels and keeps each once, in the
+// order given; false when one is empty, too long or holds a separator the
+// page uses (`/` of paths, `・`, `、` and `,` between labels), or when there
+// are too many.
+func categoryLabels(raw []string) ([]string, bool) {
+	out := make([]string, 0, len(raw))
+	seen := map[string]bool{}
+	for _, l := range raw {
+		l = strings.TrimSpace(l)
+		if l == "" || utf8.RuneCountInString(l) > maxLabelLength || strings.ContainsAny(l, "/・、,") {
+			return nil, false
+		}
+		if !seen[l] {
+			seen[l] = true
+			out = append(out, l)
+		}
+	}
+	return out, len(out) <= maxLabels
+}
+
 func systemCategory() error {
 	return apperr.BadRequest("system_category", "this category is managed by the app")
 }
@@ -305,7 +332,10 @@ func categoryInUse() error {
 func categoryResponse(r db.GetCategoryRow) api.Category {
 	c := api.Category{
 		Id: r.ID, ParentId: idPtr(r.ParentID), Name: r.Name, Kind: api.CategoryKind(r.Kind), Pooled: r.Pooled,
-		IsSystem: r.IsSystem, SortOrder: r.SortOrder, Archived: r.Archived,
+		IsSystem: r.IsSystem, SortOrder: r.SortOrder, Archived: r.Archived, Labels: r.Labels,
+	}
+	if c.Labels == nil {
+		c.Labels = []string{}
 	}
 	if r.BudgetBase.Valid {
 		base := r.BudgetBase.Int64

@@ -2277,6 +2277,11 @@ export interface components {
       archived: boolean
       /** Format: int32 */
       sortOrder: number
+      /**
+       * @description Labels grouping the category across the tree (ADR-164); a parent's
+       *     count for everything under it.
+       */
+      labels: string[]
     }
     AllocationChange: {
       /** Format: uuid */
@@ -2538,6 +2543,11 @@ export interface components {
        * @description The envelope's base amount per month (ADR-086).
        */
       budgetBase: number | null
+      /**
+       * @description Labels grouping the category across the tree (ADR-164); a parent's
+       *     count for everything under it.
+       */
+      labels: string[]
     }
     CategoryCreate: {
       /** Format: uuid */

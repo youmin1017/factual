@@ -76,6 +76,7 @@ const messages: Record<string, string> = {
   account_not_empty: '帳戶餘額不是 0，無法關閉',
   account_in_use: '帳戶已有交易，無法刪除；可以改為關閉帳戶',
   invalid_category_name: '類別名稱不能空白，也不能包含 /',
+  invalid_label: '標籤最多 8 個，每個 1 到 32 個字，不能包含 /、・、頓號或逗號',
   category_too_deep: '類別最多三層',
   category_kind_mismatch: '支出類別和收入類別不能互相搬移',
   category_cycle: '類別不能搬到自己底下',

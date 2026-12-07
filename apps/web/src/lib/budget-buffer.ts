@@ -32,6 +32,8 @@ export interface NewCategory {
   kind: Category['kind']
   pooled?: boolean
   archived?: boolean
+  /** Its labels (ADR-164); none when absent. */
+  labels?: Array<string>
   /** Position among its siblings of the same kind; last when absent. */
   index?: number
 }
@@ -111,6 +113,7 @@ export function createCategory(
             ...back,
             pooled: input.pooled ?? back.pooled,
             archived: input.archived ?? back.archived,
+            labels: input.labels ?? back.labels,
           },
         ],
       },
@@ -135,6 +138,7 @@ export function createCategory(
     sortOrder: last,
     archived: input.archived ?? false,
     budgetBase: null,
+    labels: input.labels ?? [],
   }
   return moveCategory(
     { ...buffer, categories: [...buffer.categories, made] },
@@ -147,7 +151,7 @@ export function createCategory(
 export function updateCategory(
   buffer: BudgetBuffer,
   id: string,
-  changes: Partial<Pick<Category, 'name' | 'pooled' | 'archived'>>,
+  changes: Partial<Pick<Category, 'name' | 'pooled' | 'archived' | 'labels'>>,
 ): BudgetBuffer {
   return {
     ...buffer,
@@ -282,7 +286,8 @@ function categoryChanged(c: Category, s: Category | undefined): boolean {
     c.name !== s.name ||
     c.pooled !== s.pooled ||
     c.archived !== s.archived ||
-    c.sortOrder !== s.sortOrder
+    c.sortOrder !== s.sortOrder ||
+    c.labels.join('\n') !== s.labels.join('\n')
   )
 }
 
@@ -303,6 +308,7 @@ export function batchOf(
         pooled: c.pooled,
         archived: c.archived,
         sortOrder: c.sortOrder,
+        labels: c.labels,
       })),
     deleteCategories: buffer.deleted.filter((id) => byId.has(id)),
     allocations: Object.values(buffer.allocations)

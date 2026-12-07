@@ -1,8 +1,18 @@
-import { EllipsisIcon, LockIcon } from 'lucide-react'
+import {
+  ChevronDownIcon,
+  ChevronRightIcon,
+  EllipsisIcon,
+  LockIcon,
+  XIcon,
+} from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Amount } from '#/components/amount'
 import { CommandLine } from '#/components/command-line'
-import { CellEditor, eraseBeforeCaret } from '#/components/register/cell-editor'
+import {
+  CellEditor,
+  eraseBeforeCaret,
+  nextPick,
+} from '#/components/register/cell-editor'
 import {
   KeyHelp,
   budgetKeys,
@@ -44,8 +54,25 @@ import {
   siblingsOf,
   topDown,
 } from '#/lib/budget-month'
+import {
+  baseText,
+  categorySettings,
+  hasSettings,
+  parseBase,
+  settingLines,
+  settingOn,
+  settingPlace,
+} from '#/lib/category-lines'
 import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
+import {
+  inheritedLabels,
+  labelOptions,
+  labelsText,
+  sameLabels,
+  takeLabel,
+  usedLabels,
+} from '#/lib/labels'
 import { amountInputValue, formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
 import { useStandardMode } from '#/lib/preferences'
@@ -66,6 +93,7 @@ import type {
   MonthLines,
   NewPlace,
 } from '#/lib/budget-month'
+import type { CategorySetting, CategorySettingKey } from '#/lib/category-lines'
 import type { Key, Keymap } from '#/lib/keymap'
 import type { CategoryApi } from './category-api'
 import type { Pasted } from './category-tree'
@@ -119,8 +147,12 @@ type Mode = 'normal' | 'visual' | 'insert' | 'command'
 /** -1 for the name column, else the month (0, 1, 2) whose allocation it is. */
 type Column = number
 const NAME = -1
-/** What insert mode is typing: an allocation, a new name, a new category. */
-type Target = 'allocate' | 'rename' | 'new'
+/**
+ * What insert mode is typing: an allocation, a new name, a new category,
+ * or one of a category's settings under its line (ADR-165): its labels
+ * (the picker) or its base amount.
+ */
+type Target = 'allocate' | 'rename' | 'new' | 'labels' | 'base'
 
 /**
  * What `y` and `d` keep for `p`. `y` keeps both the envelopes' allocations
@@ -164,6 +196,7 @@ export type LineAction =
   | 'archive'
   | 'delete'
   | 'base'
+  | 'labels'
 
 /**
  * The budget page's grid (M6, ADR-078..081): one line per category, expense
@@ -248,7 +281,14 @@ export function BudgetGrid({
   // carry that month's numbers, and allocations go to it.
   const at = Math.min(Math.max(col, 0), months.length - 1)
   const { month, lines } = months[at]
-  const onName = col < 0
+  const onName = col === NAME
+  /** The column `step` columns away: the name, then each month. */
+  const stepCol = (step: 1 | -1): Column =>
+    onName
+      ? step > 0
+        ? 0
+        : NAME
+      : Math.max(NAME, Math.min(at + step, months.length - 1))
   /**
    * Standard mode (ADR-155): a click edits, lines are ticked, a context
    * menu acts on them, and each change is saved as it is made.
@@ -267,6 +307,21 @@ export function BudgetGrid({
   const [bulk, setBulk] = useState(false)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [edit, setEdit] = useState('')
+  /** Categories whose settings are open under their line (ADR-165). */
+  const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  /**
+   * The setting the cursor is on, under the line `id`; the cursor is on a
+   * line itself when null or when the cursor has left that line.
+   */
+  const [sub, setSub] = useState<{
+    id: string
+    key: CategorySettingKey
+  } | null>(null)
+  /** The labels picked so far, while the labels are edited (ADR-164). */
+  const [labelPick, setLabelPick] = useState<Array<string> | null>(null)
+  /** The highlighted label option, and whether ↑↓ chose it. */
+  const [labelAt, setLabelAt] = useState(0)
+  const [navigated, setNavigated] = useState(false)
   const [command, setCommand] = useState('')
   const [message, setMessage] = useState<Message | null>(() =>
     restored && dirty > 0
@@ -313,6 +368,11 @@ export function BudgetGrid({
   const found = lines.findIndex((l) => l.id === cursorId)
   const row = found < 0 ? 0 : found
   const current = lines.at(row)
+  /** The setting the cursor is on (ADR-165), or null on the line itself. */
+  const setting =
+    current && sub?.id === current.id && expanded.has(current.id)
+      ? (categorySettings(current).find((s) => s.key === sub.key) ?? null)
+      : null
 
   const anchorFound = lines.findIndex((l) => l.id === anchorId)
   const anchor = anchorFound < 0 ? row : anchorFound
@@ -340,10 +400,18 @@ export function BudgetGrid({
     if ((mode === 'normal' || mode === 'visual') && !help)
       gridRef.current?.focus({ preventScroll: true })
   }, [mode, help])
+  /** Where the cursor's setting sits under its line: line and cell. */
+  const settingAt =
+    setting && current ? settingPlace(settingLines(current), setting.key) : null
+  const subLine = settingAt?.line
   useEffect(() => {
-    const el = scrollRef.current?.querySelector(`[data-line="${row}"]`)
+    const el = scrollRef.current?.querySelector(
+      subLine === undefined
+        ? `[data-line="${row}"]`
+        : `[data-setting="${row}:${subLine}"]`,
+    )
     el?.scrollIntoView({ block: 'nearest' })
-  }, [row])
+  }, [row, subLine])
 
   function say(text: string, tone: Message['tone'] = 'info') {
     setMessage({ text: standard ? plainWords(text) : text, tone })
@@ -352,6 +420,168 @@ export function BudgetGrid({
   function moveTo(index: number) {
     const to = lines.at(Math.max(0, Math.min(index, lines.length - 1)))
     if (to) setCursorId(to.id)
+    setSub(null)
+  }
+
+  // ---------- settings under a line (ADR-165)
+
+  /** The lines of settings shown under a line: its own while open. */
+  function shownSettings(line: BudgetLine | undefined) {
+    return line && expanded.has(line.id) ? settingLines(line) : []
+  }
+
+  /** Puts the cursor on cell `cell` of settings line `where` under `to` (or on `to`). */
+  function landOn(
+    to: BudgetLine | undefined,
+    where: number | null,
+    cell: number,
+  ) {
+    if (!to) return
+    setCursorId(to.id)
+    const cells = where === null ? undefined : shownSettings(to).at(where)
+    const s = cells?.at(Math.min(cell, cells.length - 1))
+    setSub(s ? { id: to.id, key: s.key } : null)
+  }
+
+  /** Down `n` lines, through the settings of open lines. */
+  function down(n: number) {
+    let r = row
+    let where = settingAt ? settingAt.line : null
+    for (let i = 0; i < n; i++) {
+      const list = shownSettings(lines[r])
+      if (where === null) {
+        if (list.length > 0) where = 0
+        else if (r < lines.length - 1) r++
+      } else if (where < list.length - 1) where++
+      else if (r < lines.length - 1) {
+        r++
+        where = null
+      }
+    }
+    landOn(lines.at(r), where, settingAt?.cell ?? 0)
+  }
+
+  /** Up `n` lines, through the settings of open lines. */
+  function up(n: number) {
+    let r = row
+    let where = settingAt ? settingAt.line : null
+    for (let i = 0; i < n; i++) {
+      if (where === null) {
+        if (r === 0) break
+        r--
+        const list = shownSettings(lines[r])
+        where = list.length > 0 ? list.length - 1 : null
+      } else if (where > 0) where--
+      else where = null
+    }
+    landOn(lines.at(r), where, settingAt?.cell ?? 0)
+  }
+
+  /** `h` / `l` on a line of settings: to the other setting on it. */
+  function side(step: 1 | -1) {
+    if (!settingAt || !current) return
+    landOn(current, settingAt.line, Math.max(0, settingAt.cell + step))
+  }
+
+  /**
+   * `za` (and the arrow by the name): shows or hides a category's settings
+   * under its line; `zo` shows them with the cursor on the first, `zc`
+   * hides them.
+   */
+  function toggleDetails(id: string, enter: boolean, open?: boolean) {
+    const line = lines.find((l) => l.id === id)
+    if (!line || !hasSettings(line))
+      return say('這一行沒有可以展開的設定', 'error')
+    const next = new Set(expanded)
+    const show = open ?? !next.has(id)
+    if (show) next.add(id)
+    else next.delete(id)
+    setExpanded(next)
+    if (enter && show) {
+      setCursorId(id)
+      setSub({ id, key: settingLines(line)[0][0].key })
+    } else if (!show && sub?.id === id) {
+      setCursorId(id)
+      setSub(null)
+    }
+    if (show)
+      say(
+        standard
+          ? '設定在這一行底下：點一下修改，改完自動儲存'
+          : '設定在這一行底下：j k 移動、i 修改，zc 收起；:w 和其他變更一起儲存',
+      )
+  }
+
+  /** Opens line `index`'s settings and edits `key` (the menus). */
+  function openSetting(index: number, key: CategorySettingKey) {
+    const line = lines.at(index)
+    if (!line) return
+    const place = categorySettings(line).findIndex((s) => s.key === key)
+    if (place < 0)
+      return say(
+        key === 'base'
+          ? (notEditable(line) ?? '只有預算有基本額')
+          : '這一行沒有這個設定',
+        'error',
+      )
+    setExpanded((prev) => new Set(prev).add(line.id))
+    setCursorId(line.id)
+    setSub({ id: line.id, key })
+    editSetting(line, categorySettings(line)[place])
+  }
+
+  /**
+   * Edits a setting of `line`: labels in the picker, the base typed, a
+   * yes or no switched. `clear` starts empty, or with what was typed.
+   */
+  function editSetting(
+    line: BudgetLine,
+    s: CategorySetting,
+    clear: boolean | string = false,
+  ) {
+    switch (s.key) {
+      case 'labels':
+        return startLabels(lines.indexOf(line), clear)
+      case 'pooled':
+        return toggleShare([line])
+      case 'archived':
+        return toggleArchive([line])
+      case 'base': {
+        const amount = line.category?.budgetBase ?? 0
+        setCursorId(line.id)
+        setCaretPoint(null)
+        setEdit(
+          typeof clear === 'string'
+            ? clear
+            : clear || amount === 0
+              ? ''
+              : amountInputValue(amount, minorUnits),
+        )
+        setTarget('base')
+        setBulk(false)
+        setMessage(null)
+        setMode('insert')
+      }
+    }
+  }
+
+  /** Takes the base typed; false, with a message, when it is not an amount. */
+  function commitBase(): boolean {
+    if (!current) return true
+    const to = parseBase(edit, minorUnits)
+    if (typeof to === 'string') {
+      say(to, 'error')
+      return false
+    }
+    setEdit('')
+    changeBase(current, to)
+    return true
+  }
+
+  /** What a setting's line shows in the status line. */
+  function settingHint(s: CategorySetting): string {
+    if (standard) return `${s.label}：點一下${s.toggle ? '切換' : '修改'}`
+    return `${s.label}：${s.toggle ? 'i 切換' : 'i 修改、c 清空再輸入'} · j k 移動 · zc 收起`
   }
 
   /** The envelope `step` lines away that takes an allocation, if any. */
@@ -377,6 +607,8 @@ export function BudgetGrid({
         const parent = line.path.split('/').slice(0, -1).join('/')
         return `「${line.name}」和上層共用預算：到「${parent}」分配`
       }
+      case 'label':
+        return '標籤的合計是算出來的：到有這個標籤的類別分配'
       default:
         return null
     }
@@ -696,6 +928,12 @@ export function BudgetGrid({
     const to = evalAmount(arg, minorUnits)
     if (to === null) return say(`「${arg}」不是金額`, 'error')
     if (to < 0) return say('基本額不能是負的', 'error')
+    changeBase(line, to)
+  }
+
+  /** Sets an envelope's base amount (0 removes it), as one undo step. */
+  function changeBase(line: BudgetLine, to: number) {
+    const from = line.category?.budgetBase ?? 0
     if (to === from) return say('基本額沒有改變')
     const id = line.id
     void record(
@@ -708,6 +946,19 @@ export function BudgetGrid({
         ? `已移除「${line.path}」的基本額`
         : `「${line.path}」每個月的基本額是 ${formatAmount(to, minorUnits)}；:fill 照目標分配`,
     )
+  }
+
+  /** What a label's line counts, for the status line (ADR-164). */
+  function labelText(label: string): string {
+    const own = categories.filter((c) => c.labels.includes(label))
+    const paths = own.map(
+      (c) => lines.find((l) => l.id === c.id)?.path ?? c.name,
+    )
+    return `標籤「${label}」：${paths.join('、')}${
+      own.some((c) => categories.some((x) => x.parentId === c.id))
+        ? '（連同子類別）'
+        : ''
+    }；花費是這些類別的花費，分配和餘額只算各自有預算的`
   }
 
   /** What the cursor's envelope holds for others, for the status line. */
@@ -762,7 +1013,7 @@ export function BudgetGrid({
   function updateAll(
     changes: Array<{
       id: string
-      set: Partial<Pick<Category, 'name' | 'pooled' | 'archived'>>
+      set: Partial<Pick<Category, 'name' | 'pooled' | 'archived' | 'labels'>>
     }>,
   ) {
     return async () => {
@@ -820,6 +1071,8 @@ export function BudgetGrid({
     line: BudgetLine | undefined = current,
   ) {
     if (!mayManage() || !line) return
+    if (line.kind === 'label')
+      return say('標籤是類別上的：在類別的標籤欄加上標籤，這裡就會出現')
     const place = newPlace(categories, line, how)
     if (!place) return say('類別最多三層')
     setDraft({
@@ -1181,6 +1434,238 @@ export function BudgetGrid({
     )
   }
 
+  // ---------- labels (ADR-164)
+
+  /** Why a line's labels cannot be changed, or null when they can. */
+  function labelLocked(line: BudgetLine): string | null {
+    if (line.kind === 'label') return '標籤的合計是算出來的：到類別的標籤欄修改'
+    if (!line.category) return '這是標題列'
+    if (line.category.isSystem) return '這是系統類別，不能加標籤'
+    if (line.section !== 'expense') return '只有支出類別有標籤'
+    if (!canManage) return '只有帳本的擁有者能修改類別'
+    return null
+  }
+
+  /** The categories of `sel` whose labels may be changed, in line order. */
+  function labelableOf(sel: Array<BudgetLine>): Array<Category> {
+    return sel.flatMap((l) =>
+      l.category && labelLocked(l) === null ? [l.category] : [],
+    )
+  }
+
+  /** Sets the labels of categories, as one undo step. */
+  function setLabels(
+    set: Array<{ category: Category; labels: Array<string> }>,
+    done: string,
+  ) {
+    const changes = set.filter((x) => !sameLabels(x.category.labels, x.labels))
+    if (changes.length === 0) return say('標籤沒有改變')
+    void record(
+      {
+        label: '標籤',
+        redo: updateAll(
+          changes.map((x) => ({
+            id: x.category.id,
+            set: { labels: x.labels },
+          })),
+        ),
+        undo: updateAll(
+          changes.map((x) => ({
+            id: x.category.id,
+            set: { labels: x.category.labels },
+          })),
+        ),
+      },
+      done,
+    )
+  }
+
+  /** Clears the labels of the categories of `sel` (the menu, `:labels`). */
+  function clearLabels(sel: Array<BudgetLine>) {
+    if (!mayManage()) return
+    const cats = labelableOf(sel).filter((c) => c.labels.length > 0)
+    if (cats.length === 0) return say('選取的類別沒有標籤')
+    setLabels(
+      cats.map((category) => ({ category, labels: [] })),
+      `已清除 ${cats.length} 個類別的標籤（u 可以復原）`,
+    )
+  }
+
+  /** `:labels 車 稅`: the categories of `sel` get those labels; none clears them. */
+  function labelCommand(arg: string, sel: Array<BudgetLine>) {
+    if (!mayManage()) return
+    let picked: Array<string> = []
+    for (const word of arg.split(/[\s・、,]+/).filter(Boolean)) {
+      const next = takeLabel(picked, word)
+      if (typeof next === 'string') return say(next, 'error')
+      picked = next
+    }
+    if (picked.length === 0) return clearLabels(sel)
+    const cats = labelableOf(sel)
+    if (cats.length === 0)
+      return say(
+        sel.length > 1
+          ? '選取的範圍裡沒有可以加標籤的類別'
+          : (sel[0] && labelLocked(sel[0])) || '這一行不能加標籤',
+        'error',
+      )
+    setLabels(
+      cats.map((category) => ({ category, labels: picked })),
+      cats.length === 1
+        ? `「${cats[0].name}」的標籤：${labelsText(picked)}`
+        : `${cats.length} 個類別的標籤都改成「${labelsText(picked)}」`,
+    )
+  }
+
+  /**
+   * Opens the labels picker on line `index`: the labels as chips, the
+   * field finding more. `clear` starts with none (`c`), or with what was
+   * typed in the field.
+   */
+  function startLabels(index: number, clear: boolean | string = false) {
+    const line = lines.at(index)
+    if (!line) return
+    const why = labelLocked(line)
+    if (why || !line.category) return say(why ?? '這是標題列')
+    setCursorId(line.id)
+    setCaretPoint(null)
+    setLabelPick(clear === true ? [] : line.category.labels)
+    setEdit(typeof clear === 'string' ? clear : '')
+    setLabelAt(0)
+    setNavigated(false)
+    setTarget('labels')
+    setBulk(false)
+    setMode('insert')
+    labelHint()
+  }
+
+  function labelHint() {
+    say(
+      standard
+        ? '打字找標籤，Enter 加入；清單沒有的會新增；Backspace 拿掉最後一個；什麼都沒打時 Enter 或 Tab 完成，Esc 放棄'
+        : '打字找標籤，Enter 加入；清單沒有的會新增；Backspace 拿掉最後一個；Tab 或 Esc 完成',
+    )
+  }
+
+  /** The label options for what is typed. */
+  function labelChoices() {
+    return mode === 'insert' && target === 'labels' && labelPick
+      ? labelOptions(usedLabels(categories), labelPick, edit)
+      : []
+  }
+
+  /** Adds option `index` (or, with none, what is typed) to the picked labels. */
+  function addLabel(index: number | null) {
+    if (!labelPick) return
+    const option = index === null ? null : labelChoices().at(index)
+    const next = takeLabel(labelPick, option ? option.value : edit)
+    if (typeof next === 'string') return say(next, 'error')
+    setLabelPick(next)
+    setEdit('')
+    setLabelAt(0)
+    setNavigated(false)
+    labelHint()
+  }
+
+  function removeLabel(label: string) {
+    if (!labelPick) return
+    setLabelPick(labelPick.filter((l) => l !== label))
+  }
+
+  /**
+   * Takes the picked labels (and what is still typed); false, with a
+   * message, when what is typed cannot be a label.
+   */
+  function commitLabels(): boolean {
+    if (!labelPick) return true
+    let picked = labelPick
+    if (edit.trim() !== '') {
+      const next = takeLabel(picked, edit)
+      if (typeof next === 'string') {
+        say(next, 'error')
+        return false
+      }
+      picked = next
+    }
+    setLabelPick(null)
+    setEdit('')
+    const c = current?.category
+    if (!c) return true
+    setLabels(
+      [{ category: c, labels: picked }],
+      picked.length
+        ? `「${c.name}」的標籤：${labelsText(picked)}`
+        : `已清除「${c.name}」的標籤`,
+    )
+    return true
+  }
+
+  /** Keys in the labels picker (both modes come here). */
+  function runLabels(k: Key): boolean {
+    const options = labelChoices()
+    const choosing = options.length > 0 && (edit.trim() !== '' || navigated)
+    switch (k) {
+      case '<C-n>':
+      case '<Down>':
+        setLabelAt(nextPick(options.length, choosing ? labelAt : -1, 1))
+        setNavigated(true)
+        return true
+      case '<C-p>':
+      case '<Up>':
+        setLabelAt(nextPick(options.length, choosing ? labelAt : -1, -1))
+        setNavigated(true)
+        return true
+      case '<CR>':
+        if (choosing) addLabel(Math.min(labelAt, options.length - 1))
+        else if (edit.trim() !== '') addLabel(null)
+        else if (commitLabels()) setMode('normal')
+        return true
+      case '<Tab>':
+      case '<S-Tab>':
+      case '<Esc>':
+        if (commitLabels()) setMode('normal')
+        return true
+      case '<C-c>':
+        cancelInsert()
+        say('已取消編輯標籤')
+        return true
+      case '<BS>':
+        if (edit !== '' || !labelPick) return false
+        if (labelPick.length > 0) removeLabel(labelPick[labelPick.length - 1])
+        return true
+      default:
+        if ([...k].length === 1) {
+          setEdit((e) => e + k)
+          setLabelAt(0)
+          setNavigated(false)
+          return true
+        }
+        return false
+    }
+  }
+
+  /** Keys in the labels picker in standard mode; true when taken. */
+  function standardLabelKey(e: React.KeyboardEvent): boolean {
+    if (e.ctrlKey || e.metaKey || e.altKey) return false
+    switch (e.key) {
+      case 'ArrowDown':
+        return runLabels('<Down>')
+      case 'ArrowUp':
+        return runLabels('<Up>')
+      case 'Enter':
+        return runLabels('<CR>')
+      case 'Backspace':
+        return runLabels('<BS>')
+      case 'Escape':
+        cancelInsert()
+        return true
+      case 'Tab':
+        if (commitLabels()) setMode('normal')
+        return true
+    }
+    return false
+  }
+
   /** The menu's actions and their keys share this. */
   function act(action: LineAction, index: number) {
     const line = lines.at(index)
@@ -1209,14 +1694,10 @@ export function BudgetGrid({
       case 'delete':
         setCol(NAME)
         return void cutCategories([line])
-      case 'base': {
-        const amount = line.category?.budgetBase
-        setCommand(
-          amount ? `base ${amountInputValue(amount, minorUnits)}` : 'base ',
-        )
-        setMode('command')
-        return
-      }
+      case 'labels':
+        return openSetting(index, 'labels')
+      case 'base':
+        return openSetting(index, 'base')
     }
   }
 
@@ -1239,7 +1720,7 @@ export function BudgetGrid({
       if (extend) {
         const [a, b] = [Math.min(from, index), Math.max(from, index)]
         for (const l of lines.slice(a, b + 1))
-          if (l.kind !== 'section') next.add(l.id)
+          if (l.kind !== 'section' && l.kind !== 'label') next.add(l.id)
       } else if (next.has(line.id)) next.delete(line.id)
       else next.add(line.id)
       return next
@@ -1341,6 +1822,16 @@ export function BudgetGrid({
       commitRename()
       return true
     }
+    if (target === 'labels') {
+      if (!commitLabels()) return false
+      setMode('normal')
+      return true
+    }
+    if (target === 'base') {
+      if (!commitBase()) return false
+      setMode('normal')
+      return true
+    }
     if (!commit()) return false
     setMode('normal')
     return true
@@ -1363,9 +1854,9 @@ export function BudgetGrid({
       setCursorId(line.id)
       if (p.extend || p.toggle) return tickLine(i, p.extend)
       const edits =
-        p.cell && (column < 0 ? renamable(line) : line.kind === 'envelope')
+        p.cell && (column === NAME ? renamable(line) : line.kind === 'envelope')
       if (!edits) return void gridRef.current?.focus({ preventScroll: true })
-      if (column < 0) startRename(i)
+      if (column === NAME) startRename(i)
       else startInsertAt(column, i)
       // The caret goes where the click was.
       setCaretPoint({ x: p.x, y: p.y })
@@ -1381,9 +1872,31 @@ export function BudgetGrid({
     setMode('normal')
     setCursorId(line.id)
     if (p.enter) {
-      if (column < 0) startRename(i)
+      if (column === NAME) startRename(i)
+
       // The lines of the month clicked, not the cursor's.
       else startInsertAt(column, i)
+    } else gridRef.current?.focus({ preventScroll: true })
+  }
+
+  /**
+   * A click on setting `at` under line `i`: the cursor goes there; a click
+   * on its value edits it (Vim mode: a double click, or a tick box).
+   */
+  function pickSetting(i: number, key: CategorySettingKey, p: Click) {
+    const line = lines.at(i)
+    const s = line
+      ? categorySettings(line).find((x) => x.key === key)
+      : undefined
+    if (!line || !s || mode === 'command') return
+    if (!leaveInsert()) return
+    if (mode === 'visual') endVisual()
+    setMode('normal')
+    setCursorId(line.id)
+    setSub({ id: line.id, key: s.key })
+    if (p.cell && (standard || p.enter || s.toggle)) {
+      editSetting(line, s)
+      setCaretPoint(s.toggle ? null : { x: p.x, y: p.y })
     } else gridRef.current?.focus({ preventScroll: true })
   }
 
@@ -1430,13 +1943,13 @@ export function BudgetGrid({
       1,
       Math.floor((scrollRef.current?.clientHeight ?? 320) / ROW_HEIGHT),
     )
-    const left = () => setCol(onName ? NAME : at - 1)
-    const right = () => setCol(onName ? 0 : Math.min(at + 1, months.length - 1))
+    const left = () => (setting ? side(-1) : setCol(stepCol(-1)))
+    const right = () => (setting ? side(1) : setCol(stepCol(1)))
     switch (k) {
       case 'ArrowDown':
-        return done(() => moveTo(row + 1))
+        return done(() => down(1))
       case 'ArrowUp':
-        return done(() => moveTo(row - 1))
+        return done(() => up(1))
       case 'ArrowLeft':
         return done(left)
       case 'ArrowRight':
@@ -1453,11 +1966,27 @@ export function BudgetGrid({
         return done(() => moveTo(row - page))
       case 'Enter':
       case 'F2':
-        return done(() => startEdit(row))
+        return done(() =>
+          setting && current ? editSetting(current, setting) : startEdit(row),
+        )
       case ' ':
-        return done(() => tickLine(row, e.shiftKey))
+        return done(() =>
+          setting?.toggle && current
+            ? editSetting(current, setting)
+            : tickLine(row, e.shiftKey),
+        )
       case 'Delete':
       case 'Backspace':
+        if (setting && current) {
+          const line = current
+          return done(() =>
+            setting.key === 'base'
+              ? changeBase(line, 0)
+              : setting.key === 'labels'
+                ? clearLabels([line])
+                : undefined,
+          )
+        }
         return done(() =>
           onName
             ? say('刪除類別請用右鍵選單')
@@ -1479,6 +2008,12 @@ export function BudgetGrid({
     // Typing starts editing the cell with what was typed.
     if ([...k].length === 1 && !e.altKey) {
       if (saving) return done(() => say('儲存中…'))
+      if (setting && current) {
+        const line = current
+        return done(() =>
+          setting.toggle ? undefined : editSetting(line, setting, k),
+        )
+      }
       return done(() => startEdit(row, k))
     }
   }
@@ -1486,6 +2021,21 @@ export function BudgetGrid({
   /** Keys in a cell editor in standard mode. */
   function standardEditKey(e: React.KeyboardEvent) {
     if (e.nativeEvent.isComposing) return
+    if (target === 'labels') {
+      if (standardLabelKey(e)) e.preventDefault()
+      return
+    }
+    if (target === 'base') {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        return cancelInsert()
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault()
+        if (commitBase()) setMode('normal')
+      }
+      return
+    }
     const k = e.key
     if (k === 'Escape') {
       e.preventDefault()
@@ -1505,8 +2055,7 @@ export function BudgetGrid({
     // Enter and the arrows go down or up a line, Tab across, not editing,
     // as a spreadsheet does; typing there edits.
     if (k !== 'Tab') return moveTo(row + (back ? -1 : 1))
-    if (back) setCol(onName ? NAME : at - 1)
-    else setCol(onName ? 0 : Math.min(at + 1, months.length - 1))
+    setCol(stepCol(back ? -1 : 1))
   }
 
   // ---------- the context menu (both modes)
@@ -1587,9 +2136,16 @@ export function BudgetGrid({
             >
               改名{keys('i', 'F2')}
             </ContextMenuItem>
+            {labelLocked(one) === null && (
+              <ContextMenuItem
+                onSelect={menuDo(() => openSetting(index, 'labels'))}
+              >
+                編輯標籤{keys('zo')}
+              </ContextMenuItem>
+            )}
             {one.kind === 'envelope' && (
               <ContextMenuItem onSelect={menuDo(() => act('base', index))}>
-                設定每月基本額…{keys(':base')}
+                設定每月基本額{keys('zo')}
               </ContextMenuItem>
             )}
             <ContextMenuSeparator />
@@ -1619,6 +2175,12 @@ export function BudgetGrid({
               >
                 子類別共用預算
               </ContextMenuCheckboxItem>
+            )}
+            {labelableOf(sel).some((c) => c.labels.length > 0) && (
+              <ContextMenuItem onSelect={menuDo(() => clearLabels(sel))}>
+                清除標籤{count}
+                {keys(':labels')}
+              </ContextMenuItem>
             )}
             <ContextMenuSeparator />
             <ContextMenuItem onSelect={menuDo(() => toggleArchive(sel))}>
@@ -1714,6 +2276,7 @@ export function BudgetGrid({
       endVisual()
       return say('選取多行時只能一起改分配金額：先按 l 到分配欄')
     }
+
     const env = envelopesOf(selection())
     if (env.length === 0) {
       endVisual()
@@ -1751,13 +2314,31 @@ export function BudgetGrid({
   function cancelInsert() {
     setDraft(null)
     setBulk(false)
+    setLabelPick(null)
+    setEdit('')
     setMode('normal')
   }
 
   function runInsert(k: Key): boolean {
+    if (target === 'labels') return runLabels(k)
     if (k === '<C-c>') {
       cancelInsert()
       return true
+    }
+    if (target === 'base') {
+      switch (k) {
+        case '<CR>':
+        case '<Esc>':
+        case '<Tab>':
+        case '<S-Tab>':
+          if (commitBase()) setMode('normal')
+          return true
+      }
+      if ([...k].length === 1) {
+        setEdit((e) => e + k)
+        return true
+      }
+      return false
     }
     if (target === 'new' || target === 'rename') {
       switch (k) {
@@ -1824,6 +2405,8 @@ export function BudgetGrid({
       fill(selected ?? lines, selected !== null, cmd === 'fill!')
     } else if (/^base(\s|$)/.test(cmd)) {
       base(cmd.slice(4).trim())
+    } else if (/^labels?(\s|$)/.test(cmd)) {
+      labelCommand(cmd.replace(/^labels?/, ''), sel)
     } else if (cmd === 'share') {
       toggleShare(sel)
     } else if (cmd === 'archive') {
@@ -1927,6 +2510,16 @@ export function BudgetGrid({
     if (p.op) {
       const op = p.op + k
       if (op === 'gg') return done(() => moveTo(p.count ? count - 1 : 0))
+      if (!visual && (op === 'za' || op === 'zo' || op === 'zc'))
+        return done(
+          () =>
+            current &&
+            toggleDetails(
+              current.id,
+              op === 'zo',
+              op === 'za' ? undefined : op === 'zo',
+            ),
+        )
       if (op === 'gt') return done(() => onMonth(count))
       if (op === 'gT') return done(() => onMonth(-count))
       if (op === 'gv' && !visual) {
@@ -1953,19 +2546,18 @@ export function BudgetGrid({
     switch (k) {
       case 'j':
       case '<Down>':
-        return done(() => moveTo(row + count))
+        return done(() => (visual ? moveTo(row + count) : down(count)))
       case 'k':
       case '<Up>':
-        return done(() => moveTo(row - count))
-      // Across the name and each month's allocation, as the register's columns.
+        return done(() => (visual ? moveTo(row - count) : up(count)))
+      // Across the name, the labels and each month's allocation, as the
+      // register's columns.
       case 'h':
       case '<Left>':
-        return done(() => setCol(onName ? NAME : at - 1))
+        return done(() => (setting && !visual ? side(-1) : setCol(stepCol(-1))))
       case 'l':
       case '<Right>':
-        return done(() =>
-          setCol(onName ? 0 : Math.min(at + 1, months.length - 1)),
-        )
+        return done(() => (setting && !visual ? side(1) : setCol(stepCol(1))))
       case '0':
       case '^':
         return done(() => setCol(NAME))
@@ -1984,6 +2576,7 @@ export function BudgetGrid({
       case '<C-b>':
         return done(() => moveTo(row - half * 2))
       case 'g':
+      case 'z':
       case '<C-w>':
         pending.current = { count: p.count, op: k }
         return true
@@ -2035,6 +2628,37 @@ export function BudgetGrid({
           return done(() => say('選取多行時用 > < 或 d 再 p 搬移'))
         default:
           return false
+      }
+    }
+
+    // On a setting under a line (ADR-165): i edits it; what acts on lines
+    // waits for the cursor to go back to one.
+    if (setting && current) {
+      const line = current
+      switch (k) {
+        case 'i':
+        case 'a':
+        case '<CR>':
+        case '<F2>':
+          return done(() => editSetting(line, setting))
+        case 'c':
+        case 's':
+          return done(() => editSetting(line, setting, true))
+        case 'd':
+        case 'y':
+        case 'p':
+        case 'P':
+        case 'o':
+        case 'O':
+        case 'A':
+        case 'J':
+        case 'K':
+        case '>':
+        case '<':
+        case 'V':
+          return done(() =>
+            say('游標在設定上：i 修改，zc 收起；要動類別先回到類別那一行'),
+          )
       }
     }
 
@@ -2097,6 +2721,8 @@ export function BudgetGrid({
 
   // ---------- render
 
+  const labelling = mode === 'insert' && target === 'labels' && !!labelPick
+  const labelOpts = labelChoices()
   const editor = (label: string, numeric?: 'amount') => (
     <CellEditor
       inputRef={inputRef}
@@ -2104,10 +2730,26 @@ export function BudgetGrid({
       label={label}
       numeric={numeric}
       width={0}
-      options={[]}
-      pick={-1}
+      options={feed.waiting ? [] : labelOpts}
+      pick={
+        labelOpts.length > 0 && (edit.trim() !== '' || navigated)
+          ? Math.min(labelAt, labelOpts.length - 1)
+          : -1
+      }
+      enterHint={labelling ? 'Enter 完成' : undefined}
       caretPoint={caretPoint}
-      onChange={setEdit}
+      chips={
+        labelling
+          ? labelPick.map((l) => (
+              <LabelChip key={l} label={l} onRemove={() => removeLabel(l)} />
+            ))
+          : undefined
+      }
+      onChange={(value) => {
+        setEdit(value)
+        setLabelAt(0)
+        setNavigated(false)
+      }}
       onKeyDown={(e) =>
         standard
           ? standardEditKey(e)
@@ -2115,7 +2757,7 @@ export function BudgetGrid({
               setEdit(eraseBeforeCaret(inputRef.current, edit, n)),
             )
       }
-      onChoose={() => {}}
+      onChoose={(i) => addLabel(i)}
     />
   )
 
@@ -2158,7 +2800,9 @@ export function BudgetGrid({
     })
 
   const several = months.length > 1
-  const tickable = lines.filter((l) => l.kind !== 'section')
+  const tickable = lines.filter(
+    (l) => l.kind !== 'section' && l.kind !== 'label',
+  )
   const allTicked =
     tickable.length > 0 && tickable.every((l) => ticked.has(l.id))
   const tickedLines = targetLines()
@@ -2256,7 +2900,7 @@ export function BudgetGrid({
                   !standard ||
                   mode !== 'insert' ||
                   e.button !== 0 ||
-                  t.closest('[data-line], [data-cell-editor]')
+                  t.closest('[data-line], [data-setting], [data-cell-editor]')
                 )
                   return
                 e.preventDefault()
@@ -2279,7 +2923,7 @@ export function BudgetGrid({
                         role="columnheader"
                         className={cn(
                           'flex items-center justify-center border-l border-rule px-2 text-sm',
-                          i === at && !onName && 'text-foreground',
+                          i === at && col >= 0 && 'text-foreground',
                         )}
                         style={{ gridColumn: `span 3` }}
                       >
@@ -2325,6 +2969,7 @@ export function BudgetGrid({
                   <span role="columnheader" className="flex items-center px-3">
                     類別
                   </span>
+
                   {months.map((m) => (
                     <MonthHeads key={m.month} short={several} />
                   ))}
@@ -2344,7 +2989,7 @@ export function BudgetGrid({
                       cells={months.map((m) => m.lines[i] ?? line)}
                       index={i}
                       columns={columns}
-                      active={i === row && !draft}
+                      active={i === row && !draft && !setting}
                       selected={
                         (!!range && i >= range.from && i <= range.to) ||
                         (standard && ticked.has(line.id))
@@ -2355,8 +3000,33 @@ export function BudgetGrid({
                       standard={standard}
                       renamable={renamable(line)}
                       ticked={
-                        standard && line.kind !== 'section'
+                        standard &&
+                        line.kind !== 'section' &&
+                        line.kind !== 'label'
                           ? ticked.has(line.id)
+                          : null
+                      }
+                      labels={
+                        line.category && line.section === 'expense'
+                          ? {
+                              own: line.category.labels,
+                              inherited: inheritedLabels(
+                                categories,
+                                line.id,
+                              ).filter(
+                                (l) => !line.category?.labels.includes(l),
+                              ),
+                            }
+                          : null
+                      }
+                      fold={
+                        hasSettings(line)
+                          ? {
+                              open: expanded.has(line.id),
+                              onToggle: () => {
+                                if (leaveInsert()) toggleDetails(line.id, false)
+                              },
+                            }
                           : null
                       }
                       onTick={(extend) => {
@@ -2365,7 +3035,9 @@ export function BudgetGrid({
                       onPick={(column, p) => pickLine(i, column, p)}
                       onContext={(column) => contextLine(i, column)}
                       menu={
-                        canManage && !line.category?.isSystem ? (
+                        canManage &&
+                        line.kind !== 'label' &&
+                        !line.category?.isSystem ? (
                           <LineMenu
                             line={line}
                             onAction={(a) => act(a, i)}
@@ -2376,12 +3048,52 @@ export function BudgetGrid({
                       editor={editor(
                         editing && target === 'rename'
                           ? `${line.path} 名稱`
-                          : bulk
-                            ? `選取的預算${monthLabel(month)}分配`
-                            : `${line.path} ${monthLabel(month)}分配`,
-                        editing && target === 'rename' ? undefined : 'amount',
+                          : target === 'labels'
+                            ? bulk
+                              ? '選取的類別的標籤'
+                              : `${line.path} 標籤`
+                            : bulk
+                              ? `選取的預算${monthLabel(month)}分配`
+                              : `${line.path} ${monthLabel(month)}分配`,
+                        editing && (target === 'rename' || target === 'labels')
+                          ? undefined
+                          : 'amount',
                       )}
                     />
+                    {expanded.has(line.id) &&
+                      settingLines(line).map((cells, j) => (
+                        <SettingRow
+                          key={cells.map((c) => c.key).join()}
+                          line={line}
+                          cells={cells}
+                          row={i}
+                          at={j}
+                          columns={columns}
+                          standard={standard}
+                          active={
+                            i === row && !draft && settingAt?.line === j
+                              ? settingAt.cell
+                              : null
+                          }
+                          minorUnits={minorUnits}
+                          inherited={inheritedLabels(
+                            categories,
+                            line.id,
+                          ).filter((l) => !line.category?.labels.includes(l))}
+                          editor={
+                            i === row &&
+                            settingAt?.line === j &&
+                            mode === 'insert' &&
+                            (target === 'labels' || target === 'base')
+                              ? editor(
+                                  `${line.path} ${setting?.label ?? ''}`,
+                                  target === 'base' ? 'amount' : undefined,
+                                )
+                              : null
+                          }
+                          onPick={(key, p) => pickSetting(i, key, p)}
+                        />
+                      ))}
                     {empty && (
                       <p
                         className="flex items-center border-b border-rule/50 px-3 text-sm text-muted-foreground"
@@ -2444,6 +3156,14 @@ export function BudgetGrid({
               : `y d c 作用在${monthLabel(month)}的分配`}
             ）
           </span>
+        ) : setting ? (
+          <span className="truncate text-muted-foreground">
+            {settingHint(setting)}
+          </span>
+        ) : current?.kind === 'label' && current.depth > 0 ? (
+          <span className="truncate text-muted-foreground">
+            {labelText(current.name)}
+          </span>
         ) : current && (targetText(current) || spokenText(current)) ? (
           <span className="truncate text-muted-foreground">
             {[targetText(current), spokenText(current)]
@@ -2453,8 +3173,8 @@ export function BudgetGrid({
         ) : (
           <span className="truncate text-muted-foreground">
             {standard
-              ? '點一下格子修改分配或名稱 · 右鍵看更多動作 · : 指令 · Ctrl-Z 復原 · 改完自動儲存'
-              : 'jk 移動 · hl 換欄 · i 分配或改名 · V 選取 · yy dd p · :w 儲存 · ? 快捷鍵'}
+              ? '點一下格子修改分配或名稱 · 點 ▸ 展開設定 · 右鍵看更多動作 · : 指令 · Ctrl-Z 復原 · 改完自動儲存'
+              : 'jk 移動 · hl 換欄 · i 分配或改名 · za 設定 · V 選取 · yy dd p · :w 儲存 · ? 快捷鍵'}
           </span>
         )}
       </div>
@@ -2499,6 +3219,8 @@ function LineView({
   onContext,
   menu,
   editor,
+  labels,
+  fold,
 }: {
   /** The line in each month shown (same category, that month's numbers). */
   cells: Array<BudgetLine>
@@ -2522,6 +3244,13 @@ function LineView({
   onContext: (col: Column) => void
   menu: React.ReactNode
   editor: React.ReactNode
+  /**
+   * An expense category's labels (ADR-164): its own, and those it gets
+   * from its parents; null for lines without labels.
+   */
+  labels: { own: Array<string>; inherited: Array<string> } | null
+  /** The arrow that shows or hides the category's settings (ADR-165); null for none. */
+  fold: { open: boolean; onToggle: () => void } | null
 }) {
   /** A left click in `column`; other buttons are the menu's. */
   const pick = (
@@ -2558,6 +3287,7 @@ function LineView({
   const member = line.kind === 'member'
   const income = line.kind === 'income'
   const envelope = line.kind === 'envelope'
+  const labelHead = line.kind === 'label' && line.depth === 0
   const c = line.category
   const shareable = !!c && line.hasChildren && line.section === 'expense'
   const incomeHead = section && line.section === 'income'
@@ -2586,8 +3316,8 @@ function LineView({
       className={cn(
         'group/line relative grid border-b border-rule/50 text-sm leading-normal',
         active && 'bg-accent/50',
-        (group || section) && 'font-medium',
-        section && !active && 'bg-muted/40',
+        (group || section || labelHead) && 'font-medium',
+        (section || labelHead) && !active && 'bg-muted/40',
       )}
       style={{ gridTemplateColumns: columns, height: ROW_HEIGHT }}
     >
@@ -2636,7 +3366,45 @@ function LineView({
           own(editor)
         ) : (
           <>
+            {fold ? (
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={`${fold.open ? '收起' : '展開'}「${line.name}」的設定`}
+                aria-expanded={fold.open}
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  fold.onToggle()
+                }}
+                className="-ml-1.5 shrink-0 text-muted-foreground hover:text-foreground"
+              >
+                {fold.open ? (
+                  <ChevronDownIcon className="size-3.5" />
+                ) : (
+                  <ChevronRightIcon className="size-3.5" />
+                )}
+              </button>
+            ) : (
+              line.depth > 0 && (
+                <span aria-hidden className="-ml-1.5 size-3.5 shrink-0" />
+              )
+            )}
             <span className="truncate">{line.name}</span>
+            {labels && labels.own.length + labels.inherited.length > 0 && (
+              <span
+                className="min-w-0 truncate text-xs font-normal text-muted-foreground"
+                title={[
+                  labels.own.length > 0 && `標籤：${labelsText(labels.own)}`,
+                  labels.inherited.length > 0 &&
+                    `從上層：${labelsText(labels.inherited)}`,
+                ]
+                  .filter(Boolean)
+                  .join('\n')}
+              >
+                {labelsText([...labels.inherited, ...labels.own])}
+              </span>
+            )}
             {line.archived && (
               <span className="shrink-0 text-xs text-muted-foreground">
                 已封存
@@ -2661,7 +3429,7 @@ function LineView({
           cursor={active && col === m && editing === null && envelope}
           cursorMark={cursor}
           editor={editing === 'allocate' && col === m ? own(editor) : null}
-          kind={{ section, member, income, envelope, incomeHead }}
+          kind={{ section, member, income, envelope, incomeHead, labelHead }}
           standard={standard}
           onPick={(e, onAllocation) =>
             pick(e, m, onAllocation, onAllocation && envelope && !e.shiftKey)
@@ -2696,6 +3464,8 @@ function MonthCells({
     income: boolean
     envelope: boolean
     incomeHead: boolean
+    /** The 標籤 heading: no figures (labels overlap, ADR-164). */
+    labelHead: boolean
   }
   standard: boolean
   /** A click in this month; `cell` on its allocation. */
@@ -2703,7 +3473,26 @@ function MonthCells({
   /** The month's column, for the line's context menu. */
   column: Column
 }) {
-  const { member, income, envelope, incomeHead } = kind
+  const { member, income, envelope, incomeHead, labelHead } = kind
+  if (labelHead)
+    return (
+      <>
+        <span
+          role="gridcell"
+          className="border-l border-rule/60"
+          onMouseDown={(e) => onPick(e, false)}
+          data-col={column}
+        />
+        <span
+          role="gridcell"
+          className="col-span-2 flex items-center justify-end px-3 text-xs font-normal text-muted-foreground"
+          onMouseDown={(e) => onPick(e, false)}
+          data-col={column}
+        >
+          {column === 0 && '會重疊，不加總'}
+        </span>
+      </>
+    )
   return (
     <>
       <span
@@ -2867,8 +3656,8 @@ function LineMenu({
             {item('below', '在下面新增類別', 'o')}
             {line.depth < 3 && item('child', '新增子類別', 'A')}
             {item('rename', '改名', 'i')}
-            {line.kind === 'envelope' &&
-              item('base', '設定每月基本額…', ':base')}
+            {c.kind === 'expense' && item('labels', '編輯標籤', 'zo')}
+            {line.kind === 'envelope' && item('base', '設定每月基本額', 'zo')}
             <DropdownMenuSeparator />
             {item('up', '上移', 'K')}
             {item('down', '下移', 'J')}
@@ -2898,5 +3687,227 @@ function LineMenu({
         )}
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+}
+
+/** A label in the picker, with a button to take it off. */
+function LabelChip({
+  label,
+  onRemove,
+}: {
+  label: string
+  onRemove: () => void
+}) {
+  return (
+    <span className="flex h-6 shrink-0 items-center gap-1 rounded-sm bg-muted px-1.5 text-sm text-foreground">
+      {label}
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label={`移除 ${label}`}
+        className="text-muted-foreground hover:text-destructive"
+        onMouseDown={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          onRemove()
+        }}
+      >
+        <XIcon className="size-3" />
+      </button>
+    </span>
+  )
+}
+
+/**
+ * The width of a setting's label, and of a setting with its value: the
+ * labels get more room, for their chips while they are picked.
+ */
+const SETTING_LABEL = '6.5rem'
+const SETTING_WIDTH: Record<CategorySettingKey, string> = {
+  labels: '32rem',
+  base: '16rem',
+  pooled: 'auto',
+  archived: 'auto',
+}
+
+/**
+ * A line of a category's settings under its line (ADR-165): up to two,
+ * each its label then its value, as a loan's terms are laid out (ADR-110).
+ */
+function SettingRow({
+  line,
+  cells,
+  row,
+  at,
+  columns,
+  standard,
+  active,
+  minorUnits,
+  inherited,
+  editor,
+  onPick,
+}: {
+  line: BudgetLine
+  cells: Array<CategorySetting>
+  /** The line's index and this line of settings', for scrolling to it. */
+  row: number
+  at: number
+  columns: string
+  standard: boolean
+  /** The cell the cursor is on, or null when it is not on this line. */
+  active: number | null
+  minorUnits: number
+  /** Labels the category gets from its parents, shown before its own. */
+  inherited: Array<string>
+  /** The cell editor, while the cursor's setting is edited. */
+  editor: React.ReactNode
+  onPick: (key: CategorySettingKey, p: Click) => void
+}) {
+  const own = line.category?.labels ?? []
+  const pick = (
+    e: React.MouseEvent,
+    key: CategorySettingKey,
+    cell: boolean,
+  ) => {
+    e.preventDefault()
+    e.stopPropagation()
+    if (e.button !== 0) return
+    onPick(key, {
+      cell,
+      enter: e.detail >= 2,
+      extend: e.shiftKey,
+      toggle: e.ctrlKey || e.metaKey,
+      x: e.clientX,
+      y: e.clientY,
+    })
+  }
+  const valueOf = (s: CategorySetting): React.ReactNode => {
+    if (s.toggle)
+      return (
+        <Checkbox
+          aria-label={s.label}
+          checked={settingOn(line, s.key)}
+          onClick={(e) => e.preventDefault()}
+          onKeyDown={(e) => e.preventDefault()}
+          tabIndex={-1}
+        />
+      )
+    if (s.key === 'base') {
+      const text = baseText(line, minorUnits)
+      return text ? (
+        <span className="amount">{text}</span>
+      ) : (
+        <span className="text-muted-foreground/60">沒有</span>
+      )
+    }
+    if (own.length + inherited.length === 0)
+      return <span className="text-muted-foreground/60">沒有標籤</span>
+    return (
+      <span
+        className="truncate"
+        title={
+          inherited.length > 0 ? `從上層：${labelsText(inherited)}` : undefined
+        }
+      >
+        {inherited.length > 0 && (
+          <span className="text-muted-foreground">
+            {labelsText(inherited)}
+            {own.length > 0 && '・'}
+          </span>
+        )}
+        {labelsText(own)}
+      </span>
+    )
+  }
+  return (
+    <div
+      role="row"
+      data-setting={`${row}:${at}`}
+      aria-selected={active !== null}
+      onMouseDown={(e) => {
+        e.preventDefault()
+        e.stopPropagation()
+      }}
+      className={cn(
+        'relative grid border-b border-rule/30 text-sm leading-normal',
+        active !== null && 'bg-accent/50',
+      )}
+      style={{ gridTemplateColumns: columns, height: ROW_HEIGHT }}
+    >
+      {standard && <span />}
+      <div
+        className="relative flex min-w-0 items-stretch"
+        style={{
+          gridColumn: standard ? '2 / -1' : '1 / -1',
+          paddingLeft: `${0.75 + line.depth * 1.25}rem`,
+        }}
+      >
+        <span
+          aria-hidden
+          className="absolute inset-y-0 border-l-2 border-kraft/60"
+          style={{ left: `${0.25 + line.depth * 1.25}rem` }}
+        />
+        {cells.map((s, c) =>
+          s.toggle ? (
+            // A yes or no: the box right by its name, as a labelled checkbox.
+            <span
+              key={s.key}
+              role="gridcell"
+              className="relative mr-4 flex shrink-0 cursor-pointer items-center gap-2 px-2"
+              onMouseDown={(e) => pick(e, s.key, true)}
+            >
+              {active === c && (
+                <span
+                  aria-hidden
+                  className="pointer-events-none absolute inset-0 border-2 border-kraft/40 group-focus:border-kraft"
+                />
+              )}
+              {valueOf(s)}
+              <span className="text-xs text-muted-foreground">{s.label}</span>
+            </span>
+          ) : (
+            <span
+              key={s.key}
+              role="gridcell"
+              className="flex min-w-0 shrink-0 items-center"
+              style={{ width: SETTING_WIDTH[s.key] }}
+              onMouseDown={(e) => pick(e, s.key, false)}
+            >
+              <span
+                className="shrink-0 truncate pr-2 text-xs text-muted-foreground"
+                style={{ width: SETTING_LABEL }}
+              >
+                {s.label}
+              </span>
+              <span
+                className={cn(
+                  'relative flex h-full min-w-0 flex-1 items-center px-2',
+                  standard && 'cursor-text',
+                )}
+                onMouseDown={(e) => pick(e, s.key, true)}
+              >
+                {active === c && !editor && (
+                  <span
+                    aria-hidden
+                    className="pointer-events-none absolute inset-0 border-2 border-kraft/40 group-focus:border-kraft"
+                  />
+                )}
+                {active === c && editor ? (
+                  <span
+                    data-cell-editor
+                    className="absolute inset-x-0 top-0 z-30"
+                    onMouseDown={(e) => e.stopPropagation()}
+                  >
+                    {editor}
+                  </span>
+                ) : (
+                  valueOf(s)
+                )}
+              </span>
+            </span>
+          ),
+        )}
+      </div>
+    </div>
   )
 }

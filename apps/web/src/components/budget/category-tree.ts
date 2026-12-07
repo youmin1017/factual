@@ -48,6 +48,7 @@ async function createNode(
       kind: n.kind,
       pooled: n.pooled,
       archived: n.archived,
+      labels: n.labels,
       index,
     },
     true,

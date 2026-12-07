@@ -5,6 +5,7 @@
  * the same page (ADR-079). Kept pure so it can be tested with plain node
  * (`budget-month.test.ts`).
  */
+import { labelsOf } from './labels.ts'
 import type { Schemas } from './api'
 
 type Category = Schemas['Category']
@@ -21,8 +22,15 @@ export type SpokenFor = Schemas['SpokenFor']
  * - `group`: a parent whose subcategories budget separately; shows their sums.
  * - `member`: a subcategory inside a pooled envelope; shows its spending only.
  * - `income`: an income category; shows what came in this month.
+ * - `label`: a label's sums (ADR-164), read-only; its heading has depth 0.
  */
-export type LineKind = 'section' | 'envelope' | 'group' | 'member' | 'income'
+export type LineKind =
+  | 'section'
+  | 'envelope'
+  | 'group'
+  | 'member'
+  | 'income'
+  | 'label'
 
 export interface BudgetLine {
   /** The category id; `section:expense` or `section:income` for headings. */
@@ -328,7 +336,93 @@ export function pageLines(
     ...expense,
     section('income', { allocated: 0, activity: received, balance: 0 }),
     ...income,
+    ...labelLines(categories, expense),
   ]
+}
+
+/** The id of the 標籤 heading, and the prefix of a label's line. */
+export const LABELS_HEADING = 'section:labels'
+export const LABEL_LINE = 'label:'
+
+/**
+ * The 標籤 section (ADR-164): a heading, then one read-only line per label
+ * the expense lines carry (a parent's labels counting for what is under
+ * it), in the order the tree first shows them. A label's 花費 is what was
+ * spent in its categories: each envelope it counts with its members, and a
+ * member on its own when its envelope is not counted. Its 分配 and 餘額 sum
+ * only the envelopes it counts: money in an envelope shared with other
+ * categories is the envelope's, not the label's. Labels overlap, so there
+ * is no total. Empty when no category has a label.
+ */
+export function labelLines(
+  categories: Array<Category>,
+  expense: Array<BudgetLine>,
+): Array<BudgetLine> {
+  const of = new Map(expense.map((l) => [l.id, labelsOf(categories, l.id)]))
+  const order = [...new Set(expense.flatMap((l) => of.get(l.id) ?? []))]
+  if (order.length === 0) return []
+  const lineOf = new Map(expense.map((l) => [l.id, l]))
+  const byId = new Map(categories.map((c) => [c.id, c]))
+  /** The envelope a member's money is in. */
+  const envelopeOf = (line: BudgetLine): BudgetLine | undefined => {
+    for (
+      let p = line.category?.parentId ?? null;
+      p;
+      p = byId.get(p)?.parentId ?? null
+    ) {
+      const l = lineOf.get(p)
+      if (l?.kind === 'envelope') return l
+    }
+    return undefined
+  }
+  const blank = {
+    path: '',
+    section: 'expense' as const,
+    category: null,
+    hasChildren: false,
+    allocated: 0,
+    activity: 0,
+    balance: 0,
+    carried: 0,
+    archived: false,
+    target: null,
+    spoken: null,
+  }
+  const lines: Array<BudgetLine> = [
+    {
+      ...blank,
+      id: LABELS_HEADING,
+      name: '標籤',
+      path: '標籤',
+      depth: 0,
+      kind: 'label',
+    },
+  ]
+  for (const label of order) {
+    const line: BudgetLine = {
+      ...blank,
+      id: LABEL_LINE + label,
+      name: label,
+      path: label,
+      depth: 1,
+      kind: 'label',
+    }
+    for (const l of expense) {
+      if (!of.get(l.id)?.includes(label)) continue
+      if (l.kind === 'envelope') {
+        line.allocated += l.allocated
+        line.activity += l.activity
+        line.carried += l.carried
+        line.balance += l.balance
+      } else if (l.kind === 'member') {
+        const env = envelopeOf(l)
+        if (!env || !of.get(env.id)?.includes(label))
+          line.activity += l.activity
+      }
+    }
+    lines.push(line)
+  }
+  return lines
 }
 
 /** The lines of one month on a page showing several. */
@@ -617,6 +711,7 @@ export interface CategoryNode {
   kind: CategoryKind
   pooled: boolean
   archived: boolean
+  labels: Array<string>
   /** Where it was: its parent's id (for the top ones) and position. */
   parentId: string | null
   index: number
@@ -650,6 +745,7 @@ export function categoryNodes(
       kind: c.kind,
       pooled: c.pooled,
       archived: c.archived,
+      labels: c.labels,
       parentId,
       index: siblingsOf(categories, parentId, c.kind).findIndex(
         (s) => s.id === c.id,

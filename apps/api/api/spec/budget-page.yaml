@@ -395,7 +395,7 @@ schemas:
 
   CategoryInput:
     type: object
-    required: [id, parentId, name, kind, pooled, archived, sortOrder]
+    required: [id, parentId, name, kind, pooled, archived, sortOrder, labels]
     properties:
       id:
         type: string
@@ -416,6 +416,15 @@ schemas:
       sortOrder:
         type: integer
         format: int32
+      labels:
+        type: array
+        maxItems: 8
+        description: |
+          Labels grouping the category across the tree (ADR-164); a parent's
+          count for everything under it.
+        items:
+          type: string
+          maxLength: 32
 
   AllocationChange:
     type: object
@@ -476,7 +485,7 @@ schemas:
 
   Category:
     type: object
-    required: [id, parentId, name, kind, pooled, isSystem, sortOrder, archived, budgetBase]
+    required: [id, parentId, name, kind, pooled, isSystem, sortOrder, archived, budgetBase, labels]
     properties:
       id:
         type: string
@@ -505,6 +514,15 @@ schemas:
         format: int64
         nullable: true
         description: The envelope's base amount per month (ADR-086).
+      labels:
+        type: array
+        maxItems: 8
+        description: |
+          Labels grouping the category across the tree (ADR-164); a parent's
+          count for everything under it.
+        items:
+          type: string
+          maxLength: 32
 
   CategoryCreate:
     type: object

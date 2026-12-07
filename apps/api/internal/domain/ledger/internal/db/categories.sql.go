@@ -72,9 +72,9 @@ func (q *Queries) CreateCategory(ctx context.Context, arg CreateCategoryParams) 
 }
 
 const createCategoryWithID = `-- name: CreateCategoryWithID :exec
-insert into categories (id, budget_id, parent_id, name, kind, pooled, sort_order, archived_at)
+insert into categories (id, budget_id, parent_id, name, kind, pooled, sort_order, archived_at, labels)
 values ($1, $2, $3, $4, $5, $6,
-        $7, case when $8::boolean then now() end)
+        $7, case when $8::boolean then now() end, $9::text[])
 `
 
 type CreateCategoryWithIDParams struct {
@@ -86,6 +86,7 @@ type CreateCategoryWithIDParams struct {
 	Pooled    bool
 	SortOrder int32
 	Archived  bool
+	Labels    []string
 }
 
 // A new category of the budget page, keyed by the id the client chose.
@@ -99,6 +100,7 @@ func (q *Queries) CreateCategoryWithID(ctx context.Context, arg CreateCategoryWi
 		arg.Pooled,
 		arg.SortOrder,
 		arg.Archived,
+		arg.Labels,
 	)
 	return err
 }
@@ -121,7 +123,7 @@ func (q *Queries) DeleteCategory(ctx context.Context, arg DeleteCategoryParams) 
 }
 
 const getCategory = `-- name: GetCategory :one
-select id, parent_id, name, kind, pooled, is_system, sort_order, (archived_at is not null)::boolean as archived, budget_base
+select id, parent_id, name, kind, pooled, is_system, sort_order, (archived_at is not null)::boolean as archived, budget_base, labels
   from categories
  where budget_id = $1 and id = $2
 `
@@ -141,6 +143,7 @@ type GetCategoryRow struct {
 	SortOrder  int32
 	Archived   bool
 	BudgetBase pgtype.Int8
+	Labels     []string
 }
 
 func (q *Queries) GetCategory(ctx context.Context, arg GetCategoryParams) (GetCategoryRow, error) {
@@ -156,6 +159,7 @@ func (q *Queries) GetCategory(ctx context.Context, arg GetCategoryParams) (GetCa
 		&i.SortOrder,
 		&i.Archived,
 		&i.BudgetBase,
+		&i.Labels,
 	)
 	return i, err
 }
@@ -206,7 +210,7 @@ func (q *Queries) GetSystemCategory(ctx context.Context, arg GetSystemCategoryPa
 }
 
 const listCategories = `-- name: ListCategories :many
-select id, parent_id, name, kind, pooled, is_system, sort_order, (archived_at is not null)::boolean as archived, budget_base
+select id, parent_id, name, kind, pooled, is_system, sort_order, (archived_at is not null)::boolean as archived, budget_base, labels
   from categories
  where budget_id = $1
  order by is_system, sort_order, name
@@ -222,6 +226,7 @@ type ListCategoriesRow struct {
 	SortOrder  int32
 	Archived   bool
 	BudgetBase pgtype.Int8
+	Labels     []string
 }
 
 func (q *Queries) ListCategories(ctx context.Context, budgetID uuid.UUID) ([]ListCategoriesRow, error) {
@@ -243,6 +248,7 @@ func (q *Queries) ListCategories(ctx context.Context, budgetID uuid.UUID) ([]Lis
 			&i.SortOrder,
 			&i.Archived,
 			&i.BudgetBase,
+			&i.Labels,
 		); err != nil {
 			return nil, err
 		}
@@ -276,8 +282,9 @@ update categories
        name = $2,
        pooled = $3,
        sort_order = $4,
-       archived_at = case when $5::boolean then coalesce(archived_at, now()) end
- where budget_id = $6 and id = $7 and not is_system
+       archived_at = case when $5::boolean then coalesce(archived_at, now()) end,
+       labels = $6::text[]
+ where budget_id = $7 and id = $8 and not is_system
 `
 
 type SaveCategoryParams struct {
@@ -286,6 +293,7 @@ type SaveCategoryParams struct {
 	Pooled    bool
 	SortOrder int32
 	Archived  bool
+	Labels    []string
 	BudgetID  uuid.UUID
 	ID        uuid.UUID
 }
@@ -297,6 +305,7 @@ func (q *Queries) SaveCategory(ctx context.Context, arg SaveCategoryParams) erro
 		arg.Pooled,
 		arg.SortOrder,
 		arg.Archived,
+		arg.Labels,
 		arg.BudgetID,
 		arg.ID,
 	)

@@ -1,11 +1,11 @@
 -- name: ListCategories :many
-select id, parent_id, name, kind, pooled, is_system, sort_order, (archived_at is not null)::boolean as archived, budget_base
+select id, parent_id, name, kind, pooled, is_system, sort_order, (archived_at is not null)::boolean as archived, budget_base, labels
   from categories
  where budget_id = $1
  order by is_system, sort_order, name;
 
 -- name: GetCategory :one
-select id, parent_id, name, kind, pooled, is_system, sort_order, (archived_at is not null)::boolean as archived, budget_base
+select id, parent_id, name, kind, pooled, is_system, sort_order, (archived_at is not null)::boolean as archived, budget_base, labels
   from categories
  where budget_id = $1 and id = $2;
 
@@ -50,9 +50,9 @@ delete from categories where budget_id = $1 and id = $2 and not is_system;
 
 -- name: CreateCategoryWithID :exec
 -- A new category of the budget page, keyed by the id the client chose.
-insert into categories (id, budget_id, parent_id, name, kind, pooled, sort_order, archived_at)
+insert into categories (id, budget_id, parent_id, name, kind, pooled, sort_order, archived_at, labels)
 values (sqlc.arg(id), sqlc.arg(budget_id), sqlc.narg(parent_id), sqlc.arg(name), sqlc.arg(kind), sqlc.arg(pooled),
-        sqlc.arg(sort_order), case when sqlc.arg(archived)::boolean then now() end);
+        sqlc.arg(sort_order), case when sqlc.arg(archived)::boolean then now() end, sqlc.arg(labels)::text[]);
 
 -- name: SaveCategory :exec
 update categories
@@ -60,7 +60,8 @@ update categories
        name = sqlc.arg(name),
        pooled = sqlc.arg(pooled),
        sort_order = sqlc.arg(sort_order),
-       archived_at = case when sqlc.arg(archived)::boolean then coalesce(archived_at, now()) end
+       archived_at = case when sqlc.arg(archived)::boolean then coalesce(archived_at, now()) end,
+       labels = sqlc.arg(labels)::text[]
  where budget_id = sqlc.arg(budget_id) and id = sqlc.arg(id) and not is_system;
 
 -- name: RenameCategoryTemporarily :exec

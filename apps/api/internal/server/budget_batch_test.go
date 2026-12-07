@@ -17,6 +17,11 @@ func saveBudget(t *testing.T, b *browser, budget api.Budget, in api.BudgetBatch)
 	if in.Categories == nil {
 		in.Categories = []api.CategoryInput{}
 	}
+	for i := range in.Categories {
+		if in.Categories[i].Labels == nil {
+			in.Categories[i].Labels = []string{}
+		}
+	}
 	if in.DeleteCategories == nil {
 		in.DeleteCategories = []uuid.UUID{}
 	}
@@ -144,5 +149,56 @@ func TestSaveBudget(t *testing.T) {
 		Categories: []api.CategoryInput{cat(uuid.New(), nil, "新的", 0)},
 	}); code != http.StatusForbidden {
 		t.Fatalf("editor changing categories = %d", code)
+	}
+}
+
+// Labels are saved with the categories, trimmed and kept once each, and
+// refused when they hold a separator (ADR-164).
+func TestSaveBudgetLabels(t *testing.T) {
+	hs := newHarness(t)
+	admin := hs.browser().mustLogin(adminName, adminPassword)
+	f := newLedgerFixture(t, admin)
+
+	car := uuid.New()
+	in := api.CategoryInput{
+		Id: car, Name: "車險", Kind: api.CategoryKindExpense, Pooled: true,
+		Labels: []string{" 車 ", "保險", "車"},
+	}
+	if code, probs := saveBudget(t, admin, f.budget, api.BudgetBatch{Categories: []api.CategoryInput{in}}); code != http.StatusOK {
+		t.Fatalf("save = %d %+v", code, probs)
+	}
+	byID := map[uuid.UUID]api.Category{}
+	for _, c := range listCategories(t, admin, f.budget) {
+		byID[c.Id] = c
+	}
+	if got := byID[car].Labels; len(got) != 2 || got[0] != "車" || got[1] != "保險" {
+		t.Fatalf("labels = %q", got)
+	}
+	if got := byID[f.food.Id].Labels; got == nil || len(got) != 0 {
+		t.Fatalf("a category without labels = %#v", got)
+	}
+
+	// Changed on a saved category, and cleared.
+	in.Labels = []string{"交通"}
+	if code, _ := saveBudget(t, admin, f.budget, api.BudgetBatch{Categories: []api.CategoryInput{in}}); code != http.StatusOK {
+		t.Fatalf("change = %d", code)
+	}
+	for _, c := range listCategories(t, admin, f.budget) {
+		if c.Id == car && (len(c.Labels) != 1 || c.Labels[0] != "交通") {
+			t.Fatalf("changed labels = %q", c.Labels)
+		}
+	}
+
+	for _, bad := range [][]string{{"車・機車"}, {"a/b"}, {" "}, {"車", "機車,汽車"}} {
+		in.Labels = bad
+		code, probs := saveBudget(t, admin, f.budget, api.BudgetBatch{Categories: []api.CategoryInput{in}})
+		if code != http.StatusUnprocessableEntity || probs[car].Code != "invalid_label" {
+			t.Fatalf("labels %q = %d %+v", bad, code, probs)
+		}
+	}
+	// More than eight is refused by the spec itself.
+	in.Labels = []string{"1", "2", "3", "4", "5", "6", "7", "8", "9"}
+	if code, _ := saveBudget(t, admin, f.budget, api.BudgetBatch{Categories: []api.CategoryInput{in}}); code != http.StatusBadRequest {
+		t.Fatalf("nine labels = %d", code)
 	}
 }

@@ -37,6 +37,7 @@ function category(
     sortOrder: 0,
     archived: false,
     budgetBase: null,
+    labels: [],
     ...extra,
   }
 }
