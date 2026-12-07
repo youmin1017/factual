@@ -3106,8 +3106,17 @@ function RowView({
     switch (c) {
       case 'date':
         return (
-          <span key={c} data-col={col} className={cn(cell, 'font-mono')}>
-            {formatDate(row.date, today)}
+          <span
+            key={c}
+            data-col={col}
+            className={cn(cell, 'font-mono')}
+            // A planned row (預定) of next year still reads as 01/07, as
+            // the column has room for; the year is in its tooltip.
+            title={row.planned ? row.date.replaceAll('-', '/') : undefined}
+          >
+            {row.planned
+              ? row.date.slice(5).replace('-', '/')
+              : formatDate(row.date, today)}
           </span>
         )
       case 'account':
@@ -3229,7 +3238,8 @@ function RowView({
         'absolute inset-x-0 grid border-b border-rule/60 text-sm leading-normal',
         onTick && selected && 'bg-kraft/15',
         row.deleted && 'text-muted-foreground line-through',
-        planned && 'text-muted-foreground italic',
+        // Italic leans past a cut-off text's box: room for its last glyph.
+        planned && 'text-muted-foreground italic [&_.truncate]:pr-[0.2em]',
       )}
       style={{
         top: index * ROW_HEIGHT,
