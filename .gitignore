@@ -4,6 +4,8 @@
 !.env.example
 mise.local.toml
 mise.*.local.toml
+docker-compose.override.yml
+compose.override.yaml
 
 # go
 /apps/api/bin/
