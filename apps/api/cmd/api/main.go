@@ -10,6 +10,10 @@ import (
 	"syscall"
 	"time"
 
+	// The image has no zone files: TZ (Asia/Taipei) needs them built in, so
+	// "today" (schedules posting, statements closing) is the owner's day.
+	_ "time/tzdata"
+
 	"factual/apps/api/internal/config"
 	"factual/apps/api/internal/database"
 	"factual/apps/api/internal/domain/calendar"

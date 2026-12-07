@@ -192,7 +192,6 @@ export function AlignStep({
   const [pending, setPending] = useState(false)
   if (!check) return null
   const mu = budget.minorUnits
-  const now = new Date()
 
   async function align() {
     if (!check) return
@@ -215,7 +214,7 @@ export function AlignStep({
         <DialogHeader>
           <DialogTitle>帳戶餘額和貸款條件不一樣</DialogTitle>
           <DialogDescription>
-            照貸款條件，{formatDate(check.date, now)} 還欠{' '}
+            照貸款條件，{formatDate(check.date)} 還欠{' '}
             <Amount value={check.computed} minorUnits={mu} />
             ；帳戶記的是 <Amount value={check.recorded} minorUnits={mu} />
             。以前手動記的還款可能把利息也算成本金了。

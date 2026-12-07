@@ -12,13 +12,11 @@ import type { LoanPeriod } from '#/lib/loan'
 export function PeriodTable({
   periods,
   minorUnits,
-  now,
   next,
   className,
 }: {
   periods: Array<LoanPeriod>
   minorUnits: number
-  now: Date
   next?: number
   className?: string
 }) {
@@ -68,9 +66,7 @@ export function PeriodTable({
                 )}
               >
                 <td className="px-2 py-1 text-right font-mono">{p.n}</td>
-                <td className="px-2 py-1 font-mono">
-                  {formatDate(p.date, now)}
-                </td>
+                <td className="px-2 py-1 font-mono">{formatDate(p.date)}</td>
                 <td className="px-2 py-1 text-right font-mono">
                   {rateText(p.annualRate)}%
                 </td>

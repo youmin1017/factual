@@ -7,6 +7,7 @@ import {
   evalAmount,
   findCategory,
   formatDate,
+  fullDate,
   lineCategoryMode,
   rankCell,
   splitLinesOf,
@@ -128,8 +129,6 @@ export function SplitEditor({
   const current = lines.at(cursor.line)
   const column = splitColumns[cursor.col]
   const total = lines.reduce((sum, l) => sum + l.amount, 0)
-  const today = new Date()
-
   useEffect(() => {
     onMode(mode)
   }, [mode, onMode])
@@ -659,8 +658,11 @@ export function SplitEditor({
       <header className="flex items-baseline justify-between gap-4 border-b border-rule px-3 py-1.5 text-sm">
         <span className="min-w-0 truncate">
           <span className="font-semibold">拆分</span>
-          <span className="ml-2 font-mono text-muted-foreground">
-            {formatDate(row.date, today)}
+          <span
+            className="ml-2 font-mono text-muted-foreground"
+            title={fullDate(row.date)}
+          >
+            {formatDate(row.date)}
           </span>
           <span className="ml-2">{heading}</span>
         </span>

@@ -6,7 +6,7 @@ import {
   shiftLabels,
 } from './loan.ts'
 import { amountInputValue } from './money.ts'
-import { evalAmount, parseDate } from './register.ts'
+import { evalAmount, formatDate, parseDate } from './register.ts'
 import type { Option } from './form.ts'
 import type {
   LoanFieldValues,
@@ -107,7 +107,7 @@ export function loanLines(v: LoanFieldValues): Array<LoanLine> {
   return lines
 }
 
-const slash = (iso: string) => iso.replaceAll('-', '/')
+const slash = (iso: string) => (iso ? formatDate(iso) : '')
 
 /** A value as the cell shows it, and as editing starts from. */
 export function loanCellText(
@@ -211,7 +211,7 @@ export function loanCellPatch(
     (Object.keys(labels) as Array<T>).find(
       (k) => labels[k] === value || k === value,
     ) ?? null
-  const date = (): string | null => parseDate(value, today)
+  const date = (base: string): string | null => parseDate(value, today, base)
   const i = cell.rate ?? 0
   switch (cell.key) {
     case 'principal': {
@@ -226,7 +226,7 @@ export function loanCellPatch(
       return { ...v, months: String(n) }
     }
     case 'start': {
-      const d = date()
+      const d = date(v.start)
       if (!d) return '看不懂這個日期：可以輸入 2025/1/10、1/10'
       // A first payment that followed 撥款日 moves along with it.
       const firstPayment =
@@ -234,7 +234,7 @@ export function loanCellPatch(
       return { ...v, start: d, firstPayment }
     }
     case 'firstPayment': {
-      const d = date()
+      const d = date(v.firstPayment)
       if (!d) return '看不懂這個日期：可以輸入 2025/2/10、2/10'
       return { ...v, firstPayment: d }
     }
@@ -256,7 +256,7 @@ export function loanCellPatch(
       return m ? { ...v, shift: m } : '請從清單選'
     }
     case 'rateFrom': {
-      const d = date()
+      const d = date(i === 0 ? v.start : v.rates[i].from)
       if (!d) return '看不懂這個日期：可以輸入 2026/7/1'
       return { ...v, rates: v.rates.with(i, { ...v.rates[i], from: d }) }
     }

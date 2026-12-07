@@ -856,7 +856,14 @@ export function ScheduleGrid({
         skipped++
         return null
       }
-      const patch = schedulePatch(row, column, text, ctx, today)
+      const patch = schedulePatch(
+        row,
+        column,
+        text,
+        ctx,
+        today,
+        nextOf(row, today, off)?.nominal,
+      )
       if (typeof patch === 'string') {
         error ||= patch
         skipped++
@@ -1171,7 +1178,14 @@ export function ScheduleGrid({
     if (!current) return null
     if (bulk) return commitBulk(text, cancelIfEmpty) ? current : null
     opened.current = null
-    const patch = schedulePatch(current, column, text, ctx, today)
+    const patch = schedulePatch(
+      current,
+      column,
+      text,
+      ctx,
+      today,
+      nextOf(current, today, off)?.nominal,
+    )
     if (typeof patch === 'string') {
       say(patch, 'error')
       return null
@@ -1409,7 +1423,7 @@ export function ScheduleGrid({
     )
     if (error) return say(messageFor(error.code, error.message), 'error')
     await refresh()
-    say(`已略過 ${formatDate(occurrence, now)} 這一期（:unskip 取消）`)
+    say(`已略過 ${formatDate(occurrence)} 這一期（:unskip 取消）`)
   }
 
   async function unskip(arg: string) {
@@ -1422,7 +1436,7 @@ export function ScheduleGrid({
       const date = parseDate(arg, now)
       if (!date || !skips.includes(date)) {
         return say(
-          `沒有略過「${arg}」這一期；略過的有 ${skips.map((s) => formatDate(s, now)).join('、')}`,
+          `沒有略過「${arg}」這一期；略過的有 ${skips.map((s) => formatDate(s)).join('、')}`,
           'error',
         )
       }
@@ -1434,7 +1448,7 @@ export function ScheduleGrid({
     )
     if (error) return say(messageFor(error.code, error.message), 'error')
     await refresh()
-    say(`已恢復 ${formatDate(occurrence, now)} 這一期`)
+    say(`已恢復 ${formatDate(occurrence)} 這一期`)
   }
 
   function discard() {
@@ -2315,7 +2329,7 @@ export function ScheduleGrid({
           >
             {dates.length === 0
               ? '今天之後沒有任何一期'
-              : dates.map((d) => formatDate(d.date, now)).join('、')}
+              : dates.map((d) => formatDate(d.date)).join('、')}
           </span>
         </div>
       </div>
@@ -2521,7 +2535,6 @@ export function ScheduleGrid({
                       problem={problems.get(row.id)}
                       ctx={ctx}
                       next={nextOf(row, today, off)}
-                      now={now}
                       top={tops[index] ?? 0}
                       ruleOpen={ruleOpen.has(row.id)}
                       onToggleRule={() => {
@@ -2580,7 +2593,12 @@ export function ScheduleGrid({
                         calendar={
                           column === 'next' && !bulk
                             ? {
-                                value: parseDate(edit, now) ?? '',
+                                value:
+                                  parseDate(
+                                    edit,
+                                    now,
+                                    nextOf(current, today, off)?.nominal,
+                                  ) ?? '',
                                 onPick: (iso) => {
                                   opened.current = null
                                   if (commitCell(iso)) setMode('normal')
@@ -2674,7 +2692,6 @@ function ScheduleLine({
   problem,
   ctx,
   next,
-  now,
   top,
   ruleOpen,
   onToggleRule,
@@ -2690,7 +2707,6 @@ function ScheduleLine({
   problem: ScheduleProblem | undefined
   ctx: Context
   next: ReturnType<typeof nextOf>
-  now: Date
   /** Where the line is: rule lines of the schedules above push it down. */
   top: number
   /** Whether its rule's lines are open under it (ADR-157). */
@@ -2748,7 +2764,7 @@ function ScheduleLine({
             className={cn(cell, 'font-mono', bad)}
             title={
               next && next.date !== next.nominal
-                ? `${formatDate(next.nominal, now)} 遇假日，${formatDate(next.date, now)} 入帳`
+                ? `${formatDate(next.nominal)} 遇假日，${formatDate(next.date)} 入帳`
                 : undefined
             }
           >
@@ -2759,7 +2775,7 @@ function ScheduleLine({
               </span>
             ) : next ? (
               <span className="flex items-center gap-1">
-                {formatDate(next.date, now)}
+                {formatDate(next.date)}
                 {next.date !== next.nominal && (
                   <RedoIcon className="size-3 text-muted-foreground" />
                 )}

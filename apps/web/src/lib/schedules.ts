@@ -7,6 +7,7 @@ import { amountInputValue, formatAmount } from './money.ts'
 import {
   evalAmount,
   findCategory,
+  formatDate,
   lineCategoryMode,
   parseDate,
 } from './register.ts'
@@ -302,6 +303,8 @@ export function schedulePatch(
   text: string,
   ctx: Context,
   today: string,
+  /** The 下一期 the cell showed, whose year `12/05` keeps. */
+  shown?: string | null,
 ): Partial<ScheduleRow> | string {
   const managed = managedOf(row)
   if (managed) return managedReason(managed)
@@ -329,7 +332,7 @@ export function schedulePatch(
     }
     case 'next': {
       const [y, m, d] = today.split('-').map(Number)
-      const date = parseDate(value, new Date(y, m - 1, d))
+      const date = parseDate(value, new Date(y, m - 1, d), shown ?? row.start)
       if (!date) return '看不懂這個日期：可以輸入 t、+3、5、12/5 或 2026-12-05'
       if (!row.rule) return '先輸入週期'
       if (nextOccurrences(row.rule, date, row.shift, date, 1).length === 0) {
@@ -428,7 +431,7 @@ export function scheduleCellText(
     case 'rule':
       return ruleText(row)
     case 'next':
-      return nextShown?.nominal ?? row.start
+      return formatDate(nextShown?.nominal ?? row.start)
     case 'payee':
       return row.transferTo
         ? `@${ctx.accounts.get(row.transferTo)?.name ?? ''}`

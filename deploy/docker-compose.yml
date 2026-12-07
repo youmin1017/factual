@@ -38,6 +38,8 @@ services:
       FACTUAL_BOOTSTRAP_ADMIN_USERNAME: ${FACTUAL_BOOTSTRAP_ADMIN_USERNAME:-}
       FACTUAL_BOOTSTRAP_ADMIN_PASSWORD: ${FACTUAL_BOOTSTRAP_ADMIN_PASSWORD:-}
       FACTUAL_PASSWORD_LOGIN: ${FACTUAL_PASSWORD_LOGIN:-true}
+      # The day schedules post and statements close on.
+      TZ: ${TZ:-Asia/Taipei}
     ports:
       - "${FACTUAL_LISTEN:-127.0.0.1:8080}:8080"
 

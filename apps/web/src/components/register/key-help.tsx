@@ -109,6 +109,10 @@ export const registerKeys: Array<KeyGroup> = [
     entries: [
       ['狀態列', '游標所在的刷卡交易列在哪一期帳單'],
       [
+        ':pay',
+        '新增一筆卡費繳款：金額是最近一期帳單還沒繳的部分，日期今天；在信用卡明細從自動扣繳帳戶轉入，在銀行明細 :pay 台新（只有一張卡時直接 :pay）；類別欄會顯示「繳卡費」',
+      ],
+      [
         ':defer',
         '把最近一期帳單的交易移到下一期（銀行晚入帳時）；再按一次放回（V 選取可以一次多筆）',
       ],
@@ -812,6 +816,7 @@ const standardBasics: Array<KeyGroup> = [
 
 /** What the register adds in standard mode. */
 export const registerStandard: Array<Entry> = [
+  ['右鍵 → 新增卡費繳款', '金額帶入最近一期帳單還沒繳的部分，可以再改'],
   ['點 ▸', '在交易底下展開帳戶，點一下換帳戶；存檔後交易會移到那個帳戶'],
   ['Delete', '刪除勾選的交易（或游標那一筆）'],
   ['Ctrl-D', '複製成新交易'],

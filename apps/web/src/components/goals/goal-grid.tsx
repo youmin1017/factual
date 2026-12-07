@@ -766,7 +766,7 @@ export function GoalGrid({
       n === 0
         ? '沒有改變'
         : date
-          ? `${n} 個目標考慮到 ${formatDate(date, now)}：存滿了也先顯示冷靜中（:w 儲存）`
+          ? `${n} 個目標考慮到 ${formatDate(date)}：存滿了也先顯示冷靜中（:w 儲存）`
           : `已取消 ${n} 個目標的冷靜期（:w 儲存）`,
     )
   }
@@ -1785,7 +1785,7 @@ export function GoalGrid({
       )
     }
     if (f.status === 'waiting' && current.waitUntil)
-      parts.push(`冷靜到 ${formatDate(current.waitUntil, now)} 再決定要不要買`)
+      parts.push(`冷靜到 ${formatDate(current.waitUntil)} 再決定要不要買`)
     return parts.join(' · ')
   })()
   const line =
@@ -2009,7 +2009,6 @@ export function GoalGrid({
                       ctx={ctx}
                       figures={figures.get(row.id)}
                       was={before.get(row.id)?.eta}
-                      now={now}
                       ticked={standard ? ticked.has(row.id) : null}
                       onTick={(shift) => {
                         if (!leaveCell()) return
@@ -2061,7 +2060,14 @@ export function GoalGrid({
                         calendar={
                           (column === 'date' || column === 'wait') && !bulk
                             ? {
-                                value: parseDate(edit, now) ?? '',
+                                value:
+                                  parseDate(
+                                    edit,
+                                    now,
+                                    column === 'date'
+                                      ? current.targetDate
+                                      : current.waitUntil,
+                                  ) ?? '',
                                 onPick: (iso) => {
                                   opened.current = null
                                   if (commitCell(iso)) setMode('normal')
@@ -2151,7 +2157,6 @@ function GoalLine({
   ctx,
   figures,
   was,
-  now,
   ticked,
   onTick,
   onPick,
@@ -2165,7 +2170,6 @@ function GoalLine({
   figures: GoalFigures | undefined
   /** The saved goals' projected completion, to show what a change moved. */
   was: string | null | undefined
-  now: Date
   /** Standard mode's tick box: whether it is ticked; null in Vim mode. */
   ticked: boolean | null
   onTick: (shift: boolean) => void
@@ -2229,11 +2233,7 @@ function GoalLine({
             data-col={col}
             className={cn(cell, 'font-mono', unused(c) && muted, bad)}
           >
-            {unused(c)
-              ? '—'
-              : row.targetDate
-                ? formatDate(row.targetDate, now)
-                : ''}
+            {unused(c) ? '—' : row.targetDate ? formatDate(row.targetDate) : ''}
           </span>
         )
       case 'monthly':
@@ -2341,7 +2341,7 @@ function GoalLine({
             data-col={col}
             className={cn(cell, 'font-mono', muted, bad)}
           >
-            {row.waitUntil ? formatDate(row.waitUntil, now) : ''}
+            {row.waitUntil ? formatDate(row.waitUntil) : ''}
           </span>
         )
       case 'url':

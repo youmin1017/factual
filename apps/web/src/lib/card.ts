@@ -2,9 +2,9 @@
  * A credit card's register and its statements (ADR-088): which statement a
  * row is billed in, and what `:defer` moves. Pure, tested with plain node.
  */
-import { formatDate } from './register.ts'
+import { formatDate, newRow } from './register.ts'
 import type { Schemas } from './api'
-import type { Row } from './register.ts'
+import type { Context, Row } from './register.ts'
 
 export type CardStatements = Schemas['CardStatements']
 
@@ -18,26 +18,22 @@ export function rowStatement(row: Row): string | null {
 }
 
 /** Where a saved row of the card is billed, for the status line. */
-export function billingText(
-  row: Row,
-  data: CardStatements,
-  now: Date,
-): string | null {
+export function billingText(row: Row, data: CardStatements): string | null {
   if (!row.base || row.planned || row.base.isOpening) return null
   const latest = data.statements.at(0)
   const id = rowStatement(row)
   if (id) {
     const st = data.statements.find((s) => s.id === id)
     if (!st) return null
-    const closing = formatDate(st.periodEnd, now)
+    const closing = formatDate(st.periodEnd)
     return st.id === latest?.id
       ? `列在 ${closing} 結帳的帳單（:defer 移到下一期）`
       : `列在 ${closing} 結帳的帳單`
   }
-  const next = data.open ? formatDate(data.open.periodEnd, now) : null
+  const next = data.open ? formatDate(data.open.periodEnd) : null
   const when = next ? `${next} 結帳時列入` : '下次結帳時列入'
   if (latest && row.date <= latest.periodEnd) {
-    return `還沒列入帳單，${when}（:defer 放回 ${formatDate(latest.periodEnd, now)} 那期）`
+    return `還沒列入帳單，${when}（:defer 放回 ${formatDate(latest.periodEnd)} 那期）`
   }
   return `本期消費，${when}`
 }
@@ -66,4 +62,52 @@ export function deferPlan(
   )
   if (back.length > 0) return { billed: true, ids: unique(back) }
   return '只能調整最近一期帳單：把那期的交易移到下一期，或把還沒列入、日期在結帳日以前的放回去'
+}
+
+// ---------- paying a card (ADR-170)
+
+/**
+ * Whether a row is a card payment, 繳卡費: a transfer into a credit card,
+ * seen from the account it is paid from or from the card (money coming in
+ * from an account that is not a card); a new one with no amount yet too.
+ */
+export function isCardPayment(row: Row, ctx: Context): boolean {
+  if (!row.transferTo || row.splits) return false
+  const self = ctx.accounts.get(row.accountId)
+  const other = ctx.accounts.get(row.transferTo)
+  if (other?.creditCard && !self?.creditCard) return row.amount <= 0
+  if (self?.creditCard && !other?.creditCard) return row.amount >= 0
+  return false
+}
+
+/** What a card's latest bill still asks, and the day it closed; 0 when paid. */
+export function paymentDue(data: CardStatements): {
+  amount: number
+  closing: string | null
+} {
+  const latest = data.statements.at(0)
+  if (!latest || latest.state === 'paid') return { amount: 0, closing: null }
+  return { amount: Math.max(0, latest.remaining), closing: latest.periodEnd }
+}
+
+/**
+ * A new card payment as a row of the register of `accountId`, the card or
+ * the account it is paid from (`from`, null when not chosen yet): a
+ * transfer of `amount` into the card, dated `date`, like any new row until
+ * :w (ADR-170).
+ */
+export function paymentRow(
+  id: string,
+  date: string,
+  accountId: string,
+  card: string,
+  from: string | null,
+  amount: number,
+): Row {
+  const onCard = accountId === card
+  return {
+    ...newRow(id, date, accountId),
+    transferTo: onCard ? from : card,
+    amount: onCard ? amount : -amount,
+  }
 }

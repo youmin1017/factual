@@ -1,7 +1,7 @@
 import { cardFromValues } from './card-lines.ts'
 import { parseLoanFields } from './loan.ts'
 import { amountInputValue } from './money.ts'
-import { evalAmount, parseDate } from './register.ts'
+import { evalAmount, formatDate, parseDate } from './register.ts'
 import type { Schemas } from './api'
 import type { CardValues } from './card-lines.ts'
 import type { Option } from './form.ts'
@@ -386,7 +386,7 @@ export function openingCellText(
         minorUnits,
       )
     case 'openingDate':
-      return row.openingDate.replaceAll('-', '/')
+      return formatDate(row.openingDate)
   }
 }
 
@@ -405,7 +405,7 @@ export function openingCellPatch(
 ): Partial<AccountRow> | string {
   if (cell.key === 'openingDate') {
     if (text.trim() === '') return '請輸入餘額是哪一天的'
-    const date = parseDate(text, today)
+    const date = parseDate(text, today, row.openingDate)
     return date ? { openingDate: date } : '日期看不懂，例如 11/20 或 t（今天）'
   }
   const amount = evalAmount(text, minorUnits)

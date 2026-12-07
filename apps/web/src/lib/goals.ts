@@ -8,7 +8,7 @@
  * (`goals.test.ts`).
  */
 import { amountInputValue, formatAmount } from './money.ts'
-import { evalAmount, findCategory, parseDate } from './register.ts'
+import { evalAmount, findCategory, formatDate, parseDate } from './register.ts'
 import type { Schemas } from './api'
 import type { CategoryRef, Context } from './register.ts'
 
@@ -330,7 +330,7 @@ export function goalPatch(
     }
     case 'date': {
       if (!value) return { targetDate: null }
-      const date = parseDate(value, isoToday(today))
+      const date = parseDate(value, isoToday(today), row.targetDate)
       if (!date) return '看不懂這個日期：可以輸入 2027/1/31、12/25 或 +90'
       return { targetDate: date }
     }
@@ -340,7 +340,7 @@ export function goalPatch(
     }
     case 'wait': {
       if (!value) return { waitUntil: null }
-      const date = parseDate(value, isoToday(today))
+      const date = parseDate(value, isoToday(today), row.waitUntil)
       if (!date) return '看不懂這個日期：可以輸入 +30、12/25 或 2026-12-25'
       return { waitUntil: date }
     }
@@ -380,11 +380,11 @@ export function goalCellText(
           : ''
         : money(row.targetAmount)
     case 'date':
-      return row.targetDate ?? ''
+      return row.targetDate ? formatDate(row.targetDate) : ''
     case 'monthly':
       return money(row.monthlyAmount)
     case 'wait':
-      return row.waitUntil ?? ''
+      return row.waitUntil ? formatDate(row.waitUntil) : ''
     case 'url':
       return row.url
     case 'note':

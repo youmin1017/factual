@@ -88,7 +88,7 @@ assert.deepEqual(
 )
 assert.equal(openingCellText(owing, unbilled, 0), '2400')
 assert.equal(openingCellText(owing, billed, 0), '')
-assert.equal(openingCellText(owing, dateLine.cells[0], 0), '2026/11/20')
+assert.equal(openingCellText(owing, dateLine.cells[0], 0), '11/20')
 // Typing the bill keeps what is not billed; the balance is both.
 const split = patched(owing, openingCellPatch(owing, billed, '3000', 0, today))
 assert.equal(split.openingBilled, -3000)

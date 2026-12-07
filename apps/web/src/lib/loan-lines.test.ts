@@ -81,7 +81,7 @@ v = addRate(v, 0, '2026-07-01')
 assert.deepEqual(v.rates[1], { from: '2026-07-01', rate: '2.35' })
 assert.equal(
   loanCellText(v, { key: 'rateFrom', label: '', rate: 1 }, refs),
-  '2026/07/01',
+  '07/01',
 )
 assert.equal(typeof removeRate(v, 0), 'string')
 assert.equal((removeRate(v, 1) as V).rates.length, 1)

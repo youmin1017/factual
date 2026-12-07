@@ -1,4 +1,4 @@
-import { isoDate, parseDate } from './register.ts'
+import { formatDate, isoDate, parseDate } from './register.ts'
 
 // A small form edited from the keyboard, opened under a grid cell for a
 // value with parts (ADR-107): the fields one per line, j/k (Tab) between
@@ -50,7 +50,7 @@ export function isTyped(field: Field): boolean {
 export function shownValue(field: Field, value: string): string {
   if (field.type === 'choice')
     return field.options.find((o) => o.value === value)?.label ?? ''
-  if (field.type === 'date') return value.replaceAll('-', '/')
+  if (field.type === 'date') return value ? formatDate(value) : ''
   return value
 }
 
@@ -95,7 +95,7 @@ export function takeTyped(
   if (!field || state.typed === null) return state
   let value = state.typed.trim()
   if (field.type === 'date' && value !== '') {
-    const iso = parseDate(value, today)
+    const iso = parseDate(value, today, state.values[field.key] || null)
     if (!iso)
       return { ...state, error: '看不懂這個日期：可以輸入 11/5、5、t 或 -1' }
     value = iso

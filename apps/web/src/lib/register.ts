@@ -32,6 +32,10 @@ export interface AccountRef {
    * account, or the suspense account of payments others recorded.
    */
   splitting?: 'friend' | 'suspense' | null
+  /** A credit card (ADR-170): a transfer into it is a payment, 繳卡費. */
+  creditCard?: boolean
+  /** A card's autopay account, where `:pay` pays it from by default. */
+  autopay?: string | null
 }
 
 export interface CategoryRef {
@@ -995,11 +999,17 @@ function build(y: number, m: number, d: number): string | null {
 }
 
 /**
- * Reads a typed date: `t` or `今天` (today), `y` or `昨天`, `-1`/`+2` (days
- * from today), `5` (the 5th of this month), `11/5`, `2026-11-05`. Returns an
- * ISO date or null.
+ * Reads a typed date, the one way every date in the app is typed (ADR-168):
+ * `t` or `今天` (today), `y` or `昨天`, `-1`/`+2` (days from today), `5`
+ * (the 5th of this month), `11/5` (in the year of `base`, the date the cell
+ * had, else this year), `2027/11/05` or `2027-11-05` (another year: the
+ * year typed in full). Returns an ISO date or null.
  */
-export function parseDate(text: string, today: Date): string | null {
+export function parseDate(
+  text: string,
+  today: Date,
+  base?: string | null,
+): string | null {
   const s = text.trim().toLowerCase()
   if (s === 't' || s === 'today' || s === '今天' || s === '.') {
     return isoDate(today)
@@ -1020,16 +1030,29 @@ export function parseDate(text: string, today: Date): string | null {
     return build(today.getFullYear(), today.getMonth() + 1, Number(s))
   }
   m = /^(\d{1,2})[/.-](\d{1,2})$/.exec(s)
-  if (m) return build(today.getFullYear(), Number(m[1]), Number(m[2]))
+  if (m) {
+    const year = base ? Number(base.slice(0, 4)) : today.getFullYear()
+    return build(year, Number(m[1]), Number(m[2]))
+  }
   m = /^(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})$/.exec(s)
   if (m) return build(Number(m[1]), Number(m[2]), Number(m[3]))
   return null
 }
 
-/** `11/05` this year, `2025/11/05` otherwise. */
-export function formatDate(iso: string, today: Date): string {
-  const [y, m, d] = iso.split('-')
-  return Number(y) === today.getFullYear() ? `${m}/${d}` : `${y}/${m}/${d}`
+/**
+ * How every date reads, shown or edited (ADR-168): `11/05` whatever the
+ * year. Typing it back keeps the year the cell had (`parseDate`'s `base`);
+ * another year is typed in full. The full date goes in tooltips
+ * (`fullDate`).
+ */
+export function formatDate(iso: string): string {
+  const [, m, d] = iso.split('-')
+  return `${m}/${d}`
+}
+
+/** `2025/11/05`, for a tooltip. */
+export function fullDate(iso: string): string {
+  return iso.replaceAll('-', '/')
 }
 
 // ---------- amounts

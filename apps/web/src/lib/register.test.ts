@@ -9,6 +9,7 @@ import {
   findCategory,
   foreignAccount,
   formatDate,
+  fullDate,
   isAdjustment,
   isBlankNew,
   matchScore,
@@ -52,8 +53,20 @@ assert.equal(parseDate('12/31', today), '2026-12-31')
 assert.equal(parseDate('2025-1-2', today), '2025-01-02')
 assert.equal(parseDate('2025/13/1', today), null)
 assert.equal(parseDate('abc', today), null)
-assert.equal(formatDate('2026-11-05', today), '11/05')
-assert.equal(formatDate('2025-11-05', today), '2025/11/05')
+// Every date reads MM/DD (ADR-168); MM/DD typed keeps the year the cell had,
+// another year is typed in full.
+assert.equal(formatDate('2026-11-05'), '11/05')
+assert.equal(formatDate('2025-11-05'), '11/05')
+assert.equal(parseDate('01/07', today, '2027-01-07'), '2027-01-07')
+assert.equal(parseDate('02/03', today, '2025-11-05'), '2025-02-03')
+assert.equal(
+  parseDate('11/05', today, null),
+  '2026-11-05',
+  'no date yet: this year',
+)
+assert.equal(parseDate('2027/01/09', today, '2026-12-01'), '2027-01-09')
+assert.equal(parseDate('t', today, '2025-01-01'), '2026-11-17', 't is today')
+assert.equal(parseDate('5', today, '2025-01-01'), '2026-11-05')
 
 // ---------- amounts
 assert.equal(evalAmount('1,280', 0), 1280)
@@ -796,5 +809,7 @@ assert.deepEqual(parseTsv('"x\ty"\t"say ""hi"""\n"two\nlines"\t1,280'), [
   ['x\ty', 'say "hi"'],
   ['two\nlines', '1,280'],
 ])
+
+assert.equal(fullDate('2027-01-07'), '2027/01/07')
 
 console.log('register: ok')

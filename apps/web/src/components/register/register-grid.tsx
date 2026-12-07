@@ -26,7 +26,13 @@ import {
 } from '#/components/ui/context-menu'
 import { api } from '#/lib/api'
 import { errorCodeMessage } from '#/lib/apiError'
-import { billingText, deferPlan } from '#/lib/card'
+import {
+  billingText,
+  deferPlan,
+  isCardPayment,
+  paymentDue,
+  paymentRow,
+} from '#/lib/card'
 import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
 import { formatAmount } from '#/lib/money'
@@ -42,6 +48,7 @@ import {
   findCategory,
   foreignAccount,
   formatDate,
+  fullDate,
   isAdjustment,
   isBlankNew,
   isoDate,
@@ -1336,7 +1343,7 @@ export function RegisterGrid({
   function cellText(row: Row, col: Column): string {
     switch (col) {
       case 'date':
-        return formatDate(row.date, today)
+        return formatDate(row.date)
       case 'account':
         return accountName(row.accountId)
       case 'payee':
@@ -1457,7 +1464,7 @@ export function RegisterGrid({
     const patch: Partial<Row> = {}
     switch (col) {
       case 'date': {
-        const date = parseDate(value, today)
+        const date = parseDate(value, today, row.date)
         if (!date)
           return '看不懂這個日期：可以輸入 t、-1、5、11/5 或 2026-11-05'
         patch.date = date
@@ -1756,7 +1763,7 @@ export function RegisterGrid({
         })
         .map(
           (r) =>
-            `${formatDate(r.date, today)} 的${isAdjustment(r) ? '餘額調整' : '期初餘額'}自動由 ${money(keptBefore.get(r.key) ?? 0)} 改為 ${money(r.amount)}`,
+            `${formatDate(r.date)} 的${isAdjustment(r) ? '餘額調整' : '期初餘額'}自動由 ${money(keptBefore.get(r.key) ?? 0)} 改為 ${money(r.amount)}`,
         )
       say(
         `已儲存：${data.upserted} 筆新增或修改，${data.deleted} 筆刪除${moved.length > 0 ? `；${moved.join('，')}` : ''}`,
@@ -1934,13 +1941,93 @@ export function RegisterGrid({
       }
       await refresh()
       say(
-        `已建立排程「${made.input.source}」，第一期 ${formatDate(made.first, today)}；到「排程」頁可以修改週期和預算方式`,
+        `已建立排程「${made.input.source}」，第一期 ${formatDate(made.first)}；到「排程」頁可以修改週期和預算方式`,
       )
     } catch {
       say('無法連線至伺服器', 'error')
     } finally {
       setSaving(false)
     }
+  }
+
+  /**
+   * `:pay` (ADR-170): a new card payment, a transfer into the card of what
+   * its latest bill still asks, dated today. On the card's register it is
+   * paid from the card's autopay account (else picked); elsewhere into the
+   * card named, or the only one.
+   */
+  async function addPayment(arg: string) {
+    const accountId = view.multi
+      ? (current?.accountId ?? view.accounts[0])
+      : view.accounts[0]
+    if (!accountId) return
+    const self = ctx.accounts.get(accountId)
+    const cards = [...ctx.accounts.values()].filter(
+      (a) => a.creditCard && !a.closed,
+    )
+    let cardId: string
+    if (self?.creditCard) cardId = accountId
+    else {
+      const named = arg
+        ? cards.find((a) => a.name === arg)
+        : cards.length === 1
+          ? cards[0]
+          : undefined
+      if (!named)
+        return say(
+          cards.length === 0
+            ? '還沒有信用卡帳戶'
+            : arg
+              ? `找不到信用卡「${arg}」`
+              : `要繳哪一張？例如 :pay ${cards[0].name}`,
+          'error',
+        )
+      cardId = named.id
+    }
+    let due = { amount: 0, closing: null as string | null }
+    if (card?.id === cardId) due = paymentDue(card.statements)
+    else {
+      try {
+        const { data } = await api.GET(
+          '/budgets/{budgetId}/accounts/{accountId}/statements',
+          { params: { path: { budgetId, accountId: cardId } } },
+        )
+        if (data) due = paymentDue(data)
+      } catch {
+        // The amount is typed then.
+      }
+    }
+    const from =
+      accountId === cardId
+        ? (ctx.accounts.get(cardId)?.autopay ?? null)
+        : accountId
+    const row = paymentRow(
+      crypto.randomUUID(),
+      isoDate(today),
+      accountId,
+      cardId,
+      from,
+      due.amount,
+    )
+    const index = 0
+    change(rows.toSpliced(index, 0, row))
+    setOnDetail(null)
+    const name = ctx.accounts.get(cardId)?.name ?? ''
+    const what = due.amount
+      ? `繳${name} ${formatDate(due.closing ?? '')} 結帳的帳單 ${formatAmount(due.amount, ctx.minorUnits)}`
+      : `繳${name}：這期已繳清或還沒有帳單，金額自己填`
+    if (!row.transferTo) {
+      // From which account: picked from the transfers offered.
+      setCursor({ row: index, col: columns.indexOf('payee') })
+      setEdit('@')
+      setPick(0)
+      setNavigated(false)
+      setBulk(false)
+      setMode('insert')
+      return say(`${what}；選從哪個帳戶繳`)
+    }
+    setCursor({ row: index, col: columns.indexOf('date') })
+    say(`${what}（金額、日期可以改，:w 儲存）`)
   }
 
   /** :defer: rows out of the card's latest statement, or back in (ADR-088). */
@@ -1962,7 +2049,7 @@ export function RegisterGrid({
       const closing = card.statements.statements.at(0)?.periodEnd ?? ''
       say(
         plan.billed
-          ? `已把 ${data.changed} 筆放回 ${formatDate(closing, today)} 結帳的帳單`
+          ? `已把 ${data.changed} 筆放回 ${formatDate(closing)} 結帳的帳單`
           : `已把 ${data.changed} 筆移到下一期帳單（再 :defer 一次可以放回）`,
       )
     } catch {
@@ -2042,7 +2129,7 @@ export function RegisterGrid({
     setCursor((c) => ({ ...c, row: index }))
     const money = (v: number) => formatAmount(v, ctx.minorUnits)
     say(
-      `${formatDate(date, today)} 結束時的餘額設為 ${money(balance)}，調整 ${money(row.amount)}；之前補記的交易不會改變這個餘額（:w 儲存）`,
+      `${formatDate(date)} 結束時的餘額設為 ${money(balance)}，調整 ${money(row.amount)}；之前補記的交易不會改變這個餘額（:w 儲存）`,
     )
   }
 
@@ -2060,6 +2147,8 @@ export function RegisterGrid({
       await review(commandRows())
     } else if (cmd === 'defer') {
       await defer(commandRows())
+    } else if (/^pay(\s|$)/.test(cmd)) {
+      await addPayment(cmd.slice(3).trim())
     } else if (/^inst(allments?)?(\s|$)/.test(cmd)) {
       const n = Number(cmd.split(/\s+/)[1])
       if (!n) return say('要分幾期？例如 :installment 12', 'error')
@@ -2729,6 +2818,9 @@ export function RegisterGrid({
             <ContextMenuItem onSelect={cmd('defer')}>
               移到下一期帳單
             </ContextMenuItem>
+            <ContextMenuItem onSelect={act(() => void addPayment(''))}>
+              新增卡費繳款{shortcut(':pay', '')}
+            </ContextMenuItem>
             <ContextMenuItem onSelect={cmd('installment', '12')}>
               分期付款…
             </ContextMenuItem>
@@ -2765,13 +2857,13 @@ export function RegisterGrid({
   /** On a card's row: which statement it is billed in. */
   const billing =
     card && current && mode === 'normal'
-      ? billingText(current, card.statements, today)
+      ? billingText(current, card.statements)
       : null
   /** On an opening balance or adjustment: the balance it keeps (ADR-150). */
   const keptBalance = current && mode === 'normal' ? anchorOf(current) : null
   const keeping =
     current && keptBalance !== null
-      ? `${formatDate(current.date, today)}${isAdjustment(current) ? '結束時' : '開始時'}的餘額固定是 ${formatAmount(keptBalance, ctx.minorUnits)}：補記更早的交易不會改變它，金額由系統計算`
+      ? `${formatDate(current.date)}${isAdjustment(current) ? '結束時' : '開始時'}的餘額固定是 ${formatAmount(keptBalance, ctx.minorUnits)}：補記更早的交易不會改變它，金額由系統計算`
       : null
   const line =
     mode === 'command'
@@ -3034,7 +3126,6 @@ export function RegisterGrid({
                               v.index <= selection.to
                         }
                         ctx={ctx}
-                        today={today}
                         onTick={
                           standard
                             ? (how) => {
@@ -3113,7 +3204,8 @@ export function RegisterGrid({
                         calendar={
                           column === 'date' && !bulk
                             ? {
-                                value: parseDate(edit, today) ?? '',
+                                value:
+                                  parseDate(edit, today, current.date) ?? '',
                                 onPick: (iso) => {
                                   opened.current = null
                                   if (commitCell(iso)) setMode('normal')
@@ -3238,7 +3330,6 @@ function RowView({
   balance,
   selected,
   ctx,
-  today,
   onTick,
   onPick,
 }: {
@@ -3259,7 +3350,6 @@ function RowView({
   balance: number
   selected: boolean
   ctx: Context
-  today: Date
   /** Standard mode: the line's tick box was clicked. */
   onTick?: (how: { shift: boolean }) => void
   /**
@@ -3323,13 +3413,10 @@ function RowView({
             key={c}
             data-col={col}
             className={cn(cell, 'font-mono')}
-            // A planned row (預定) of next year still reads as 01/07, as
-            // the column has room for; the year is in its tooltip.
-            title={row.planned ? row.date.replaceAll('-', '/') : undefined}
+            // MM/DD whatever the year; the year is in the tooltip (ADR-168).
+            title={fullDate(row.date)}
           >
-            {row.planned
-              ? row.date.slice(5).replace('-', '/')
-              : formatDate(row.date, today)}
+            {formatDate(row.date)}
           </span>
         )
       case 'account':
@@ -3385,6 +3472,7 @@ function RowView({
             className={cn(
               cell,
               (row.locked || mode === 'none') && 'text-muted-foreground',
+              isCardPayment(row, ctx) && 'text-kraft',
               problem?.field === 'category' && 'text-destructive',
             )}
             title={row.splits ? category : undefined}
@@ -3396,9 +3484,11 @@ function RowView({
               {category ??
                 (row.locked === 'opening'
                   ? '期初餘額'
-                  : mode === 'none'
-                    ? '—'
-                    : '')}
+                  : isCardPayment(row, ctx)
+                    ? '繳卡費'
+                    : mode === 'none'
+                      ? '—'
+                      : '')}
             </span>
           </span>
         )

@@ -35,7 +35,6 @@ export function LoanSummary({
   const [table, setTable] = useState(false)
   const [aligning, setAligning] = useState(false)
   const mu = budget.minorUnits
-  const now = new Date()
 
   const dialog = setup && (
     <LoanDialog
@@ -81,14 +80,14 @@ export function LoanSummary({
         {next ? (
           <p>
             <span className="text-muted-foreground">
-              下期 {formatDate(next.date, now)}（第 {next.n} 期）{' '}
+              下期 {formatDate(next.date)}（第 {next.n} 期）{' '}
             </span>
             <Amount value={payment(next)} minorUnits={mu} />
             <span className="text-muted-foreground">
               ：本金 <Amount value={next.principal} minorUnits={mu} />
               、利息 <Amount value={next.interest} minorUnits={mu} /> · 還有{' '}
               {loan.periodsLeft} 期
-              {loan.payoffDate && `，${formatDate(loan.payoffDate, now)} 還清`}
+              {loan.payoffDate && `，${formatDate(loan.payoffDate)} 還清`}
             </span>
           </p>
         ) : (
@@ -135,7 +134,6 @@ export function LoanSummary({
         <PeriodTable
           periods={loan.periods}
           minorUnits={mu}
-          now={now}
           next={next?.n}
           className="max-h-72"
         />

@@ -317,14 +317,13 @@ export function LoanFields({
             {last && (
               <span className="text-muted-foreground">
                 {' '}
-                · {formatDate(last.date, now)} 還清
+                · {formatDate(last.date)} 還清
               </span>
             )}
           </p>
           <PeriodTable
             periods={preview.periods}
             minorUnits={mu}
-            now={now}
             className="max-h-48"
           />
           <p className="text-xs text-muted-foreground">

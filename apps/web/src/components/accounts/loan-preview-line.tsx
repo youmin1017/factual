@@ -73,7 +73,6 @@ export function LoanPreviewLine({
   const preview = skeleton || missing ? null : (result?.preview ?? null)
   const money = (n: number) => formatAmount(n, minorUnits)
   const last = preview?.periods.at(-1)
-  const now = new Date()
   // The next period to pay, marked and scrolled to in the table.
   const next = preview?.periods.findIndex((p) => p.state === 'planned')
   return (
@@ -100,7 +99,7 @@ export function LoanPreviewLine({
             </span>
             {' · '}共 {preview.periods.length} 期 · 總利息{' '}
             <span className="amount">{money(preview.totalInterest)}</span>
-            {last && ` · ${formatDate(last.date, now)} 還清`}
+            {last && ` · ${formatDate(last.date)} 還清`}
           </span>
         ) : computing ? null : (
           <span className="text-destructive">算不出還款表，請稍後再試</span>
@@ -112,7 +111,6 @@ export function LoanPreviewLine({
             <PeriodTable
               periods={preview.periods}
               minorUnits={minorUnits}
-              now={now}
               next={
                 next !== undefined && next >= 0
                   ? preview.periods[next].n

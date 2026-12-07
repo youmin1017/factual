@@ -812,7 +812,7 @@ export function splitCellText(
     n === null ? '' : amountText(n, ctx.minorUnits)
   switch (column) {
     case 'date':
-      return row.date
+      return formatDate(row.date)
     case 'payee':
       return row.payee
     case 'description':
@@ -850,11 +850,13 @@ export function splitPatch(
   text: string,
   ctx: Context,
   today: Date,
+  /** The date the cell had, whose year `12/05` keeps (ADR-168). */
+  base?: string | null,
 ): Partial<SplitRow> | string {
   const value = text.trim()
   switch (column) {
     case 'date': {
-      const date = parseDate(value, today)
+      const date = parseDate(value, today, base)
       if (!date) return '看不懂這個日期：可以輸入 11/5、5、t（今天）或 -1'
       return { date }
     }
@@ -1008,6 +1010,6 @@ export function memberBalanceText(balance: number, minorUnits: number): string {
   return '已結清'
 }
 
-export function dateText(iso: string, today: Date): string {
-  return formatDate(iso, today)
+export function dateText(iso: string): string {
+  return formatDate(iso)
 }

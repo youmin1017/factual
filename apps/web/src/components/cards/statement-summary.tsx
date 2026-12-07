@@ -37,7 +37,6 @@ export function StatementSummary({
   const [setup, setSetup] = useState(false)
   const [history, setHistory] = useState(false)
   const mu = budget.minorUnits
-  const now = new Date()
 
   const dialog = setup && (
     <CardDialog
@@ -73,7 +72,6 @@ export function StatementSummary({
           <Latest
             statement={latest}
             budget={budget}
-            now={now}
             autopay={
               accounts.data?.find((a) => a.id === card.autopayAccountId)?.name
             }
@@ -81,9 +79,8 @@ export function StatementSummary({
         )}
         {open && (
           <p className="text-muted-foreground">
-            本期 {formatDate(open.periodStart, now)}–
-            {formatDate(open.periodEnd, now)}：新增消費{' '}
-            <Amount value={open.charges} minorUnits={mu} />
+            本期 {formatDate(open.periodStart)}–{formatDate(open.periodEnd)}
+            ：新增消費 <Amount value={open.charges} minorUnits={mu} />
             {open.payments > 0 && (
               <>
                 ，已繳 <Amount value={open.payments} minorUnits={mu} />
@@ -115,7 +112,7 @@ export function StatementSummary({
         )}
         {dialog}
       </div>
-      {history && <History statements={statements} minorUnits={mu} now={now} />}
+      {history && <History statements={statements} minorUnits={mu} />}
     </div>
   )
 }
@@ -124,11 +121,9 @@ export function StatementSummary({
 function History({
   statements,
   minorUnits,
-  now,
 }: {
   statements: Array<Statement>
   minorUnits: number
-  now: Date
 }) {
   const head = 'px-2 py-1 text-right font-normal'
   return (
@@ -152,10 +147,10 @@ function History({
             return (
               <tr key={st.id} className="border-b border-rule/50 last:border-0">
                 <td className="px-2 py-1 font-mono">
-                  {formatDate(st.periodEnd, now)}
+                  {formatDate(st.periodEnd)}
                 </td>
                 <td className="px-2 py-1 font-mono">
-                  {formatDate(st.dueDate, now)}
+                  {formatDate(st.dueDate)}
                 </td>
                 <td className={cell}>
                   <Amount value={st.previousDue} minorUnits={minorUnits} />
@@ -190,12 +185,10 @@ function History({
 function Latest({
   statement: st,
   budget,
-  now,
   autopay,
 }: {
   statement: Statement
   budget: Budget
-  now: Date
   /** The account autopay takes it from (ADR-090). */
   autopay?: string
 }) {
@@ -225,7 +218,7 @@ function Latest({
   return (
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
       <span className="text-muted-foreground">
-        {formatDate(st.periodEnd, now)} 結帳的帳單
+        {formatDate(st.periodEnd)} 結帳的帳單
       </span>
       <span className={cn('font-medium', state.tone)}>{state.label}</span>
       {aligning ? (
@@ -286,7 +279,7 @@ function Latest({
                 <>
                   {' '}
                   · 還差 <Amount value={st.remaining} minorUnits={mu} /> ·{' '}
-                  {formatDate(st.dueDate, now)}{' '}
+                  {formatDate(st.dueDate)}{' '}
                   {autopay && st.state !== 'overdue'
                     ? `自動從「${autopay}」扣繳`
                     : '截止'}

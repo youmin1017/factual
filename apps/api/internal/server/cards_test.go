@@ -388,3 +388,71 @@ func TestCardDueAfterStatement(t *testing.T) {
 		t.Fatalf("after autopay: %+v", st)
 	}
 }
+
+// A card whose settings are first saved after a closing, before that bill
+// is due (ADR-169): the bill is closed with what the card had by then, so
+// the first due date's autopay pays it. Once the due date has passed, no
+// bill is made up.
+func TestCardSetUpAfterClosing(t *testing.T) {
+	hs := newHarness(t)
+	admin := hs.browser().mustLogin(adminName, adminPassword)
+	f := newLedgerFixture(t, admin)
+	ctx := context.Background()
+	setClock := func(d time.Time) { hs.ledger.SetClock(func() time.Time { return d }) }
+	defer setClock(testToday)
+	ymd := func(y int, m time.Month, d int) time.Time { return time.Date(y, m, d, 0, 0, 0, 0, time.UTC) }
+	run := func() int {
+		t.Helper()
+		if _, err := hs.ledger.CloseStatements(ctx); err != nil {
+			t.Fatal(err)
+		}
+		n, err := hs.ledger.PostAllDue(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	setCard := func(c api.CardSettings) {
+		t.Helper()
+		rec := admin.do(http.MethodPut, budgetPath(f.budget, "/accounts/"+f.card.Id.String()), api.AccountUpdate{Name: f.card.Name, Card: &c})
+		wantStatus(t, rec, http.StatusOK)
+	}
+
+	setClock(ymd(2026, 11, 10))
+	wantStatus(t, save(admin, f.budget, []api.TransactionInput{spend(f.card.Id, f.food.Id, ymd(2026, 11, 10), -1000)}), http.StatusOK)
+	wantStatus(t, save(admin, f.budget, []api.TransactionInput{spend(f.card.Id, f.food.Id, ymd(2026, 11, 25), -200)}), http.StatusOK)
+
+	// 12/04: closing on the 20th, due on the 5th (a Saturday: 12/07).
+	setClock(ymd(2026, 12, 4))
+	setCard(api.CardSettings{StatementDay: 20, DueDay: 5, AutopayAccountId: &f.bank.Id})
+	got := statements(t, admin, f.budget, f.card)
+	if len(got.Statements) != 1 {
+		t.Fatalf("statements = %+v", got.Statements)
+	}
+	st := got.Statements[0]
+	if st.PeriodEnd.String() != "2026-11-20" || st.DueDate.String() != "2026-12-07" || st.AmountDue != 1000 || st.State != api.Due {
+		t.Fatalf("the bill closed before setting up = %+v", st)
+	}
+	if got.Open == nil || got.Open.PeriodStart.String() != "2026-11-21" || got.Open.Charges != 200 {
+		t.Fatalf("open statement = %+v", got.Open)
+	}
+	setClock(ymd(2026, 12, 7))
+	if n := run(); n != 1 {
+		t.Fatalf("posted %d on the due date", n)
+	}
+	if st := statements(t, admin, f.budget, f.card).Statements[0]; st.State != api.Paid {
+		t.Fatalf("after autopay: %+v", st)
+	}
+
+	// Set up after the due date: nothing is made up.
+	other := newLedgerFixture(t, admin)
+	setClock(ymd(2026, 11, 10))
+	wantStatus(t, save(admin, other.budget, []api.TransactionInput{spend(other.card.Id, other.food.Id, ymd(2026, 11, 10), -1000)}), http.StatusOK)
+	setClock(ymd(2026, 12, 8))
+	rec := admin.do(http.MethodPut, budgetPath(other.budget, "/accounts/"+other.card.Id.String()),
+		api.AccountUpdate{Name: other.card.Name, Card: &api.CardSettings{StatementDay: 20, DueDay: 5}})
+	wantStatus(t, rec, http.StatusOK)
+	if got := statements(t, admin, other.budget, other.card); len(got.Statements) != 0 {
+		t.Fatalf("a bill made up after its due date: %+v", got.Statements)
+	}
+}

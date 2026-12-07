@@ -65,6 +65,16 @@ update entries e
    and e.budget_id = sqlc.arg(budget_id) and e.account_id = sqlc.arg(account_id)
    and e.statement_id is null and t.date <= sqlc.arg(period_end)::date;
 
+-- name: HasUnbilledUpTo :one
+-- Whether the card has entries not billed yet, dated up to a closing day.
+select exists (
+  select 1
+    from entries e
+    join transactions t on t.id = e.transaction_id
+   where e.budget_id = sqlc.arg(budget_id) and e.account_id = sqlc.arg(account_id)
+     and e.statement_id is null and t.date <= sqlc.arg(period_end)::date
+)::boolean as any;
+
 -- name: CloseStatement :exec
 update statements set closed_at = now() where id = $1 and closed_at is null;
 

@@ -5,7 +5,7 @@
  * picked from the completion list like any cell (ADR-107), and writes the
  * rule back as `describeRule` shows it. Pure, tested with plain node.
  */
-import { parseDate } from './register.ts'
+import { formatDate, parseDate } from './register.ts'
 import {
   addDays,
   describeRule,
@@ -214,8 +214,7 @@ function labelOf<T>(choices: Array<Choice<T>>, value: T): string {
 }
 
 function slashDate(iso: string): string {
-  const [y, m, d] = iso.split('-').map(Number)
-  return `${y}/${m}/${d}`
+  return formatDate(iso)
 }
 
 /** The editable text of a number or date field. */
@@ -416,7 +415,7 @@ export function fieldPatch(
     }
     case 'until': {
       const [y, m, d] = today.split('-').map(Number)
-      const date = parseDate(value, new Date(y, m - 1, d))
+      const date = parseDate(value, new Date(y, m - 1, d), form.until)
       return date
         ? { ...form, until: date }
         : '看不懂這個日期：可以輸入 12/31、2027/6/30 或 +90'

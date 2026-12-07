@@ -104,6 +104,12 @@ func (s *Service) ensureOpenStatement(ctx context.Context, q *db.Queries, budget
 	case isNoRows(err):
 		end = closingOnOrAfter(today, statementDay)
 		start = closingDay(end.Year(), end.Month()-1, statementDay).AddDate(0, 0, 1)
+		// A card set up after a closing whose bill is not due yet (ADR-169):
+		// that bill is closed now, billing what the card had by then, so the
+		// first due date (and its autopay) pays it rather than skipping.
+		if err := s.closeMissedBill(ctx, q, budgetID, card, start.AddDate(0, 0, -1), statementDay, due, off); err != nil {
+			return err
+		}
 	default:
 		return err
 	}
@@ -111,6 +117,32 @@ func (s *Service) ensureOpenStatement(ctx context.Context, q *db.Queries, budget
 		BudgetID: budgetID, AccountID: card, PeriodStart: start, PeriodEnd: end,
 		DueDate: dueFor(end, statementDay, due, off),
 	})
+}
+
+// closeMissedBill closes the statement ending at `end` (the last closing
+// before a card's settings were first saved) when its due date has not
+// passed and the card has entries up to it not billed yet (ADR-169).
+func (s *Service) closeMissedBill(ctx context.Context, q *db.Queries, budgetID, card uuid.UUID, end time.Time, statementDay int, due dueRule, off func(time.Time) bool) error {
+	dueDate := dueFor(end, statementDay, due, off)
+	if dueDate.Before(s.today()) {
+		return nil
+	}
+	pending, err := q.HasUnbilledUpTo(ctx, db.HasUnbilledUpToParams{BudgetID: budgetID, AccountID: card, PeriodEnd: end})
+	if err != nil || !pending {
+		return err
+	}
+	id, err := q.CreateClosedStatement(ctx, db.CreateClosedStatementParams{
+		BudgetID: budgetID, AccountID: card,
+		PeriodStart: closingDay(end.Year(), end.Month()-1, statementDay).AddDate(0, 0, 1),
+		PeriodEnd:   end, DueDate: dueDate,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = q.BillEntries(ctx, db.BillEntriesParams{
+		StatementID: uuid.NullUUID{UUID: id, Valid: true}, BudgetID: budgetID, AccountID: card, PeriodEnd: end,
+	})
+	return err
 }
 
 // closingBefore is the last closing day before d: the latest statement a

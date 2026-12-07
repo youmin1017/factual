@@ -641,7 +641,6 @@ assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
     'ming',
     owesNow.get('x')?.get('ming'),
     money,
-    new Date(2026, 11, 4),
   )
   assert.equal(view.text, '已還 300')
   assert.equal(view.settled, true)
@@ -661,7 +660,7 @@ assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
     ['x'],
   )
   assert.equal(view.date, '11/20')
-  assert.equal(repaidText(dinner, rows, 'ming', 'date', 0, money), '2026-11-20')
+  assert.equal(repaidText(dinner, rows, 'ming', 'date', 0, money), '11/20')
   assert.deepEqual(
     repaidPatch(dinner, rows, group, 'ming', 'date', '11/22', money, fresh),
     { kind: 'update', id: 'r1', patch: { date: '2026-11-22' } },

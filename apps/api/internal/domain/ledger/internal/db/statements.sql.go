@@ -209,6 +209,30 @@ func (q *Queries) GetStatementCard(ctx context.Context, arg GetStatementCardPara
 	return account_id, err
 }
 
+const hasUnbilledUpTo = `-- name: HasUnbilledUpTo :one
+select exists (
+  select 1
+    from entries e
+    join transactions t on t.id = e.transaction_id
+   where e.budget_id = $1 and e.account_id = $2
+     and e.statement_id is null and t.date <= $3::date
+)::boolean as any
+`
+
+type HasUnbilledUpToParams struct {
+	BudgetID  uuid.UUID
+	AccountID uuid.UUID
+	PeriodEnd time.Time
+}
+
+// Whether the card has entries not billed yet, dated up to a closing day.
+func (q *Queries) HasUnbilledUpTo(ctx context.Context, arg HasUnbilledUpToParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasUnbilledUpTo, arg.BudgetID, arg.AccountID, arg.PeriodEnd)
+	var any bool
+	err := row.Scan(&any)
+	return any, err
+}
+
 const lastClosingDay = `-- name: LastClosingDay :one
 select period_end
   from statements

@@ -827,7 +827,6 @@ export function repaidView(
   member: string,
   owing: Owing | undefined,
   ctx: Context,
-  now: Date = new Date(),
 ): RepaidView {
   const money = (n: number) => formatAmount(n, ctx.minorUnits)
   const paid = repaymentsOf(rows, row.id, member)
@@ -845,7 +844,7 @@ export function repaidView(
     .join('\n')
   const base = {
     account: accounts.join('、'),
-    date: [...new Set(paid.map((r) => formatDate(r.date, now)))].join('、'),
+    date: [...new Set(paid.map((r) => formatDate(r.date)))].join('、'),
     title,
   }
   if (!owing) return { ...base, text: '', settled: false }
@@ -893,7 +892,7 @@ export function repaidText(
   ctx: Context,
 ): string {
   const paid = repaymentsOf(rows, row.id, member).at(0)
-  if (field === 'date') return paid?.date ?? ''
+  if (field === 'date') return paid ? formatDate(paid.date) : ''
   if (field === 'account')
     return paid?.accountId ? (ctx.accounts.get(paid.accountId)?.name ?? '') : ''
   if (paid)
@@ -940,6 +939,7 @@ export function repaidPatch(
       value,
       ctx,
       new Date(`${fresh.date}T00:00`),
+      paid.date,
     )
     if (typeof patch === 'string') return patch
     return patch.date === paid.date
@@ -1182,6 +1182,9 @@ export function splitCells(
             return need.category ? splitCellText(row, c, ctx) : ''
           case 'account':
             return need.account ? splitCellText(row, c, ctx) : ''
+          // In full, so a spreadsheet (and a paste back) keeps the year.
+          case 'date':
+            return row.date
           default:
             return splitCellText(row, c, ctx)
         }

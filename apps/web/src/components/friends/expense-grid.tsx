@@ -21,6 +21,7 @@ import { useStandardMode } from '#/lib/preferences'
 import {
   findCategory,
   formatDate,
+  fullDate,
   isoDate,
   parseDate,
   parseTsv,
@@ -1391,9 +1392,7 @@ export function ExpenseGrid({
       if (blocked) return say(blocked, 'error')
       const left = owing.get(row.id)?.get(id)?.left ?? 0
       const text = repaidText(row, all, id, field, left, ctx)
-      setEdit(
-        clear ? '' : field === 'date' && text ? formatDate(text, now) : text,
-      )
+      setEdit(clear ? '' : text)
       setPick(0)
       setNavigated(false)
       setBulk(false)
@@ -1422,14 +1421,14 @@ export function ExpenseGrid({
     text: string,
   ): Partial<SplitRow> | string {
     if (col === 'split') return choicePatch(row, people, text)
-    return splitPatch(col, text, ctx, now)
+    return splitPatch(col, text, ctx, now, row.date)
   }
 
   /** The text a cell starts with when edited. */
   function cellText(row: SplitRow, col: SplitColumn): string {
     if (col === 'split') return choiceText(row, people)
     // Dates are typed as the register types them: 12/07 this year.
-    if (col === 'date') return formatDate(row.date, now)
+
     return splitCellText(row, col, ctx)
   }
 
@@ -2815,7 +2814,6 @@ export function ExpenseGrid({
                       ctx={ctx}
                       people={people}
                       owing={owingView(row, owing, people, ctx.minorUnits)}
-                      now={now}
                       ticked={standard ? ticked.has(row.id) : null}
                       onTick={(shift) => {
                         if (!leaveCell()) return
@@ -2865,7 +2863,7 @@ export function ExpenseGrid({
                         calendar={
                           column === 'date' && !bulk
                             ? {
-                                value: parseDate(edit, now) ?? '',
+                                value: parseDate(edit, now, current.date) ?? '',
                                 onPick: (iso) => {
                                   opened.current = null
                                   if (commitCell(iso)) setMode('normal')
@@ -2971,7 +2969,6 @@ function ExpenseLine({
   ctx,
   people,
   owing,
-  now,
   ticked,
   onTick,
   onPick,
@@ -2990,7 +2987,6 @@ function ExpenseLine({
   people: People
   /** What is still owed on it (還欠, ADR-163). */
   owing: OwingView
-  now: Date
   /** Standard mode's tick box: whether it is ticked; null in Vim mode. */
   ticked: boolean | null
   onTick: (shift: boolean) => void
@@ -3013,8 +3009,13 @@ function ExpenseLine({
     switch (c) {
       case 'date':
         return (
-          <span key={c} data-col={col} className={cn(cell, 'font-mono', bad)}>
-            {formatDate(row.date, now)}
+          <span
+            key={c}
+            data-col={col}
+            className={cn(cell, 'font-mono', bad)}
+            title={fullDate(row.date)}
+          >
+            {formatDate(row.date)}
           </span>
         )
       case 'description':
