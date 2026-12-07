@@ -685,7 +685,8 @@ assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
     shownLines([repay]).map((r) => r.id),
     ['r1'],
   )
-  // 小華 pays back on a :settle line that names no expense: settled too.
+  // 小華 pays back on a :settle line that names no expense: that moves the
+  // balance only, each expense still says what was paid back on it (ADR-163).
   const settle = {
     ...repay,
     id: 'r9',
@@ -694,25 +695,19 @@ assert.match(choicePatch(row, group, '阿狗付・平分') as string, /清單/)
     accountId: 'cash',
   }
   const all = owingOn([...rows, settle], group)
-  assert.equal(owingView(dinner, all, group, 0).text, '已結清')
+  assert.equal(owingView(dinner, all, group, 0).text, '300')
   assert.equal(
     repaidView(dinner, rows, group, 'hua', all.get('x')?.get('hua'), money)
       .text,
-    '已結清',
+    '欠 300',
   )
-  // What is still owed goes on the latest expenses: a payment that names
-  // none pays off the oldest.
+  // Each expense on its own: what one paid back does not reach another.
   const lunch = line({ id: 'y', date: '2026-11-06', total: 300 })
-  const part = { ...settle, total: 400 }
-  const fifo = owingOn([dinner, lunch, part], group)
-  assert.equal(fifo.get('x')?.get('hua')?.left, 0)
-  assert.equal(fifo.get('y')?.get('hua')?.left, 0, '100 + 300 = 400')
-  assert.equal(fifo.get('y')?.get('ming')?.left, 100)
-  // Of two on one day, the one higher up (newest first, ADR-161) is the later.
-  const sameDay = line({ id: 'z', date: dinner.date, total: 300 })
-  const order = owingOn([sameDay, dinner, { ...settle, total: 300 }], group)
-  assert.equal(order.get('z')?.get('hua')?.left, 100)
-  assert.equal(order.get('x')?.get('hua')?.left, 0)
+  const over = { ...repay, total: 400 }
+  const each = owingOn([dinner, lunch, over], group)
+  assert.equal(each.get('x')?.get('ming')?.left, 0, 'paid back more than owed')
+  assert.equal(each.get('y')?.get('ming')?.left, 100)
+  assert.equal(each.get('y')?.get('hua')?.left, 100)
   // Marked deleted, a line counts for nothing.
   assert.equal(
     owingOn([dinner, { ...repay, deleted: true }], group)

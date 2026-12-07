@@ -4,7 +4,6 @@ import {
   derivedSplitColumns,
   effectsOf,
   lineLocked,
-  memberBalances,
   nameOf,
   needs,
   newSplitRow,
@@ -729,49 +728,40 @@ export function owedOn(row: SplitRow, people: People, member: string): number {
   return n < 0 ? -n : 0
 }
 
-/** What a member still owes on an expense (ADR-159). */
+/** What a member still owes on an expense (ADR-159, ADR-163). */
 export interface Owing {
   /** Their share less what they paid. */
   owed: number
   /** Paid back on the expense's line (已還). */
   repaid: number
-  /** Still owed: what is left of `owed`, as far as their balance says they still owe. */
+  /** Still owed on this expense: `owed` less `repaid`. */
   left: number
 }
 
 /**
  * What each member still owes on each expense, by expense id and member
- * (ADR-159). A member's balance over the lines is what they still owe in
- * all; it is laid on their latest expenses first, each up to what is left
- * of it after what was paid back on its line, so a repayment that names no
- * expense (:settle) pays off the oldest. Lines marked deleted count for
- * nothing. The rows are in the page's order, newest first (ADR-161): of
- * two on one day, the one higher up is the later.
+ * (ADR-163, superseding the balance-based reading of ADR-159): their share
+ * less what was paid back on that expense's line (已還). Nothing else
+ * counts: a repayment that names no expense (:settle, a 還款 line) only
+ * moves the balance in the summary. Lines marked deleted count for nothing.
  */
 export function owingOn(
   rows: Array<SplitRow>,
   people: People,
 ): Map<string, Map<string, Owing>> {
   const live = rows.filter((r) => !r.deleted)
-  const balances = memberBalances(live, people)
   const out = new Map<string, Map<string, Owing>>()
-  const latest = live
-    .map((r, i) => ({ r, i }))
-    .filter(({ r }) => !r.settlement)
-    .toSorted((a, b) => b.r.date.localeCompare(a.r.date) || a.i - b.i)
-  for (const [member, balance] of balances) {
-    let due = Math.max(0, -balance)
-    for (const { r } of latest) {
+  for (const r of live) {
+    if (r.settlement) continue
+    for (const member of lineMembers(people)) {
       const owed = owedOn(r, people, member)
       if (owed === 0) continue
       const repaid = repaymentsOf(live, r.id, member).reduce(
         (a, x) => a + (x.total ?? 0),
         0,
       )
-      const left = Math.min(Math.max(0, owed - repaid), due)
-      due -= left
       const of = out.get(r.id) ?? new Map<string, Owing>()
-      of.set(member, { owed, repaid, left })
+      of.set(member, { owed, repaid, left: Math.max(0, owed - repaid) })
       out.set(r.id, of)
     }
   }

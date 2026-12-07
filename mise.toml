@@ -5,6 +5,12 @@ monorepo_root = true
 
 [settings]
 experimental = true # required for monorepo tasks
+# Let each go binary find its own GOROOT (here, not in apps/api: settings are
+# read from the directory a task is run from). Where another Go (e.g. a Nix
+# profile) comes before mise's on PATH, a GOROOT pointing at mise's install
+# makes every compile fail ("version ... does not match go tool version"), so
+# air never writes tmp/api.exe.
+go_set_goroot = false
 
 [monorepo]
 config_roots = ["apps/api", "apps/web"]

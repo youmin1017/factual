@@ -437,7 +437,7 @@ export function ExpenseGrid({
     const s = splitStatus(r, people)
     return s === 'clean' && repaidDirty.has(r.id) ? 'changed' : s
   })
-  /** What each member still owes on each expense (還欠, ADR-159). */
+  /** What each member still owes on each expense (還欠, ADR-163). */
   const owing = owingOn(all, people)
   const balance = all.reduce(
     (sum, r) => sum + (r.deleted ? 0 : (effectOf(r, people) ?? 0)),
@@ -2967,7 +2967,7 @@ function ExpenseLine({
   problem: SplitProblem | undefined
   ctx: Context
   people: People
-  /** What is still owed on it (還欠, ADR-159). */
+  /** What is still owed on it (還欠, ADR-163). */
   owing: OwingView
   now: Date
   /** Standard mode's tick box: whether it is ticked; null in Vim mode. */
