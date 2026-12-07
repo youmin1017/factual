@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"factual/apps/api/internal/domain/ledger/internal/db"
@@ -147,6 +148,27 @@ func nullID(id *uuid.UUID) uuid.NullUUID {
 		return uuid.NullUUID{}
 	}
 	return uuid.NullUUID{UUID: *id, Valid: true}
+}
+
+func nullInt8(n *int64) pgtype.Int8 {
+	if n == nil {
+		return pgtype.Int8{}
+	}
+	return pgtype.Int8{Int64: *n, Valid: true}
+}
+
+func nullInt4(n *int32) pgtype.Int4 {
+	if n == nil {
+		return pgtype.Int4{}
+	}
+	return pgtype.Int4{Int32: *n, Valid: true}
+}
+
+func nullInt2(n *int32) pgtype.Int2 {
+	if n == nil {
+		return pgtype.Int2{}
+	}
+	return pgtype.Int2{Int16: int16(*n), Valid: true}
 }
 
 func idPtr(id uuid.NullUUID) *uuid.UUID {

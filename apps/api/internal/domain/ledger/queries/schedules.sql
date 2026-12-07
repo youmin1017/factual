@@ -2,7 +2,8 @@
 select s.id, s.source, s.rrule, s.start_date, s.holiday_shift, s.payee_id, p.name as payee_name,
        s.note, s.amount_is_estimate, s.next_occurrence, (s.paused_at is not null)::boolean as paused,
        s.budget_mode, s.created_by, s.created_at, s.card_id, s.loan_account_id,
-       l.pay_from_account_id as loan_pay_from
+       l.pay_from_account_id as loan_pay_from, s.installment_of, s.installment_total,
+       s.installment_count, s.installment_rate
   from schedules s
   left join payees p on p.id = s.payee_id
   left join loans l on l.account_id = s.loan_account_id
@@ -28,17 +29,25 @@ select id, budget_id from schedules where id = any(sqlc.arg(ids)::uuid[]);
 -- name: UpsertSchedule :exec
 -- The caller has checked that an existing id belongs to this budget.
 insert into schedules (id, budget_id, source, rrule, start_date, holiday_shift, payee_id, note,
-                       amount_is_estimate, next_occurrence, paused_at, budget_mode, created_by)
+                       amount_is_estimate, next_occurrence, paused_at, budget_mode, created_by,
+                       installment_of, installment_total, installment_count, installment_rate)
 values (sqlc.arg(id), sqlc.arg(budget_id), sqlc.arg(source), sqlc.arg(rrule), sqlc.arg(start_date),
         sqlc.arg(holiday_shift), sqlc.narg(payee_id), sqlc.arg(note), sqlc.arg(amount_is_estimate),
         sqlc.narg(next_occurrence), case when sqlc.arg(paused)::boolean then now() end,
-        sqlc.arg(budget_mode), sqlc.narg(created_by))
+        sqlc.arg(budget_mode), sqlc.narg(created_by), sqlc.narg(installment_of),
+        sqlc.narg(installment_total), sqlc.narg(installment_count), sqlc.narg(installment_rate))
 on conflict (id) do update
    set source = excluded.source, rrule = excluded.rrule, start_date = excluded.start_date,
        holiday_shift = excluded.holiday_shift, payee_id = excluded.payee_id, note = excluded.note,
        amount_is_estimate = excluded.amount_is_estimate, next_occurrence = excluded.next_occurrence,
        paused_at = case when sqlc.arg(paused)::boolean then coalesce(schedules.paused_at, now()) end,
-       budget_mode = excluded.budget_mode, updated_at = now()
+       budget_mode = excluded.budget_mode,
+       -- The schedules page does not send it: a link once made stays.
+       installment_of = coalesce(excluded.installment_of, schedules.installment_of),
+       installment_total = coalesce(excluded.installment_total, schedules.installment_total),
+       installment_count = coalesce(excluded.installment_count, schedules.installment_count),
+       installment_rate = coalesce(excluded.installment_rate, schedules.installment_rate),
+       updated_at = now()
  where schedules.budget_id = excluded.budget_id;
 
 -- name: DeleteScheduleEntriesOf :exec

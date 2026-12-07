@@ -316,6 +316,77 @@ assert.equal(
     '只有支出可以分期',
   )
   assert.equal(installmentPlan(laptop, 1, 's', '2026-11-23'), '期數是 2 到 120')
+  // The schedule names the purchase (ADR-171); what cannot be split says why.
+  assert.equal(plan.input.installmentOf, 't2')
+  assert.equal(plan.input.installmentTotal, -10000, 'the purchase, all periods')
+  assert.equal(plan.input.installmentCount, 3)
+  assert.equal(plan.input.installmentRate, 0)
+  // With interest (ADR-172): equal payments of principal and interest.
+  const {
+    installmentAmounts,
+    installmentPreview,
+    readInstallmentForm,
+    installmentFields,
+  } = await import('./schedules.ts')
+  assert.deepEqual(installmentAmounts(-10000, 3), {
+    first: -3334,
+    each: -3333,
+    paid: -10000,
+  })
+  const withRate = installmentAmounts(-12000, 12, 6)
+  assert.equal(withRate.each, -1033, '12,000 at 6% a year over 12 months')
+  assert.equal(withRate.first, -1033)
+  assert.equal(withRate.paid, -12396)
+  const charged = installmentPlan(laptop, 12, 's13', '2026-11-23', 6)
+  assert.ok(typeof charged !== 'string')
+  assert.equal(charged.each, installmentAmounts(-10000, 12, 6).each)
+  assert.equal(charged.input.installmentRate, 60000)
+  assert.equal(charged.input.installmentTotal, -10000, 'the purchase itself')
+  assert.equal(
+    installmentPlan(laptop, 12, 's', '2026-11-23', 150),
+    '年利率是 0 到 100',
+  )
+  assert.deepEqual(readInstallmentForm({ count: '12', rate: '' }), {
+    count: 12,
+    rate: 0,
+  })
+  assert.deepEqual(readInstallmentForm({ count: '6', rate: '2.5' }), {
+    count: 6,
+    rate: 2.5,
+  })
+  assert.equal(typeof readInstallmentForm({ count: '12', rate: 'x' }), 'string')
+  assert.deepEqual(readInstallmentForm({ count: '', rate: '6' }), {
+    count: 0,
+    rate: 0,
+  })
+  assert.equal(
+    installmentPreview(-12000, { count: ' ', rate: '' }, 0),
+    '不分期：這筆改回全額',
+  )
+  assert.equal(typeof readInstallmentForm({ count: '1', rate: '' }), 'string')
+  assert.equal(
+    installmentPreview(-12000, { count: '12', rate: '' }, 0),
+    '每期 1,000，共 12,000',
+  )
+  assert.equal(
+    installmentPreview(-10000, { count: '3', rate: '0' }, 0),
+    '第 1 期 3,334，之後每期 3,333，共 10,000',
+  )
+  assert.equal(
+    installmentPreview(-12000, { count: '12', rate: '6' }, 0),
+    '每期 1,033，共 12,396（利息 396）',
+  )
+  assert.equal(installmentFields()[0].key, 'count')
+  const { installmentBlocked } = await import('./schedules.ts')
+  assert.equal(installmentBlocked(laptop), null)
+  assert.equal(
+    installmentBlocked({ ...laptop, amount: 500 }),
+    '只有支出可以分期',
+  )
+  assert.equal(
+    installmentBlocked({ ...laptop, transferTo: 'bank' }),
+    '轉帳不能分期',
+  )
 }
 
 // A card's autopay is listed read-only (ADR-152): nothing typed changes it,

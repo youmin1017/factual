@@ -243,6 +243,34 @@ schemas:
         $ref: '#/schemas/BudgetMode'
       paused:
         type: boolean
+      installmentOf:
+        type: string
+        format: uuid
+        nullable: true
+        description: |
+          The card purchase these are the instalments of (ADR-171): the
+          transaction `:installment` split. Kept when a save leaves it out.
+      installmentTotal:
+        type: integer
+        format: int64
+        nullable: true
+        description: What the purchase came to (negative, as its amount was), all periods.
+      installmentCount:
+        type: integer
+        format: int32
+        minimum: 2
+        maximum: 120
+        nullable: true
+        description: In how many periods it was split, the first (the purchase's row) included.
+      installmentRate:
+        type: integer
+        format: int32
+        minimum: 0
+        maximum: 1000000
+        nullable: true
+        description: |
+          The plan's yearly rate in ten-thousandths of a percent (ADR-172),
+          as loans keep theirs: 6% is 60000; 0 or null without interest.
 
   Schedule:
     allOf:
@@ -281,16 +309,28 @@ schemas:
     properties:
       kind:
         type: string
-        enum: [autopay, loan]
+        enum: [autopay, loan, installment]
       accountId:
         type: string
         format: uuid
-        description: The card or the loan account whose settings keep the schedule.
+        description: |
+          The card or the loan account whose settings keep the schedule; for
+          an instalment plan (ADR-173), the account its purchase is on.
+      transactionId:
+        type: string
+        format: uuid
+        description: An instalment plan's purchase, whose 分期 cell changes it.
 
   ScheduleBatch:
     type: object
     required: [upserts, deletes]
     properties:
+      installments:
+        type: boolean
+        description: |
+          Sent by the register, which keeps instalment plans from their
+          purchase (ADR-173): only then may a plan made from a purchase be
+          changed or deleted; the schedules page lists them read-only.
       upserts:
         type: array
         maxItems: 500

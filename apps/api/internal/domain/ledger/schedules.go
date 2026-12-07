@@ -210,6 +210,10 @@ func (h *Handlers) ListSchedules(ctx context.Context, req api.ListSchedulesReque
 			loan := r.LoanAccountID.UUID
 			account, transfer, category, amount = r.LoanPayFrom.UUID, &loan, nil, 0
 			managed = &api.ScheduleManaged{Kind: api.ScheduleManagedKindLoan, AccountId: loan}
+		case r.InstallmentOf.Valid:
+			// An instalment plan is changed from its purchase (ADR-173).
+			purchase := r.InstallmentOf.UUID
+			managed = &api.ScheduleManaged{Kind: api.ScheduleManagedKindInstallment, AccountId: account, TransactionId: &purchase}
 		}
 		sc := api.Schedule{
 			Managed: managed,
@@ -217,6 +221,19 @@ func (h *Handlers) ListSchedules(ctx context.Context, req api.ListSchedulesReque
 			HolidayShift: shiftFromDB(r.HolidayShift), Note: r.Note, AccountId: account,
 			TransferAccountId: transfer, CategoryId: category, Amount: amount, Estimate: r.AmountIsEstimate,
 			BudgetMode: modeFromDB(r.BudgetMode), Paused: r.Paused, Skips: []openapi_types.Date{},
+			InstallmentOf: idPtr(r.InstallmentOf),
+		}
+		if r.InstallmentTotal.Valid {
+			total := r.InstallmentTotal.Int64
+			sc.InstallmentTotal = &total
+		}
+		if r.InstallmentCount.Valid {
+			n := int32(r.InstallmentCount.Int16)
+			sc.InstallmentCount = &n
+		}
+		if r.InstallmentRate.Valid {
+			rate := r.InstallmentRate.Int32
+			sc.InstallmentRate = &rate
 		}
 		if r.PayeeName.Valid {
 			sc.Payee = r.PayeeName.String
@@ -248,6 +265,8 @@ func scheduleEntries(u api.ScheduleInput) []api.EntryInput {
 func (h *Handlers) SaveSchedules(ctx context.Context, req api.SaveSchedulesRequestObject) (api.SaveSchedulesResponseObject, error) {
 	budgetID := req.BudgetId
 	b := req.Body
+	// The register keeps instalment plans from their purchase (ADR-173).
+	fromPurchase := b.Installments != nil && *b.Installments
 
 	accounts, err := h.s.q.ListAccountRefs(ctx, budgetID)
 	if err != nil {
@@ -313,6 +332,10 @@ func (h *Handlers) SaveSchedules(ctx context.Context, req api.SaveSchedulesReque
 			probs.add(u.Id, "", "loan_schedule", "a loan's payments are set in the loan's terms")
 			continue
 		}
+		if old[u.Id].InstallmentOf.Valid && !fromPurchase {
+			probs.add(u.Id, "", "installment_schedule", "an instalment plan is changed from its purchase")
+			continue
+		}
 		rr, err := parseRule(u.Rule, u.Start.Time)
 		if err == nil && rr.after != 0 {
 			err = errRule // only a card's autopay is moved (ADR-148)
@@ -358,6 +381,8 @@ func (h *Handlers) SaveSchedules(ctx context.Context, req api.SaveSchedulesReque
 			probs.add(id, "", "autopay_schedule", "a card's autopay is set in the card's settings")
 		} else if old[id].LoanAccountID.Valid {
 			probs.add(id, "", "loan_schedule", "a loan's payments are set in the loan's terms")
+		} else if old[id].InstallmentOf.Valid && !fromPurchase {
+			probs.add(id, "", "installment_schedule", "an instalment plan is changed from its purchase")
 		}
 	}
 	if len(probs) > 0 {
@@ -417,6 +442,8 @@ func (h *Handlers) SaveSchedules(ctx context.Context, req api.SaveSchedulesReque
 				StartDate: day(u.Start.Time), HolidayShift: shiftToDB[u.HolidayShift], PayeeID: payee,
 				Note: strings.TrimSpace(u.Note), AmountIsEstimate: u.Estimate, NextOccurrence: next,
 				Paused: u.Paused, BudgetMode: modeToDB[u.BudgetMode], CreatedBy: caller,
+				InstallmentOf: nullID(u.InstallmentOf), InstallmentTotal: nullInt8(u.InstallmentTotal),
+				InstallmentCount: nullInt2(u.InstallmentCount), InstallmentRate: nullInt4(u.InstallmentRate),
 			})
 			if err != nil {
 				return err

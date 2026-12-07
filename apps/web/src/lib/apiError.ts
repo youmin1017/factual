@@ -71,6 +71,7 @@ const messages: Record<string, string> = {
   category_required: '有扣款帳戶時，本金和利息都要選分類',
   invalid_category: '分類要是這個預算的支出分類',
   loan_schedule: '貸款的還款排程在貸款設定裡改',
+  installment_schedule: '分期在那筆刷卡交易的「分期」欄改',
   loan_nothing_due: '這一期貸款沒有要繳的金額',
   invalid_order: '排序資料有誤，請重新整理後再試',
   account_not_empty: '帳戶餘額不是 0，無法關閉',

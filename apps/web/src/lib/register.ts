@@ -22,6 +22,21 @@ export interface Planned {
   estimate: boolean
 }
 
+/** A purchase split into instalments (ADR-171), as its schedule says. */
+export interface Installment {
+  /** The plan's schedule, changed from the purchase (ADR-173). */
+  scheduleId: string
+  /** The schedule's rule: `每月 15 日，共 11 次`. */
+  rule: string
+  /** The purchase, all periods (negative); null for schedules made before it was kept. */
+  total: number | null
+  count: number | null
+  /** Each later period (negative). */
+  each: number
+  /** The plan's yearly rate, in percent; 0 or null without interest (ADR-172). */
+  rate: number | null
+}
+
 export interface AccountRef {
   id: string
   name: string

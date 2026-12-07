@@ -2930,15 +2930,43 @@ export interface components {
       estimate: boolean
       budgetMode: components['schemas']['BudgetMode']
       paused: boolean
+      /**
+       * Format: uuid
+       * @description The card purchase these are the instalments of (ADR-171): the
+       *     transaction `:installment` split. Kept when a save leaves it out.
+       */
+      installmentOf?: string | null
+      /**
+       * Format: int64
+       * @description What the purchase came to (negative, as its amount was), all periods.
+       */
+      installmentTotal?: number | null
+      /**
+       * Format: int32
+       * @description In how many periods it was split, the first (the purchase's row) included.
+       */
+      installmentCount?: number | null
+      /**
+       * Format: int32
+       * @description The plan's yearly rate in ten-thousandths of a percent (ADR-172),
+       *     as loans keep theirs: 6% is 60000; 0 or null without interest.
+       */
+      installmentRate?: number | null
     }
     ScheduleManaged: {
       /** @enum {string} */
-      kind: 'autopay' | 'loan'
+      kind: 'autopay' | 'loan' | 'installment'
       /**
        * Format: uuid
-       * @description The card or the loan account whose settings keep the schedule.
+       * @description The card or the loan account whose settings keep the schedule; for
+       *     an instalment plan (ADR-173), the account its purchase is on.
        */
       accountId: string
+      /**
+       * Format: uuid
+       * @description An instalment plan's purchase, whose 分期 cell changes it.
+       */
+      transactionId?: string
     }
     Schedule: components['schemas']['ScheduleInput'] & {
       /**
@@ -2961,6 +2989,12 @@ export interface components {
       skips: string[]
     }
     ScheduleBatch: {
+      /**
+       * @description Sent by the register, which keeps instalment plans from their
+       *     purchase (ADR-173): only then may a plan made from a purchase be
+       *     changed or deleted; the schedules page lists them read-only.
+       */
+      installments?: boolean
       upserts: components['schemas']['ScheduleInput'][]
       deletes: string[]
     }

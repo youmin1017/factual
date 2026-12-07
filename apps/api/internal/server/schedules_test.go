@@ -444,3 +444,56 @@ func TestHolidayCalendar(t *testing.T) {
 		t.Fatalf("upcoming without the calendar = %v", got)
 	}
 }
+
+// An instalment schedule names the purchase it came from (ADR-171); a save
+// from the schedules page, which leaves it out, keeps it.
+func TestScheduleInstallmentOf(t *testing.T) {
+	hs := newHarness(t)
+	admin := hs.browser().mustLogin(adminName, adminPassword)
+	f := newLedgerFixture(t, admin)
+
+	purchase := uuid.New()
+	in := monthly(uuid.New(), f.card.Id, &f.food.Id, "5", date(2026, 12, 5), -1000)
+	in.InstallmentOf = &purchase
+	total, count, rate := int64(-12000), int32(12), int32(60000)
+	in.InstallmentTotal, in.InstallmentCount, in.InstallmentRate = &total, &count, &rate
+	mustSaveSchedules(t, admin, f.budget, in)
+	if got := listSchedules(t, admin, f.budget)[in.Id]; got.InstallmentOf == nil || *got.InstallmentOf != purchase ||
+		got.InstallmentTotal == nil || *got.InstallmentTotal != -12000 || got.InstallmentCount == nil || *got.InstallmentCount != 12 ||
+		got.InstallmentRate == nil || *got.InstallmentRate != 60000 {
+		t.Fatalf("instalments = %+v", got)
+	}
+	// The schedules page lists it read-only (ADR-173): changed or deleted
+	// only by the register, from its purchase.
+	if got := listSchedules(t, admin, f.budget)[in.Id].Managed; got == nil || got.Kind != api.ScheduleManagedKindInstallment ||
+		got.AccountId != f.card.Id || got.TransactionId == nil || *got.TransactionId != purchase {
+		t.Fatalf("managed = %+v", got)
+	}
+	in.InstallmentOf, in.InstallmentTotal, in.InstallmentCount, in.InstallmentRate = nil, nil, nil, nil
+	in.Note = "改了備註"
+	if probs := wantProblems(t, saveSchedules(admin, f.budget, []api.ScheduleInput{in})); probs[in.Id].Code != "installment_schedule" {
+		t.Fatalf("changed from the schedules page: %+v", probs)
+	}
+	if probs := wantProblems(t, saveSchedules(admin, f.budget, nil, in.Id)); probs[in.Id].Code != "installment_schedule" {
+		t.Fatalf("deleted from the schedules page: %+v", probs)
+	}
+	yes := true
+	rec := admin.do(http.MethodPost, budgetPath(f.budget, "/schedules/batch"),
+		api.ScheduleBatch{Upserts: []api.ScheduleInput{in}, Deletes: []uuid.UUID{}, Installments: &yes})
+	wantStatus(t, rec, http.StatusOK)
+	if got := listSchedules(t, admin, f.budget)[in.Id]; got.InstallmentOf == nil || *got.InstallmentOf != purchase || got.Note != "改了備註" ||
+		got.InstallmentTotal == nil || *got.InstallmentTotal != -12000 {
+		t.Fatalf("after a save without it: %+v", got)
+	}
+	rec = admin.do(http.MethodPost, budgetPath(f.budget, "/schedules/batch"),
+		api.ScheduleBatch{Upserts: []api.ScheduleInput{}, Deletes: []uuid.UUID{in.Id}, Installments: &yes})
+	wantStatus(t, rec, http.StatusOK)
+	if _, ok := listSchedules(t, admin, f.budget)[in.Id]; ok {
+		t.Fatal("the plan is still there after its purchase cancelled it")
+	}
+	plain := monthly(uuid.New(), f.bank.Id, &f.food.Id, "1", date(2026, 12, 1), -300)
+	mustSaveSchedules(t, admin, f.budget, plain)
+	if got := listSchedules(t, admin, f.budget)[plain.Id].InstallmentOf; got != nil {
+		t.Fatalf("a schedule of no purchase: %v", got)
+	}
+}

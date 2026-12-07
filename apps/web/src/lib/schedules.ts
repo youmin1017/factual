@@ -18,6 +18,7 @@ import {
   parseRule,
 } from './schedule-rule.ts'
 import type { Schemas } from './api'
+import type { Field } from './form.ts'
 import type { Context, Row } from './register.ts'
 import type { HolidayShift, Occurrence } from './schedule-rule.ts'
 
@@ -118,16 +119,20 @@ export function managedOf(row: ScheduleRow): ScheduleManaged | null {
 export const managedLabels: Record<ScheduleManaged['kind'], string> = {
   autopay: '信用卡自動扣款',
   loan: '貸款還款',
+  installment: '分期',
 }
 
 /** What a read-only line shows for its amount. */
 export const managedAmountText: Record<ScheduleManaged['kind'], string> = {
   autopay: '依帳單',
   loan: '依還款表',
+  installment: '',
 }
 
 /** Why a read-only line cannot be changed here, and where it is. */
 export function managedReason(m: ScheduleManaged): string {
+  if (m.kind === 'installment')
+    return '分期在那筆刷卡交易的「分期」欄改：gx 打開它的帳戶，za 展開那筆'
   return m.kind === 'autopay'
     ? '信用卡自動扣款在卡片的設定裡改：gx 打開那張卡'
     : '貸款還款在貸款設定裡改：gx 打開那筆貸款'
@@ -524,6 +529,97 @@ export interface InstallmentPlan {
 }
 
 /**
+ * Each period of a purchase of `total` (negative) in `n` (ADR-172): without
+ * interest the total divided by `n`, rounded toward zero, the remainder on
+ * the first, as Taiwanese banks bill it; with a yearly `rate` (percent) the
+ * equal payment of principal and interest (本息平均攤還), rounded to the
+ * minor unit. `paid` is what all periods come to.
+ */
+export function installmentAmounts(
+  total: number,
+  n: number,
+  rate = 0,
+): { first: number; each: number; paid: number } {
+  if (rate <= 0) {
+    const each = Math.trunc(total / n)
+    return { first: total - each * (n - 1), each, paid: total }
+  }
+  const r = rate / 100 / 12
+  const pay = Math.round((Math.abs(total) * r) / (1 - (1 + r) ** -n))
+  const each = Math.sign(total) * pay
+  return { first: each, each, paid: each * n }
+}
+
+/** The instalments form under the 分期 cell (ADR-172): 期數 and 年利率. */
+export function installmentFields(): Array<Field> {
+  return [
+    {
+      key: 'count',
+      label: '期數',
+      type: 'number',
+      suffix: '期',
+      placeholder: '空白取消分期',
+    },
+    {
+      key: 'rate',
+      label: '年利率',
+      type: 'number',
+      suffix: '%',
+      placeholder: '0（零利率）',
+    },
+  ]
+}
+
+/**
+ * The form's values read: the periods and the yearly rate, or why not; no
+ * periods (count 0) takes the plan back (ADR-173).
+ */
+export function readInstallmentForm(
+  values: Record<string, string>,
+): { count: number; rate: number } | string {
+  if (((values.count as string | undefined)?.trim() ?? '') === '')
+    return { count: 0, rate: 0 }
+  const count = Number(values.count)
+  if (!Number.isInteger(count) || count < 2 || count > 120)
+    return '期數是 2 到 120'
+  const text = (values.rate as string | undefined)?.trim() ?? ''
+  const rate = text === '' ? 0 : Number(text)
+  if (!Number.isFinite(rate) || rate < 0 || rate > 100)
+    return '年利率是 0 到 100 的數字，例如 6 或 0'
+  return { count, rate }
+}
+
+/** What the form's values come to, under it: each period, all, the interest. */
+export function installmentPreview(
+  total: number,
+  values: Record<string, string>,
+  minorUnits: number,
+): string {
+  const read = readInstallmentForm(values)
+  if (typeof read === 'string') return read
+  if (read.count === 0) return '不分期：這筆改回全額'
+  const { first, each, paid } = installmentAmounts(total, read.count, read.rate)
+  const money = (n: number) => formatAmount(Math.abs(n), minorUnits)
+  const periods =
+    first === each
+      ? `每期 ${money(each)}`
+      : `第 1 期 ${money(first)}，之後每期 ${money(each)}`
+  return paid === total
+    ? `${periods}，共 ${money(paid)}`
+    : `${periods}，共 ${money(paid)}（利息 ${money(paid - total)}）`
+}
+
+/** Why a row cannot be split into instalments, or null when it can (ADR-171). */
+export function installmentBlocked(row: Row): string | null {
+  if (row.planned) return '預定列不能分期'
+  if (row.locked === 'opening') return '期初餘額和餘額調整不能分期'
+  if (row.splits || row.locked === 'foreign') return '拆分的交易不能分期'
+  if (row.transferTo) return '轉帳不能分期'
+  if (row.amount >= 0) return '只有支出可以分期'
+  return null
+}
+
+/**
  * `:installment N` on a purchase: the row becomes the first instalment
  * (the total divided by N, the remainder on it) and a monthly schedule on
  * its day holds the others still to come; dates already past count as paid.
@@ -534,15 +630,15 @@ export function installmentPlan(
   n: number,
   id: string,
   today: string,
+  /** The plan's yearly rate, in percent (ADR-172); 0 without interest. */
+  rate = 0,
 ): InstallmentPlan | string {
   if (!Number.isInteger(n) || n < 2 || n > 120) return '期數是 2 到 120'
-  if (row.locked === 'opening') return '期初餘額和餘額調整不能分期'
-  if (row.splits || row.locked === 'foreign') return '拆分的交易不能分期'
-  if (row.transferTo) return '轉帳不能分期'
-  if (row.amount >= 0) return '只有支出可以分期'
-  const each = Math.trunc(row.amount / n)
+  const blocked = installmentBlocked(row)
+  if (blocked) return blocked
+  if (!(rate >= 0 && rate <= 100)) return '年利率是 0 到 100'
+  const { first, each } = installmentAmounts(row.amount, n, rate)
   if (each === 0) return '金額太小，分不了這麼多期'
-  const first = row.amount - each * (n - 1)
   const day = Number(row.date.slice(8, 10))
   const text = day > 28 ? '每月最後一天' : `每月 ${day} 日`
   const parsed = parseRule(text)
@@ -580,6 +676,10 @@ export function installmentPlan(
       estimate: false,
       budgetMode: 'full',
       paused: false,
+      installmentOf: row.id,
+      installmentTotal: row.amount,
+      installmentCount: n,
+      installmentRate: Math.round(rate * 10000),
     },
   }
 }

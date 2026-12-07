@@ -308,7 +308,8 @@ const listSchedules = `-- name: ListSchedules :many
 select s.id, s.source, s.rrule, s.start_date, s.holiday_shift, s.payee_id, p.name as payee_name,
        s.note, s.amount_is_estimate, s.next_occurrence, (s.paused_at is not null)::boolean as paused,
        s.budget_mode, s.created_by, s.created_at, s.card_id, s.loan_account_id,
-       l.pay_from_account_id as loan_pay_from
+       l.pay_from_account_id as loan_pay_from, s.installment_of, s.installment_total,
+       s.installment_count, s.installment_rate
   from schedules s
   left join payees p on p.id = s.payee_id
   left join loans l on l.account_id = s.loan_account_id
@@ -334,6 +335,10 @@ type ListSchedulesRow struct {
 	CardID           uuid.NullUUID
 	LoanAccountID    uuid.NullUUID
 	LoanPayFrom      uuid.NullUUID
+	InstallmentOf    uuid.NullUUID
+	InstallmentTotal pgtype.Int8
+	InstallmentCount pgtype.Int2
+	InstallmentRate  pgtype.Int4
 }
 
 func (q *Queries) ListSchedules(ctx context.Context, budgetID uuid.UUID) ([]ListSchedulesRow, error) {
@@ -363,6 +368,10 @@ func (q *Queries) ListSchedules(ctx context.Context, budgetID uuid.UUID) ([]List
 			&i.CardID,
 			&i.LoanAccountID,
 			&i.LoanPayFrom,
+			&i.InstallmentOf,
+			&i.InstallmentTotal,
+			&i.InstallmentCount,
+			&i.InstallmentRate,
 		); err != nil {
 			return nil, err
 		}
@@ -604,17 +613,25 @@ func (q *Queries) UpsertAutopaySchedule(ctx context.Context, arg UpsertAutopaySc
 
 const upsertSchedule = `-- name: UpsertSchedule :exec
 insert into schedules (id, budget_id, source, rrule, start_date, holiday_shift, payee_id, note,
-                       amount_is_estimate, next_occurrence, paused_at, budget_mode, created_by)
+                       amount_is_estimate, next_occurrence, paused_at, budget_mode, created_by,
+                       installment_of, installment_total, installment_count, installment_rate)
 values ($1, $2, $3, $4, $5,
         $6, $7, $8, $9,
         $10, case when $11::boolean then now() end,
-        $12, $13)
+        $12, $13, $14,
+        $15, $16, $17)
 on conflict (id) do update
    set source = excluded.source, rrule = excluded.rrule, start_date = excluded.start_date,
        holiday_shift = excluded.holiday_shift, payee_id = excluded.payee_id, note = excluded.note,
        amount_is_estimate = excluded.amount_is_estimate, next_occurrence = excluded.next_occurrence,
        paused_at = case when $11::boolean then coalesce(schedules.paused_at, now()) end,
-       budget_mode = excluded.budget_mode, updated_at = now()
+       budget_mode = excluded.budget_mode,
+       -- The schedules page does not send it: a link once made stays.
+       installment_of = coalesce(excluded.installment_of, schedules.installment_of),
+       installment_total = coalesce(excluded.installment_total, schedules.installment_total),
+       installment_count = coalesce(excluded.installment_count, schedules.installment_count),
+       installment_rate = coalesce(excluded.installment_rate, schedules.installment_rate),
+       updated_at = now()
  where schedules.budget_id = excluded.budget_id
 `
 
@@ -632,6 +649,10 @@ type UpsertScheduleParams struct {
 	Paused           bool
 	BudgetMode       BudgetMode
 	CreatedBy        uuid.NullUUID
+	InstallmentOf    uuid.NullUUID
+	InstallmentTotal pgtype.Int8
+	InstallmentCount pgtype.Int2
+	InstallmentRate  pgtype.Int4
 }
 
 // The caller has checked that an existing id belongs to this budget.
@@ -650,6 +671,10 @@ func (q *Queries) UpsertSchedule(ctx context.Context, arg UpsertScheduleParams) 
 		arg.Paused,
 		arg.BudgetMode,
 		arg.CreatedBy,
+		arg.InstallmentOf,
+		arg.InstallmentTotal,
+		arg.InstallmentCount,
+		arg.InstallmentRate,
 	)
 	return err
 }

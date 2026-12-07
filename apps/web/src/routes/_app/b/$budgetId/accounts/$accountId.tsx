@@ -92,6 +92,8 @@ function RegisterPage() {
   const payees = useQuery(payeesQuery(budget.id))
   const register = useQuery(registerQuery(budget.id, viewKey))
   const upcoming = useQuery(upcomingQuery(budget.id))
+  // Which purchases are split into instalments (ADR-171).
+  const schedules = useQuery(schedulesQuery(budget.id))
   const isCard =
     accounts.data?.find((a) => a.id === viewKey)?.kind === 'credit_card'
   const cardStatements = useQuery({
@@ -272,6 +274,30 @@ function RegisterPage() {
           keymap={keymap}
           reload={reload}
           stamp={stamp}
+          installments={
+            new Map(
+              (schedules.data ?? []).flatMap((sc) =>
+                sc.installmentOf
+                  ? [
+                      [
+                        sc.installmentOf,
+                        {
+                          scheduleId: sc.id,
+                          rule: sc.source,
+                          total: sc.installmentTotal ?? null,
+                          count: sc.installmentCount ?? null,
+                          each: sc.amount,
+                          rate:
+                            sc.installmentRate != null
+                              ? sc.installmentRate / 10000
+                              : null,
+                        },
+                      ],
+                    ]
+                  : [],
+              ),
+            )
+          }
           card={
             isCard && cardStatements.data
               ? { id: viewKey, statements: cardStatements.data }
