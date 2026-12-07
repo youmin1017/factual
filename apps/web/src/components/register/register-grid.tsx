@@ -2,6 +2,8 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   ArrowRightLeftIcon,
   CalendarClockIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CircleCheckIcon,
   CircleIcon,
   LockIcon,
@@ -88,6 +90,8 @@ import type { Suggestion } from './cell-editor'
 
 const ROW_HEIGHT = 32
 const GUTTER = 28
+/** The width of the account picked on a transaction's detail line (ADR-167). */
+const DETAIL_WIDTH = 220
 /** Standard mode's gutter also holds the line's tick box. */
 const STANDARD_GUTTER = 52
 const widths: Record<Column, number> = {
@@ -391,6 +395,10 @@ export function RegisterGrid({
   } | null>(null)
   /** Standard mode: the time of the last automatic save. */
   const [savedAt, setSavedAt] = useState<number | null>(null)
+  /** Transactions whose details are open under their row (ADR-167), by row key. */
+  const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  /** The row whose detail line the cursor is on, by key; null on the rows. */
+  const [onDetail, setOnDetail] = useState<string | null>(null)
 
   const gridRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -429,9 +437,29 @@ export function RegisterGrid({
   const dirty = new Set(
     rows.filter((_, i) => statuses[i] !== 'clean').map((r) => r.id),
   ).size
-  const balances = runningBalances(rows)
+  const balances = runningBalances(rows, shown)
   const current = rows.at(cursor.row)
-  const column = columns[cursor.col]
+  /** Whether the cursor is on its row's detail line (ADR-167). */
+  const atDetail =
+    !!current && onDetail === current.key && expanded.has(current.key)
+  // On the detail line the one cell is the row's account.
+  const column: Column = atDetail ? 'account' : columns[cursor.col]
+  /** Where each row starts among the lines shown, its details counted. */
+  const lineOf: Array<number> = []
+  const lineRows: Array<{ index: number; detail: boolean }> = []
+  for (const [i, r] of rows.entries()) {
+    lineOf.push(lineRows.length)
+    lineRows.push({ index: i, detail: false })
+    if (expanded.has(r.key)) lineRows.push({ index: i, detail: true })
+  }
+  /** The top of row `i`'s line, in pixels. */
+  const topOf = (i: number) => (lineOf[i] ?? i) * ROW_HEIGHT
+  /** The height of row `i` with its details. */
+  const heightOf = (i: number) =>
+    (rows[i] && expanded.has(rows[i].key) ? 2 : 1) * ROW_HEIGHT
+  const cursorTop = topOf(cursor.row) + (atDetail ? ROW_HEIGHT : 0)
+  /** Where a detail line's value starts: under the payee. */
+  const detailLeft = layout.lefts.payee
   const splitRow = splitting ? rows.find((r) => r.key === splitting) : undefined
   const selection: Range | null =
     mode === 'visual' || (mode === 'insert' && bulk)
@@ -474,16 +502,22 @@ export function RegisterGrid({
   })
 
   const virtualizer = useVirtualizer({
-    count: rows.length,
+    count: lineRows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_HEIGHT,
     overscan: 12,
   })
 
+  const cursorLine = (lineOf[cursor.row] ?? cursor.row) + (atDetail ? 1 : 0)
   useEffect(() => {
-    if (rows.length > 0)
-      virtualizer.scrollToIndex(cursor.row, { align: 'auto' })
-  }, [cursor.row, rows.length, virtualizer])
+    if (lineRows.length > 0)
+      virtualizer.scrollToIndex(cursorLine, { align: 'auto' })
+  }, [cursorLine, lineRows.length, virtualizer])
+  // Leaving the row leaves its detail line.
+  const currentKey = current?.key
+  useEffect(() => {
+    if (onDetail !== null && onDetail !== currentKey) setOnDetail(null)
+  }, [onDetail, currentKey])
 
   useEffect(() => {
     if (mode === 'normal' && !splitting && !help)
@@ -555,10 +589,82 @@ export function RegisterGrid({
   }
 
   function moveTo(row: number, col: number) {
+    if (clamp(row) !== cursor.row) setOnDetail(null)
     setCursor({
       row: clamp(row),
       col: Math.max(0, Math.min(col, columns.length - 1)),
     })
+  }
+
+  // ---------- details under a row (ADR-167)
+
+  /**
+   * `za` (and the arrow in the gutter): shows or hides a transaction's
+   * details under its row; `zo` shows them with the cursor on them, `zc`
+   * hides them.
+   */
+  function toggleDetails(index: number, enter: boolean, open?: boolean) {
+    const row = rows.at(index)
+    if (!row) return
+    const next = new Set(expanded)
+    const show = open ?? !next.has(row.key)
+    if (show) next.add(row.key)
+    else next.delete(row.key)
+    setExpanded(next)
+    if (index === cursor.row) setOnDetail(show && enter ? row.key : null)
+    if (show && enter)
+      say(
+        standard
+          ? '帳戶在這一列底下：點一下換帳戶，存檔後這筆交易會移到那個帳戶'
+          : '帳戶在這一列底下：i 換帳戶，:w 後這筆交易會移到那個帳戶；zc 收起',
+      )
+  }
+
+  /** Down `n` lines, through open details. */
+  function down(n: number) {
+    let r = cursor.row
+    let detail = atDetail
+    for (let i = 0; i < n; i++) {
+      const open = rows[r] && expanded.has(rows[r].key)
+      if (!detail && open) detail = true
+      else if (r < rows.length - 1) {
+        r++
+        detail = false
+      }
+    }
+    setCursor((c) => ({ ...c, row: r }))
+    setOnDetail(detail ? (rows[r]?.key ?? null) : null)
+  }
+
+  /** Up `n` lines, through open details. */
+  function up(n: number) {
+    let r = cursor.row
+    let detail = atDetail
+    for (let i = 0; i < n; i++) {
+      if (detail) detail = false
+      else if (r > 0) {
+        r--
+        detail = expanded.has(rows[r].key)
+      }
+    }
+    setCursor((c) => ({ ...c, row: r }))
+    setOnDetail(detail ? (rows[r]?.key ?? null) : null)
+  }
+
+  /** Edits the account on the detail line (the completion list has every open account). */
+  function startDetailEdit(clear = false) {
+    if (current) startDetailEditOf(current, clear)
+  }
+
+  function startDetailEditOf(row: Row, clear = false) {
+    const reason = editable(row, 'account')
+    if (reason) return say(reason, 'error')
+    if (row.planned) return say('預定的交易請到排程頁改帳戶', 'error')
+    setEdit(clear ? '' : accountName(row.accountId))
+    setPick(0)
+    setNavigated(false)
+    setBulk(false)
+    setMode('insert')
   }
 
   function accountName(id: string | null): string {
@@ -1279,11 +1385,13 @@ export function RegisterGrid({
     // option is offered, that one first.
     const own = bulk ? null : cellText(current, column)
     if (column === 'account') {
-      const accounts = openAccounts(null, shown).map((a) => ({
-        value: a.name,
-        label: a.name,
-        hint: a.onBudget ? '預算內' : '預算外',
-      }))
+      const accounts = openAccounts(null, atDetail ? undefined : shown).map(
+        (a) => ({
+          value: a.name,
+          label: a.name,
+          hint: a.onBudget ? '預算內' : '預算外',
+        }),
+      )
       return rankCell(accounts, edit, own, (a) => a.value)
     }
     if (column === 'payee') {
@@ -1356,7 +1464,9 @@ export function RegisterGrid({
         break
       }
       case 'account': {
-        const account = openAccounts(null, shown).find((a) => a.name === value)
+        const account = openAccounts(null, atDetail ? undefined : shown).find(
+          (a) => a.name === value,
+        )
         if (!account) return `找不到帳戶「${value}」`
         if (
           account.id === row.transferTo ||
@@ -1501,8 +1611,9 @@ export function RegisterGrid({
     }
     const row = commitCell(text)
     if (!row) return false
-    // A change to several transactions ends where it started.
-    if (move === 'stay' || bulk) {
+    // A change to several transactions ends where it started; the detail
+    // line has one cell.
+    if (move === 'stay' || bulk || atDetail) {
       setMode('normal')
       return true
     }
@@ -2023,6 +2134,14 @@ export function RegisterGrid({
       if (op === 'yy') return done(() => yank(counted))
       if (op === 'gg')
         return done(() => moveTo(p.count ? count - 1 : 0, cursor.col))
+      if (!visual && (op === 'za' || op === 'zo' || op === 'zc'))
+        return done(() =>
+          toggleDetails(
+            cursor.row,
+            op === 'zo',
+            op === 'za' ? undefined : op === 'zo',
+          ),
+        )
       if (op === 'gv') {
         return done(() => {
           const last = lastVisual.current
@@ -2041,10 +2160,14 @@ export function RegisterGrid({
     switch (k) {
       case 'j':
       case '<Down>':
-        return done(() => moveTo(cursor.row + count, cursor.col))
+        return done(() =>
+          visual ? moveTo(cursor.row + count, cursor.col) : down(count),
+        )
       case 'k':
       case '<Up>':
-        return done(() => moveTo(cursor.row - count, cursor.col))
+        return done(() =>
+          visual ? moveTo(cursor.row - count, cursor.col) : up(count),
+        )
       case 'l':
       case '<Right>':
       case 'w':
@@ -2079,6 +2202,7 @@ export function RegisterGrid({
       case '<C-b>':
         return done(() => moveTo(cursor.row - half * 2, cursor.col))
       case 'g':
+      case 'z':
       case '<C-w>':
         pending.current = { count: p.count, op: k }
         return true
@@ -2141,6 +2265,36 @@ export function RegisterGrid({
         default:
           pending.current = { count: '', op: '' }
           return false
+      }
+    }
+
+    // On the detail line i changes the account; what acts on rows waits
+    // for the cursor to go back to one.
+    if (atDetail) {
+      switch (k) {
+        case 'i':
+        case 'a':
+        case '<CR>':
+        case '<F2>':
+          return done(() => startDetailEdit())
+        case 'c':
+        case 's':
+          return done(() => startDetailEdit(true))
+        case 'v':
+        case 'V':
+        case 'd':
+        case 'y':
+        case 'o':
+        case 'O':
+        case 'p':
+        case 'P':
+        case 'x':
+        case '.':
+          return done(() =>
+            say(
+              '游標在帳戶那一行：i 換帳戶，zc 收起；要動交易先回到交易那一列',
+            ),
+          )
       }
     }
 
@@ -2357,10 +2511,12 @@ export function RegisterGrid({
     if (e.altKey) return false
     switch (e.key) {
       case 'ArrowDown':
-        step(cursor.row + 1)
+        if (!e.shiftKey) down(1)
+        else step(cursor.row + 1)
         return true
       case 'ArrowUp':
-        step(cursor.row - 1)
+        if (!e.shiftKey) up(1)
+        else step(cursor.row - 1)
         return true
       case 'ArrowRight':
         moveTo(cursor.row, cursor.col + 1)
@@ -2385,14 +2541,16 @@ export function RegisterGrid({
         return true
       case 'Enter':
       case 'F2':
-        editHere()
+        if (atDetail) startDetailEdit()
+        else editHere()
         return true
       case ' ':
         toggleTick(cursor.row)
         return true
       case 'Delete':
       case 'Backspace':
-        deleteRows(targetKeys())
+        if (atDetail) say('帳戶不能清空：點一下換成別的帳戶')
+        else deleteRows(targetKeys())
         return true
       case 'Escape':
         setTicked(new Set())
@@ -2407,7 +2565,10 @@ export function RegisterGrid({
     }
     // Typing a character edits the cell, starting with it.
     if ([...e.key].length === 1) {
-      editHere(e.key)
+      if (atDetail) {
+        startDetailEdit(true)
+        setEdit(e.key)
+      } else editHere(e.key)
       return true
     }
     return false
@@ -2428,10 +2589,11 @@ export function RegisterGrid({
     switch (e.key) {
       case 'ArrowDown':
       case 'ArrowUp': {
-        const down = e.key === 'ArrowDown'
+        const below = e.key === 'ArrowDown'
         // In a list: its options; otherwise the line below or above.
-        if (options.length > 0) return runInsert(down ? '<Down>' : '<Up>')
-        if (finishCell('stay')) moveTo(cursor.row + (down ? 1 : -1), cursor.col)
+        if (options.length > 0) return runInsert(below ? '<Down>' : '<Up>')
+        if (finishCell('stay'))
+          moveTo(cursor.row + (below ? 1 : -1), cursor.col)
         return true
       }
       case 'Tab':
@@ -2785,9 +2947,11 @@ export function RegisterGrid({
                       aria-hidden
                       className="pointer-events-none absolute inset-x-0 border-l-2 border-kraft bg-kraft/15"
                       style={{
-                        top: selection.from * ROW_HEIGHT,
+                        top: topOf(selection.from),
                         height:
-                          (selection.to - selection.from + 1) * ROW_HEIGHT,
+                          topOf(selection.to) +
+                          heightOf(selection.to) -
+                          topOf(selection.from),
                       }}
                     />
                   )}
@@ -2797,7 +2961,7 @@ export function RegisterGrid({
                         aria-hidden
                         className="pointer-events-none absolute inset-x-0 bg-accent/50"
                         style={{
-                          top: cursor.row * ROW_HEIGHT,
+                          top: cursorTop,
                           height: ROW_HEIGHT,
                         }}
                       />
@@ -2806,9 +2970,11 @@ export function RegisterGrid({
                           aria-hidden
                           className="pointer-events-none absolute z-10 border-2 border-kraft/40 group-focus:border-kraft"
                           style={{
-                            top: cursor.row * ROW_HEIGHT,
-                            left: layout.lefts[column],
-                            width: layout.widths[column],
+                            top: cursorTop,
+                            left: atDetail ? detailLeft : layout.lefts[column],
+                            width: atDetail
+                              ? DETAIL_WIDTH
+                              : layout.widths[column],
                             height: ROW_HEIGHT,
                           }}
                         />
@@ -2816,13 +2982,45 @@ export function RegisterGrid({
                     </>
                   )}
 
-                  {virtualizer.getVirtualItems().map((v) => {
+                  {virtualizer.getVirtualItems().map((item) => {
+                    const shownLine = lineRows[item.index]
+                    const v = { index: shownLine.index }
                     const row = rows[v.index]
+                    if (shownLine.detail)
+                      return (
+                        <DetailRow
+                          key={`${row.key}:detail`}
+                          row={row}
+                          top={item.index * ROW_HEIGHT}
+                          left={detailLeft}
+                          ctx={ctx}
+                          onPick={(enter) => {
+                            if (mode === 'insert' && !commitCell(edit)) return
+                            if (mode === 'visual') endVisual()
+                            setMode('normal')
+                            setCursor((c) => ({ ...c, row: v.index }))
+                            setOnDetail(row.key)
+                            if (standard || enter) startDetailEditOf(row)
+                            else gridRef.current?.focus({ preventScroll: true })
+                          }}
+                        />
+                      )
                     return (
                       <RowView
                         key={row.key}
                         row={row}
                         index={v.index}
+                        top={item.index * ROW_HEIGHT}
+                        open={expanded.has(row.key)}
+                        onFold={() => {
+                          if (mode === 'insert' && !commitCell(edit)) return
+                          toggleDetails(v.index, false)
+                        }}
+                        movedTo={
+                          shown.has(row.accountId)
+                            ? null
+                            : accountName(row.accountId)
+                        }
                         layout={layout}
                         status={statuses[v.index]}
                         problem={problems.get(row.id)}
@@ -2882,9 +3080,9 @@ export function RegisterGrid({
                       data-cell-editor
                       className="absolute z-30"
                       style={{
-                        top: cursor.row * ROW_HEIGHT,
-                        left: layout.lefts[column],
-                        width: layout.widths[column],
+                        top: cursorTop,
+                        left: atDetail ? detailLeft : layout.lefts[column],
+                        width: atDetail ? DETAIL_WIDTH : layout.widths[column],
                       }}
                     >
                       <CellEditor
@@ -3028,6 +3226,10 @@ export function RegisterGrid({
 function RowView({
   row,
   index,
+  top,
+  open,
+  onFold,
+  movedTo,
   layout,
   status,
   problem,
@@ -3040,6 +3242,13 @@ function RowView({
 }: {
   row: Row
   index: number
+  /** Where the line is, details of the rows above counted (ADR-167). */
+  top: number
+  /** Whether its details are open under it. */
+  open: boolean
+  onFold: () => void
+  /** The account it was moved to, when that one is not on this page. */
+  movedTo: string | null
   layout: Layout
   status: RowStatus
   problem: RowProblem | undefined
@@ -3144,6 +3353,14 @@ function RowView({
             ) : (
               <span className="truncate">{row.payee}</span>
             )}
+            {movedTo !== null && (
+              <span
+                className="ml-1.5 shrink-0 text-xs text-kraft not-italic"
+                title={`存檔後這筆交易會移到「${movedTo}」，不在這個帳戶的明細裡`}
+              >
+                → {movedTo}
+              </span>
+            )}
           </span>
         )
       case 'note':
@@ -3235,14 +3452,14 @@ function RowView({
       aria-selected={selected || undefined}
       data-row-id={row.key}
       className={cn(
-        'absolute inset-x-0 grid border-b border-rule/60 text-sm leading-normal',
+        'group/row absolute inset-x-0 grid border-b border-rule/60 text-sm leading-normal',
         onTick && selected && 'bg-kraft/15',
         row.deleted && 'text-muted-foreground line-through',
         // Italic leans past a cut-off text's box: room for its last glyph.
         planned && 'text-muted-foreground italic [&_.truncate]:pr-[0.2em]',
       )}
       style={{
-        top: index * ROW_HEIGHT,
+        top,
         height: ROW_HEIGHT,
         gridTemplateColumns: layout.template,
       }}
@@ -3296,6 +3513,27 @@ function RowView({
         ) : (
           marker
         )}
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={open ? '收起帳戶' : '展開帳戶'}
+          aria-expanded={open}
+          onMouseDown={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            if (e.button === 0) onFold()
+          }}
+          className={cn(
+            'text-muted-foreground hover:text-foreground',
+            !open && 'hidden group-hover/row:block',
+          )}
+        >
+          {open ? (
+            <ChevronDownIcon className="size-3" />
+          ) : (
+            <ChevronRightIcon className="size-3" />
+          )}
+        </button>
       </span>
       {layout.columns.map((c, col) => content(c, col))}
       <span
@@ -3306,6 +3544,69 @@ function RowView({
         )}
       >
         {row.planned ? '' : formatAmount(balance, ctx.minorUnits)}
+      </span>
+    </div>
+  )
+}
+
+/**
+ * A transaction's details, under its row (ADR-167): the account it is on,
+ * which i (or a click) changes; :w then moves it there.
+ */
+function DetailRow({
+  row,
+  top,
+  left,
+  ctx,
+  onPick,
+}: {
+  row: Row
+  top: number
+  /** Where the value starts. */
+  left: number
+  ctx: Context
+  /** Clicked: `enter` on a double click. */
+  onPick: (enter: boolean) => void
+}) {
+  const now = ctx.accounts.get(row.accountId)?.name ?? ''
+  const was = row.base?.entries.some((e) => e.accountId === row.accountId)
+  const from = row.key.split(':').at(-1)
+  const before =
+    row.base && !was && from ? ctx.accounts.get(from)?.name : undefined
+  return (
+    <div
+      role="row"
+      data-detail-of={row.key}
+      className="absolute inset-x-0 border-b border-rule/30 text-sm leading-normal"
+      style={{ top, height: ROW_HEIGHT }}
+      onMouseDown={(e) => {
+        if (e.button !== 0) return
+        e.preventDefault()
+        onPick(e.detail === 2)
+      }}
+    >
+      <span
+        aria-hidden
+        className="absolute inset-y-0 border-l-2 border-kraft/60"
+        style={{ left: left - 64 }}
+      />
+      <span
+        className="absolute inset-y-0 flex items-center text-xs text-muted-foreground"
+        style={{ left: left - 56 }}
+      >
+        帳戶
+      </span>
+      <span
+        role="gridcell"
+        className="absolute inset-y-0 flex cursor-text items-center gap-2 px-2"
+        style={{ left, width: DETAIL_WIDTH }}
+      >
+        <span className="truncate">{now}</span>
+        {before && (
+          <span className="shrink-0 text-xs text-muted-foreground">
+            原本：{before}
+          </span>
+        )}
       </span>
     </div>
   )

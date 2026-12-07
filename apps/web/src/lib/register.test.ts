@@ -292,6 +292,15 @@ const rows = [
   { ...newRow('a', '2026-11-01', card), amount: 100 },
 ]
 assert.deepEqual(runningBalances(rows), [70, 100, 100])
+// A row moved to an account not shown (ADR-167) has left this account's balance.
+assert.deepEqual(
+  runningBalances(
+    [{ ...rows[0], accountId: 'cash' }, rows[1], rows[2]],
+    new Set([card]),
+  ),
+  [100, 100, 100],
+)
+assert.deepEqual(runningBalances(rows, new Set([card])), [70, 100, 100])
 // On one day the opening balance counts first, wherever it is on screen.
 const opening = rowFromTransaction(
   tx('o', [entry(card, 'open', -8640)], {

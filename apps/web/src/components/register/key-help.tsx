@@ -39,6 +39,10 @@ export const registerKeys: Array<KeyGroup> = [
       ['yy p P', '複製，貼在下面、上面'],
       ['u Ctrl-r', '復原、重做'],
       ['.', '重複上一個動作'],
+      [
+        'za zo zc',
+        '展開、收起交易底下的帳戶（記錯帳戶時用）；zo 展開並移到那一行，i 從清單換帳戶，:w 後交易會移到那個帳戶',
+      ],
     ],
   },
   {
@@ -808,6 +812,7 @@ const standardBasics: Array<KeyGroup> = [
 
 /** What the register adds in standard mode. */
 export const registerStandard: Array<Entry> = [
+  ['點 ▸', '在交易底下展開帳戶，點一下換帳戶；存檔後交易會移到那個帳戶'],
   ['Delete', '刪除勾選的交易（或游標那一筆）'],
   ['Ctrl-D', '複製成新交易'],
   ['點「核對」欄', '核對或取消核對'],

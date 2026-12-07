@@ -942,7 +942,10 @@ function sameDayRank(row: Row): number {
  * balance adjustment last. Where a row sits on screen does not move it in
  * time. Deleted and 預定 rows count as 0.
  */
-export function runningBalances(rows: Array<Row>): Array<number> {
+export function runningBalances(
+  rows: Array<Row>,
+  shown?: ReadonlySet<string>,
+): Array<number> {
   const order = rows
     .map((row, index) => ({ row, index }))
     .sort((a, b) => {
@@ -953,8 +956,10 @@ export function runningBalances(rows: Array<Row>): Array<number> {
   const out: Array<number> = Array.from({ length: rows.length }, () => 0)
   let balance = 0
   for (const { row, index } of order) {
-    // 預定 rows are not in the account yet.
-    if (!row.deleted && !row.planned) balance += row.amount
+    // 預定 rows are not in the account yet; a row moved to an account not
+    // shown (ADR-167) has left it, though it stays on the page until :w.
+    const moved = shown !== undefined && !shown.has(row.accountId)
+    if (!row.deleted && !row.planned && !moved) balance += row.amount
     out[index] = balance
   }
   return out
