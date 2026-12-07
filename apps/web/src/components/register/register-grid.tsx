@@ -3012,6 +3012,7 @@ export function RegisterGrid({
                         index={v.index}
                         top={item.index * ROW_HEIGHT}
                         open={expanded.has(row.key)}
+                        active={v.index === cursor.row}
                         onFold={() => {
                           if (mode === 'insert' && !commitCell(edit)) return
                           toggleDetails(v.index, false)
@@ -3228,6 +3229,7 @@ function RowView({
   index,
   top,
   open,
+  active,
   onFold,
   movedTo,
   layout,
@@ -3246,6 +3248,8 @@ function RowView({
   top: number
   /** Whether its details are open under it. */
   open: boolean
+  /** The cursor's row: its arrow shows, as under the mouse. */
+  active: boolean
   onFold: () => void
   /** The account it was moved to, when that one is not on this page. */
   movedTo: string | null
@@ -3482,7 +3486,7 @@ function RowView({
     >
       <span
         className={cn(
-          'flex items-center justify-center gap-1.5 font-mono text-xs',
+          'flex items-center justify-center gap-0.5 font-mono text-xs',
           problem || status === 'deleted' ? 'text-destructive' : 'text-kraft',
         )}
         title={
@@ -3508,11 +3512,14 @@ function RowView({
             tabIndex={-1}
           />
         )}
-        {planned && !problem ? (
-          <CalendarClockIcon className="size-3.5 text-muted-foreground" />
-        ) : (
-          marker
-        )}
+        {/* Fixed slots, so the arrow showing under the mouse moves nothing. */}
+        <span className="flex w-3.5 shrink-0 justify-center">
+          {planned && !problem ? (
+            <CalendarClockIcon className="size-3.5 text-muted-foreground" />
+          ) : (
+            marker
+          )}
+        </span>
         <button
           type="button"
           tabIndex={-1}
@@ -3524,8 +3531,8 @@ function RowView({
             if (e.button === 0) onFold()
           }}
           className={cn(
-            'text-muted-foreground hover:text-foreground',
-            !open && 'hidden group-hover/row:block',
+            'w-3 shrink-0 text-muted-foreground hover:text-foreground',
+            !open && !active && 'invisible group-hover/row:visible',
           )}
         >
           {open ? (
