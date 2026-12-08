@@ -71,6 +71,10 @@ paths:
     $ref: './auth.yaml#/paths/identity'
   /me/preferences:
     $ref: './auth.yaml#/paths/preferences'
+  /me/tokens:
+    $ref: './auth.yaml#/paths/tokens'
+  /me/tokens/batch:
+    $ref: './auth.yaml#/paths/tokensBatch'
 
   /budgets:
     $ref: './budgets.yaml#/paths/budgets'
