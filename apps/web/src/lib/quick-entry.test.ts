@@ -1,12 +1,15 @@
 // Run with `pnpm test`; dependency-free like register.test.ts.
 import assert from 'node:assert/strict'
 import {
+  cardDays,
+  cardRows,
   categoryChoices,
   chooseAccount,
   choosePayee,
   chooseTransfer,
   defaultAccount,
   entryDraft,
+  entryFromRow,
   entryInput,
   entryProblem,
   entryRow,
@@ -16,10 +19,13 @@ import {
   newEntry,
   padValue,
   payeeChoices,
+  phoneLocked,
   pressPad,
   readEntryDraft,
   showExpression,
+  toggleCleared,
 } from './quick-entry.ts'
+import { rowFromTransaction, rowsFromTransactions } from './register.ts'
 import type { PadKey, QuickEntry } from './quick-entry.ts'
 import type { CategoryRef, Context } from './register.ts'
 
@@ -272,5 +278,127 @@ assert.equal(readEntryDraft(null), null)
 assert.equal(readEntryDraft('{'), null)
 assert.equal(readEntryDraft(JSON.stringify({ version: 0, entry: lunch })), null)
 assert.equal(readEntryDraft(JSON.stringify({ version: 1, entry: {} })), null)
+
+// ---------- changing a saved row
+{
+  const tx = {
+    id: 'saved',
+    date: '2026-12-01',
+    payeeId: null,
+    payeeName: '全家',
+    note: '早餐',
+    needsReview: false,
+    isOpening: false,
+    dayOrder: 2,
+    entries: [
+      {
+        id: 'e1',
+        accountId: bank,
+        categoryId: food,
+        amount: -85,
+        memo: '自己的備忘',
+        cleared: 'cleared' as const,
+      },
+    ],
+  }
+  const row = rowFromTransaction(tx, bank)
+  const edit = entryFromRow(row, 0)
+  assert.deepEqual(
+    { ...edit },
+    {
+      id: 'saved',
+      direction: 'out',
+      amount: '85',
+      payee: '全家',
+      transferTo: null,
+      categoryId: food,
+      accountId: bank,
+      date: '2026-12-01',
+      note: '早餐',
+    },
+  )
+  assert.equal(phoneLocked(row, ctx, new Set()), null)
+  assert.equal(
+    phoneLocked(row, ctx, new Set(['saved'])),
+    '分期的交易請在電腦上修改',
+  )
+  const changed = entryRow({ ...edit, amount: '90' }, ctx, row)
+  assert.ok(changed)
+  assert.equal(changed.amount, -90)
+  assert.equal(changed.cleared, 'cleared', 'keeps its cleared state')
+  assert.equal(changed.dayOrder, 2, 'same day: keeps its place')
+  assert.deepEqual(entryInput({ ...edit, amount: '90' }, ctx, row)?.entries, [
+    {
+      accountId: bank,
+      categoryId: food,
+      amount: -90,
+      memo: '自己的備忘',
+      cleared: 'cleared',
+    },
+  ])
+  assert.equal(
+    entryRow({ ...edit, date: '2026-12-02' }, ctx, row)?.dayOrder,
+    null,
+    'another day: after its ordered ones',
+  )
+  const flipped = toggleCleared(row)
+  assert.ok(typeof flipped !== 'string')
+  assert.equal(flipped.cleared, 'uncleared')
+  assert.equal(
+    toggleCleared({ ...row, cleared: 'reconciled' }),
+    '已對帳的交易不能改核對狀態',
+  )
+  const shared = rowFromTransaction({ ...tx, sharedExpenseId: 'x' }, bank)
+  assert.equal(
+    phoneLocked(shared, ctx, new Set()),
+    '分帳產生的交易請到分帳頁修改',
+  )
+  const opening = rowFromTransaction({ ...tx, isOpening: true }, bank)
+  assert.equal(phoneLocked(opening, ctx, new Set()), '期初餘額請在電腦上修改')
+
+  // Cards: a transfer shown on both accounts is one card, where money left.
+  const transfer = rowsFromTransactions(
+    [
+      {
+        ...tx,
+        id: 'move',
+        payeeName: null,
+        entries: [
+          {
+            ...tx.entries[0],
+            id: 'm1',
+            accountId: cash,
+            categoryId: null,
+            amount: 500,
+          },
+          {
+            ...tx.entries[0],
+            id: 'm2',
+            accountId: bank,
+            categoryId: null,
+            amount: -500,
+          },
+        ],
+      },
+      { ...tx, date: '2026-12-03' },
+    ],
+    [bank, cash],
+  )
+  const cards = cardRows(transfer)
+  assert.deepEqual(
+    cards.map((r) => [r.id, r.accountId]),
+    [
+      ['saved', bank],
+      ['move', bank],
+    ],
+  )
+  assert.deepEqual(
+    cardDays(cards).map((d) => [d.date, d.rows.length, d.total]),
+    [
+      ['2026-12-03', 1, -85],
+      ['2026-12-01', 1, -500],
+    ],
+  )
+}
 
 console.log('quick-entry: ok')

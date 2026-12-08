@@ -3,10 +3,13 @@ import {
   ArrowLeftRightIcon,
   CalendarIcon,
   ChevronRightIcon,
+  HandCoinsIcon,
   LandmarkIcon,
   StickyNoteIcon,
   StoreIcon,
   TagIcon,
+  Trash2Icon,
+  UsersIcon,
   XIcon,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -23,11 +26,14 @@ import {
   SheetTitle,
 } from '#/components/ui/sheet'
 import { api } from '#/lib/api'
-import { apiErrorMessage } from '#/lib/apiError'
+import { apiErrorMessage, errorCodeMessage } from '#/lib/apiError'
+import { meQueryOptions } from '#/lib/auth'
 import {
   accountRefs,
   accountsQuery,
   categoriesQuery,
+  friendsQuery,
+  groupsQuery,
   ledgerChanged,
   payeesQuery,
 } from '#/lib/budget'
@@ -40,6 +46,7 @@ import {
   defaultAccount,
   entryAccounts,
   entryDraft,
+  entryFromRow,
   entryInput,
   entryProblem,
   isBlankEntry,
@@ -53,17 +60,34 @@ import {
   showExpression,
 } from '#/lib/quick-entry'
 import {
+  chooseWay,
+  partToggles,
+  setLine,
+  shareWith,
+  sharedChoice,
+  sharedInput,
+  sharedLines,
+  sharedNeeds,
+  sharedProblem,
+  unshare,
+} from '#/lib/quick-split'
+import {
   categoryRefs,
   formatDate,
   isoDate,
   problemMessages,
   rank,
 } from '#/lib/register'
+import { friendPeople, groupPeople, splitProblemMessages } from '#/lib/split'
 import { cn } from '#/lib/utils'
+import type { QueryClient } from '@tanstack/react-query'
 import type { PickerOption } from '#/components/phone/picker-sheet'
 import type { Account, Budget } from '#/lib/budget'
-import type { EntryField, QuickEntry } from '#/lib/quick-entry'
-import type { Context } from '#/lib/register'
+import type { EntryField, PadKey, QuickEntry } from '#/lib/quick-entry'
+import type { ShareScope } from '#/lib/quick-split'
+import type { Context, Row } from '#/lib/register'
+import type { People, SharedExpenseInput, SplitRow } from '#/lib/split'
+import type { SplitLineField } from '#/lib/split-lines'
 
 const draftKey = (budgetId: string) => `factual:quick-entry:${budgetId}`
 const lastAccountKey = (budgetId: string) =>
@@ -86,29 +110,95 @@ function writeStored(key: string, value: string | null): void {
   }
 }
 
+/** A friend or group an expense can be shared with, with its people. */
+export interface ScopeInfo {
+  scope: ShareScope
+  name: string
+  people: People
+}
+
 /**
- * Quick entry, the phone's ＋ (ADR-156, ADR-180): a transaction typed amount
- * first, its payee, category, account and date picked from lists in sheets,
- * saved through the register's batch endpoint as soon as 儲存 is tapped. A
- * half-filled one is kept as a draft per budget and comes back when ＋ is
- * tapped again.
+ * What the form is for: a new entry (the tab bar's ＋, with a draft and
+ * 和朋友分), a saved transaction from a register, or a shared expense on a
+ * friend's or group's page (new, saved, or a settlement prefilled).
  */
-export function QuickEntrySheet({
+export type EntryMode =
+  | { kind: 'new' }
+  | { kind: 'transaction'; row: Row }
+  | {
+      kind: 'expense'
+      scope: ScopeInfo
+      row: SplitRow | null
+      initial: QuickEntry
+    }
+
+/**
+ * The phone's form for one transaction or shared expense (ADR-156, ADR-180,
+ * ADR-181), in a full-screen sheet: the amount typed first on the number
+ * pad, the rest picked from lists in sheets, saved through the register's
+ * or the splitting pages' batch endpoint when 儲存 is tapped. A new entry
+ * half filled is kept as a draft per budget.
+ */
+export function EntrySheet({
   budget,
+  mode,
   open,
   onOpenChange,
   onSaved,
 }: {
   budget: Budget
+  mode: EntryMode
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** Said once the transaction is saved, in the user's words. */
+  /** Said once saved or deleted, in the user's words. */
   onSaved: (message: string) => void
 }) {
   const accounts = useQuery({ ...accountsQuery(budget.id), enabled: open })
   const categories = useQuery({ ...categoriesQuery(budget.id), enabled: open })
   const payees = useQuery({ ...payeesQuery(budget.id), enabled: open })
+  const offersSharing = mode.kind === 'new'
+  const me = useQuery(meQueryOptions).data
+  const friends = useQuery({ ...friendsQuery, enabled: open && offersSharing })
+  const groups = useQuery({ ...groupsQuery, enabled: open && offersSharing })
   const failed = [accounts, categories, payees].find((q) => q.isError)
+  const ready =
+    accounts.data &&
+    categories.data &&
+    payees.data &&
+    me &&
+    (!offersSharing || (friends.data && groups.data))
+
+  // Only friends and groups recorded in this budget (ADR-129): the
+  // categories and accounts picked are this budget's.
+  const scopes: Array<ScopeInfo> = offersSharing
+    ? [
+        ...(groups.data ?? [])
+          .filter((g) => !g.archived && g.budgetId === budget.id)
+          .map((g) => ({
+            scope: { kind: 'group' as const, id: g.id },
+            name: g.name,
+            people: groupPeople(me?.id ?? '', g),
+          })),
+        ...(friends.data ?? [])
+          .filter((f) => f.budgetId === budget.id)
+          .map((f) => ({
+            scope: { kind: 'friend' as const, id: f.id },
+            name: f.displayName,
+            people: friendPeople(me?.id ?? '', f),
+          })),
+      ]
+    : mode.kind === 'expense'
+      ? [mode.scope]
+      : []
+
+  const title =
+    mode.kind === 'new'
+      ? '記一筆'
+      : mode.kind === 'transaction'
+        ? '修改交易'
+        : mode.row
+          ? '修改分帳'
+          : '新增分帳'
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -119,7 +209,7 @@ export function QuickEntrySheet({
         className="h-dvh gap-0 p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
       >
         <SheetHeader className="sr-only">
-          <SheetTitle>記一筆</SheetTitle>
+          <SheetTitle>{title}</SheetTitle>
           <SheetDescription>
             先輸入金額，再選收付款對象、類別、帳戶和日期
           </SheetDescription>
@@ -130,9 +220,10 @@ export function QuickEntrySheet({
               {apiErrorMessage(failed.error)}
             </p>
           </Centered>
-        ) : accounts.data && categories.data && payees.data ? (
+        ) : ready ? (
           <EntryForm
             budget={budget}
+            mode={mode}
             accounts={accounts.data}
             ctx={{
               accounts: accountRefs(accounts.data),
@@ -140,6 +231,7 @@ export function QuickEntrySheet({
               minorUnits: budget.minorUnits,
             }}
             payees={payees.data}
+            scopes={scopes}
             onClose={() => onOpenChange(false)}
             onSaved={(message) => {
               onOpenChange(false)
@@ -154,6 +246,16 @@ export function QuickEntrySheet({
       </SheetContent>
     </Sheet>
   )
+}
+
+/** The tab bar's ＋: a new entry in the budget. */
+export function QuickEntrySheet(props: {
+  budget: Budget
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onSaved: (message: string) => void
+}) {
+  return <EntrySheet {...props} mode={{ kind: 'new' }} />
 }
 
 function Centered({
@@ -175,17 +277,35 @@ function Centered({
   )
 }
 
-type Picker = 'payee' | 'category' | 'account' | 'date' | 'note' | null
+type LinePick = { member: string; field: SplitLineField }
+
+type Picker =
+  | 'payee'
+  | 'category'
+  | 'account'
+  | 'date'
+  | 'note'
+  | 'scope'
+  | 'split'
+  | LinePick
+  | null
+
+function isLinePick(p: Picker): p is LinePick {
+  return typeof p === 'object' && p !== null
+}
 
 function EntryForm({
   budget,
+  mode,
   accounts,
   ctx,
   payees,
+  scopes,
   onClose,
   onSaved,
 }: {
   budget: Budget
+  mode: EntryMode
   accounts: Array<Account>
   ctx: Context
   payees: Array<{
@@ -193,14 +313,26 @@ function EntryForm({
     lastCategoryId: string | null
     transactionCount: number
   }>
+  scopes: Array<ScopeInfo>
   onClose: () => void
   onSaved: (message: string) => void
 }) {
   const queryClient = useQueryClient()
   const today = isoDate(new Date())
   const [entry, setEntry] = useState<QuickEntry>(() => {
+    if (mode.kind === 'transaction')
+      return entryFromRow(mode.row, ctx.minorUnits)
+    if (mode.kind === 'expense') return mode.initial
     const draft = readEntryDraft(readStored(draftKey(budget.id)))
-    if (draft && !isBlankEntry(draft)) return draft
+    if (draft && !isBlankEntry(draft)) {
+      // A draft shared with someone no longer offered is kept as the user's own.
+      const known = scopes.some(
+        (s) =>
+          s.scope.kind === draft.shared?.scope.kind &&
+          s.scope.id === draft.shared.scope.id,
+      )
+      return draft.shared && !known ? unshare(draft) : draft
+    }
     return newEntry(
       crypto.randomUUID(),
       today,
@@ -215,18 +347,35 @@ function EntryForm({
   } | null>(null)
   const [saving, setSaving] = useState(false)
 
-  // The draft follows every change (ADR-043); an untouched entry keeps none.
+  // The draft of a new entry follows every change (ADR-043).
   useEffect(() => {
+    if (mode.kind !== 'new') return
     writeStored(
       draftKey(budget.id),
       isBlankEntry(entry) ? null : entryDraft(entry),
     )
-  }, [budget.id, entry])
+  }, [budget.id, entry, mode.kind])
 
-  function change(next: QuickEntry) {
+  function change(next: QuickEntry | string) {
+    if (typeof next === 'string') {
+      setShown({ field: null, message: next })
+      return
+    }
     setEntry(next)
     setShown(null)
   }
+
+  const scope = entry.shared
+    ? scopes.find(
+        (s) =>
+          s.scope.kind === entry.shared?.scope.kind &&
+          s.scope.id === entry.shared.scope.id,
+      )
+    : undefined
+  const shared = entry.shared && scope ? scope.people : null
+  const settlement = entry.shared?.way.settlement ?? false
+  const base = mode.kind === 'transaction' ? mode.row : null
+  const expenseBase = mode.kind === 'expense' ? mode.row : null
 
   const value = padValue(entry.amount, ctx.minorUnits)
   const account = entry.accountId ? ctx.accounts.get(entry.accountId) : null
@@ -234,61 +383,110 @@ function EntryForm({
   const category = entry.categoryId
     ? ctx.categories.get(entry.categoryId)
     : null
-  const wantsCategory = needsCategory(entry, ctx)
+  const need = shared
+    ? sharedNeeds(entry, shared, ctx)
+    : { account: true, category: needsCategory(entry, ctx) }
+  const choice = shared ? sharedChoice(entry, shared, ctx) : null
+  const lines = shared ? sharedLines(entry, shared, ctx) : []
   const money = (v: number) => formatAmount(v, ctx.minorUnits)
 
   async function save() {
-    const problem = entryProblem(entry, ctx)
-    if (problem) {
-      setShown(problem)
+    const found = shared
+      ? sharedProblem(entry, shared, ctx, expenseBase)
+      : entryProblem(entry, ctx, base)
+    if (found) {
+      setShown(found)
       // What is missing is picked next.
       if (
-        problem.field === 'payee' ||
-        problem.field === 'category' ||
-        problem.field === 'account' ||
-        problem.field === 'date'
+        found.field === 'payee' ||
+        found.field === 'category' ||
+        found.field === 'account' ||
+        found.field === 'date' ||
+        found.field === 'split'
       )
-        setPicker(problem.field)
+        setPicker(found.field)
       return
     }
-    const input = entryInput(entry, ctx)
-    if (!input) return
     setSaving(true)
     try {
-      const { data, error, response } = await api.POST(
-        '/budgets/{budgetId}/transactions/batch',
-        {
-          params: { path: { budgetId: budget.id } },
-          body: { upserts: [input], deletes: [] },
-        },
-      )
-      if (response.status === 422 && error && 'errors' in error) {
-        const p = error.errors.at(0)
-        setShown({
-          field: null,
-          message: p ? (problemMessages[p.code] ?? p.message) : '無法儲存',
-        })
+      const error = shared ? await saveExpense(shared) : await saveTransaction()
+      if (error) {
+        setShown({ field: null, message: error })
         return
       }
-      if (!data) {
-        setShown({ field: null, message: apiErrorMessage(error) })
-        return
+      if (mode.kind === 'new') {
+        writeStored(draftKey(budget.id), null)
+        if (entry.accountId)
+          writeStored(lastAccountKey(budget.id), entry.accountId)
       }
-      writeStored(draftKey(budget.id), null)
-      if (entry.accountId)
-        writeStored(lastAccountKey(budget.id), entry.accountId)
-      void ledgerChanged(queryClient, budget.id)
+      await afterSave(queryClient, budget.id, Boolean(shared))
       const what = other
         ? `${entry.direction === 'out' ? '轉帳到' : '從'}${other.name}${entry.direction === 'out' ? '' : '轉入'}`
-        : entry.payee.trim() || category?.name || '一筆交易'
+        : entry.payee.trim() ||
+          entry.note.trim() ||
+          category?.name ||
+          '一筆交易'
+      const sign = shared ? '' : entry.direction === 'out' ? '−' : '+'
       onSaved(
-        `已記下：${what} ${entry.direction === 'out' ? '−' : '+'}${money(value ?? 0)}`,
+        `${base || expenseBase ? '已修改' : '已記下'}：${what} ${sign}${money(value ?? 0)}`,
       )
     } catch {
       setShown({
         field: null,
-        message: '無法連線至伺服器；這筆仍保留在草稿裡',
+        message:
+          mode.kind === 'new'
+            ? '無法連線至伺服器；這筆仍保留在草稿裡'
+            : '無法連線至伺服器，請稍後再試',
       })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  /** Saves through the register's batch; an error message, or null. */
+  async function saveTransaction(): Promise<string | null> {
+    const input = entryInput(entry, ctx, base)
+    if (!input) return '無法儲存'
+    const { data, error, response } = await api.POST(
+      '/budgets/{budgetId}/transactions/batch',
+      {
+        params: { path: { budgetId: budget.id } },
+        body: { upserts: [input], deletes: [] },
+      },
+    )
+    if (response.status === 422 && error && 'errors' in error) {
+      const p = error.errors.at(0)
+      return p ? (problemMessages[p.code] ?? p.message) : '無法儲存'
+    }
+    return data ? null : apiErrorMessage(error)
+  }
+
+  /** Saves through the friend's or group's expenses batch. */
+  async function saveExpense(people: People): Promise<string | null> {
+    if (!entry.shared) return '無法儲存'
+    const input = sharedInput(entry, people, ctx, expenseBase)
+    if (!input) return '無法儲存'
+    return expenseBatch(entry.shared.scope, { upserts: [input], deletes: [] })
+  }
+
+  async function remove() {
+    setSaving(true)
+    try {
+      const error =
+        mode.kind === 'expense' && mode.row
+          ? await expenseBatch(mode.scope.scope, {
+              upserts: [],
+              deletes: [mode.row.id],
+            })
+          : await deleteTransaction(budget.id, entry.id)
+      if (error) {
+        setShown({ field: null, message: error })
+        return
+      }
+      await afterSave(queryClient, budget.id, mode.kind === 'expense')
+      onSaved('已刪除')
+    } catch {
+      setShown({ field: null, message: '無法連線至伺服器，請稍後再試' })
     } finally {
       setSaving(false)
     }
@@ -303,8 +501,9 @@ function EntryForm({
       hint: p.lastCategoryId
         ? ctx.categories.get(p.lastCategoryId)?.path
         : undefined,
-      group: query ? undefined : '收付款對象',
+      group: query || shared ? undefined : '收付款對象',
     }))
+    if (shared) return named
     const transfers = rank(
       entryAccounts(ctx).filter((a) => a.id !== entry.accountId),
       query,
@@ -328,74 +527,120 @@ function EntryForm({
 
   function accountOptions(query: string): Array<PickerOption> {
     const balances = new Map(accounts.map((a) => [a.id, a.balance]))
-    return rank(entryAccounts(ctx), query, (a) => a.name).map((a) => ({
+    // A shared expense is paid from the budget's own money.
+    const usable = entryAccounts(ctx).filter((a) => !shared || a.onBudget)
+    return rank(usable, query, (a) => a.name).map((a) => ({
       id: a.id,
       label: a.name,
       hint: money(balances.get(a.id) ?? 0),
-      group: query ? undefined : a.onBudget ? '預算內' : '預算外',
+      group: query || shared ? undefined : a.onBudget ? '預算內' : '預算外',
     }))
   }
 
+  function scopeOptions(query: string): Array<PickerOption> {
+    const all: Array<PickerOption> = [
+      ...(mode.kind === 'new'
+        ? [{ id: 'none', label: '不分帳，只記我自己的' }]
+        : []),
+      ...scopes.map((s) => ({
+        id: `${s.scope.kind}:${s.scope.id}`,
+        label: s.name,
+        hint:
+          s.scope.kind === 'group'
+            ? `${s.people.members.length} 人`
+            : undefined,
+        group: query ? undefined : s.scope.kind === 'group' ? '群組' : '朋友',
+      })),
+    ]
+    return query ? rank(all, query, (o) => o.label) : all
+  }
+
+  function pickScope(id: string) {
+    if (id === 'none') return change(unshare(entry))
+    const s = scopes.find((x) => `${x.scope.kind}:${x.scope.id}` === id)
+    if (s) change(shareWith(entry, s.scope, s.people, ctx))
+  }
+
   const flagged = (field: EntryField) => shown?.field === field
+  const linePick = isLinePick(picker) ? picker : null
+  const lineView = linePick
+    ? lines.find((l) => l.member === linePick.member)
+    : undefined
+  // Percentages and share counts are numbers, not money.
+  const lineWeights =
+    linePick?.field === 'part' && entry.shared?.way.method !== 'exact'
+  const canDelete =
+    (mode.kind === 'transaction' && mode.row.base !== null) ||
+    (mode.kind === 'expense' && mode.row !== null)
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* Close (the draft stays), the direction, save. */}
+      {/* Close, the direction (or 分帳), save. */}
       <div className="flex h-14 shrink-0 items-center gap-2 px-2">
         <Button variant="ghost" size="icon" onClick={onClose} aria-label="關閉">
           <XIcon />
         </Button>
-        <div
-          role="radiogroup"
-          aria-label="收支"
-          className="mx-auto flex rounded-lg bg-muted p-0.5 text-sm"
-        >
-          {(['out', 'in'] as const).map((d) => (
-            <button
-              key={d}
-              type="button"
-              role="radio"
-              aria-checked={entry.direction === d}
-              onClick={() => change({ ...entry, direction: d })}
-              className={cn(
-                'rounded-md px-5 py-1.5 text-muted-foreground',
-                entry.direction === d &&
-                  'bg-background font-medium text-foreground shadow-sm',
-              )}
-            >
-              {directionLabel(d, Boolean(other))}
-            </button>
-          ))}
-        </div>
+        {shared ? (
+          <span className="mx-auto text-sm font-medium">
+            {settlement ? '還款' : `和${scope?.name ?? ''}分帳`}
+          </span>
+        ) : (
+          <div
+            role="radiogroup"
+            aria-label="收支"
+            className="mx-auto flex rounded-lg bg-muted p-0.5 text-sm"
+          >
+            {(['out', 'in'] as const).map((d) => (
+              <button
+                key={d}
+                type="button"
+                role="radio"
+                aria-checked={entry.direction === d}
+                onClick={() => change({ ...entry, direction: d })}
+                className={cn(
+                  'rounded-md px-5 py-1.5 text-muted-foreground',
+                  entry.direction === d &&
+                    'bg-background font-medium text-foreground shadow-sm',
+                )}
+              >
+                {directionLabel(d, Boolean(other))}
+              </button>
+            ))}
+          </div>
+        )}
         <Button onClick={save} disabled={saving} className="min-w-16">
           {saving ? '儲存中' : '儲存'}
         </Button>
       </div>
 
       {/* The amount, large; a sum shows what was typed above it. */}
-      <div className="flex min-h-24 flex-1 flex-col items-end justify-center px-5">
+      <div className="flex h-28 shrink-0 flex-col items-end justify-center px-5">
         <div className="h-5 font-mono text-sm text-muted-foreground">
           {isExpression(entry.amount) && showExpression(entry.amount)}
         </div>
         <div
           aria-live="polite"
           className={cn(
-            'amount truncate text-5xl leading-tight',
+            'amount max-w-full truncate text-5xl leading-tight',
             value === null && 'text-muted-foreground/50',
-            entry.direction === 'in' && value !== null && 'text-positive',
+            !shared &&
+              entry.direction === 'in' &&
+              value !== null &&
+              'text-positive',
             flagged('amount') && 'text-destructive',
           )}
         >
           {value === null
             ? '0'
-            : `${entry.direction === 'in' ? '+' : ''}${money(value)}`}
+            : `${!shared && entry.direction === 'in' ? '+' : ''}${money(value)}`}
         </div>
-        <div className="mt-1 min-h-5 text-sm">
+        <div className="mt-1 min-h-5 text-right text-sm">
           {shown ? (
             <span className="text-destructive" role="alert">
               {shown.message}
             </span>
           ) : (
+            mode.kind === 'new' &&
             !isBlankEntry(entry) && (
               <button
                 type="button"
@@ -411,44 +656,105 @@ function EntryForm({
         </div>
       </div>
 
-      <ul className="shrink-0 border-t border-rule">
-        <FieldRow
-          icon={other ? <ArrowLeftRightIcon /> : <StoreIcon />}
-          label={other ? '轉帳' : '收付款對象'}
-          flagged={flagged('payee')}
-          onClick={() => setPicker('payee')}
-        >
-          {other ? (
-            `${entry.direction === 'out' ? '到' : '從'} ${other.name}`
-          ) : entry.payee ? (
-            entry.payee
-          ) : (
-            <Placeholder>選擇或輸入</Placeholder>
-          )}
-        </FieldRow>
-        <FieldRow
-          icon={<TagIcon />}
-          label="類別"
-          flagged={flagged('category')}
-          disabled={!wantsCategory}
-          onClick={() => setPicker('category')}
-        >
-          {!wantsCategory ? (
-            <Placeholder>不需要</Placeholder>
-          ) : category ? (
-            category.path
-          ) : (
-            <Placeholder>選擇</Placeholder>
-          )}
-        </FieldRow>
-        <FieldRow
-          icon={<LandmarkIcon />}
-          label="帳戶"
-          flagged={flagged('account')}
-          onClick={() => setPicker('account')}
-        >
-          {account ? account.name : <Placeholder>選擇</Placeholder>}
-        </FieldRow>
+      <ul className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-t border-rule">
+        {scopes.length > 0 && (
+          <FieldRow
+            icon={<UsersIcon />}
+            label="和朋友分"
+            disabled={mode.kind !== 'new'}
+            onClick={() => setPicker('scope')}
+          >
+            {scope ? scope.name : <Placeholder>不分帳</Placeholder>}
+          </FieldRow>
+        )}
+        {shared && choice && (
+          <FieldRow
+            icon={<HandCoinsIcon />}
+            label="誰付・怎麼分"
+            flagged={flagged('split')}
+            onClick={() => setPicker('split')}
+          >
+            {choice.text}
+          </FieldRow>
+        )}
+        {shared &&
+          lines.map((l) => (
+            <li
+              key={l.member}
+              className="flex h-11 items-center gap-2 border-b border-rule pr-4 pl-11 text-sm"
+            >
+              <span className="min-w-0 flex-1 truncate">{l.name}</span>
+              {l.showPaid && (
+                <LineCell
+                  label="付了"
+                  value={l.paid}
+                  hint={l.paidHint}
+                  onClick={() => setPicker({ member: l.member, field: 'paid' })}
+                />
+              )}
+              <LineCell
+                label={partToggles(entry) ? '' : l.partHint}
+                value={l.part}
+                hint={l.partHint}
+                strong={partToggles(entry) && l.part === '分'}
+                onClick={() =>
+                  partToggles(entry)
+                    ? change(setLine(entry, shared, ctx, l.member, 'part', ''))
+                    : setPicker({ member: l.member, field: 'part' })
+                }
+              />
+              {l.showShare && l.share && (
+                <span className="amount w-16 text-right text-muted-foreground">
+                  {l.share}
+                </span>
+              )}
+            </li>
+          ))}
+        {!settlement && (
+          <FieldRow
+            icon={other ? <ArrowLeftRightIcon /> : <StoreIcon />}
+            label={other ? '轉帳' : '收付款對象'}
+            flagged={flagged('payee')}
+            onClick={() => setPicker('payee')}
+          >
+            {other ? (
+              `${entry.direction === 'out' ? '到' : '從'} ${other.name}`
+            ) : entry.payee ? (
+              entry.payee
+            ) : (
+              <Placeholder>
+                {shared ? '選擇或輸入（可留空）' : '選擇或輸入'}
+              </Placeholder>
+            )}
+          </FieldRow>
+        )}
+        {(need.category || !shared) && (
+          <FieldRow
+            icon={<TagIcon />}
+            label={shared ? '我的份類別' : '類別'}
+            flagged={flagged('category')}
+            disabled={!need.category}
+            onClick={() => setPicker('category')}
+          >
+            {!need.category ? (
+              <Placeholder>不需要</Placeholder>
+            ) : category ? (
+              category.path
+            ) : (
+              <Placeholder>選擇</Placeholder>
+            )}
+          </FieldRow>
+        )}
+        {need.account && (
+          <FieldRow
+            icon={<LandmarkIcon />}
+            label="帳戶"
+            flagged={flagged('account')}
+            onClick={() => setPicker('account')}
+          >
+            {account ? account.name : <Placeholder>選擇</Placeholder>}
+          </FieldRow>
+        )}
         <FieldRow
           icon={<CalendarIcon />}
           label="日期"
@@ -459,11 +765,26 @@ function EntryForm({
         </FieldRow>
         <FieldRow
           icon={<StickyNoteIcon />}
-          label="備註"
+          label={shared ? '說明' : '備註'}
           onClick={() => setPicker('note')}
         >
-          {entry.note || <Placeholder>可留空</Placeholder>}
+          {entry.note || (
+            <Placeholder>{shared ? '例如：晚餐' : '可留空'}</Placeholder>
+          )}
         </FieldRow>
+        {canDelete && (
+          <li className="p-4">
+            <Button
+              variant="ghost"
+              className="w-full text-destructive"
+              disabled={saving}
+              onClick={remove}
+            >
+              <Trash2Icon />
+              {mode.kind === 'expense' ? '刪除這筆分帳' : '刪除這筆交易'}
+            </Button>
+          </li>
+        )}
       </ul>
 
       <NumberPad
@@ -478,6 +799,69 @@ function EntryForm({
       />
 
       <PickerSheet
+        open={picker === 'scope'}
+        onOpenChange={(o) => setPicker(o ? 'scope' : null)}
+        title="和誰分"
+        selected={
+          entry.shared
+            ? `${entry.shared.scope.kind}:${entry.shared.scope.id}`
+            : 'none'
+        }
+        options={scopeOptions}
+        onPick={pickScope}
+      />
+      {shared && choice && (
+        <PickerSheet
+          open={picker === 'split'}
+          onOpenChange={(o) => setPicker(o ? 'split' : null)}
+          title="誰付・怎麼分"
+          selected={choice.text}
+          options={(q) =>
+            rank(choice.options, q, (t) => t).map((t) => ({ id: t, label: t }))
+          }
+          onPick={(text) => change(chooseWay(entry, shared, ctx, text))}
+        />
+      )}
+      {shared && (
+        <PadSheet
+          // Opened afresh for each member and value.
+          key={linePick ? `${linePick.member}:${linePick.field}` : 'closed'}
+          open={linePick !== null}
+          onOpenChange={(o) => {
+            if (!o) setPicker(null)
+          }}
+          title={
+            linePick && lineView
+              ? linePick.field === 'paid'
+                ? `${lineView.name}付了`
+                : `${lineView.name}的份（${lineView.partHint}）`
+              : ''
+          }
+          initial={
+            linePick && lineView
+              ? (linePick.field === 'paid' ? lineView.paid : lineView.part)
+                  .replaceAll(',', '')
+                  .replace(/%$/, '')
+              : ''
+          }
+          minorUnits={lineWeights ? 2 : ctx.minorUnits}
+          operators={!lineWeights}
+          onDone={(text) => {
+            if (linePick)
+              change(
+                setLine(
+                  entry,
+                  shared,
+                  ctx,
+                  linePick.member,
+                  linePick.field,
+                  text,
+                ),
+              )
+          }}
+        />
+      )}
+      <PickerSheet
         open={picker === 'payee'}
         onOpenChange={(o) => setPicker(o ? 'payee' : null)}
         title="收付款對象"
@@ -490,7 +874,7 @@ function EntryForm({
         }
         options={payeeOptions}
         autoFocus
-        searchPlaceholder="輸入名稱或轉帳的帳戶"
+        searchPlaceholder={shared ? '輸入名稱' : '輸入名稱或轉帳的帳戶'}
         onPick={(id) =>
           change(
             id.startsWith('a:')
@@ -528,6 +912,7 @@ function EntryForm({
         // Opened afresh each time, from the note as it is.
         key={picker === 'note' ? 'open' : 'closed'}
         open={picker === 'note'}
+        title={shared ? '說明' : '備註'}
         onOpenChange={(o) => setPicker(o ? 'note' : null)}
         value={entry.note}
         onDone={(note) => change({ ...entry, note })}
@@ -536,13 +921,86 @@ function EntryForm({
   )
 }
 
+/** Sends one change to a friend's or group's expenses batch; an error message, or null. */
+export async function expenseBatch(
+  scope: ShareScope,
+  body: { upserts: Array<SharedExpenseInput>; deletes: Array<string> },
+): Promise<string | null> {
+  const { data, error, response } =
+    scope.kind === 'friend'
+      ? await api.POST('/friends/{friendId}/expenses/batch', {
+          params: { path: { friendId: scope.id } },
+          body,
+        })
+      : await api.POST('/groups/{groupId}/expenses/batch', {
+          params: { path: { groupId: scope.id } },
+          body,
+        })
+  if (response.status === 422 && error && 'errors' in error) {
+    const p = error.errors.at(0)
+    if (!p) return '無法儲存'
+    return splitProblemMessages[p.code] ?? knownOr(p.code, p.message)
+  }
+  return data ? null : apiErrorMessage(error)
+}
+
+function knownOr(code: string, fallback: string): string {
+  const known = errorCodeMessage(code)
+  return known === '發生未知錯誤' ? fallback : known
+}
+
+/** Deletes one transaction through the register's batch; an error message, or null. */
+export async function deleteTransaction(
+  budgetId: string,
+  id: string,
+): Promise<string | null> {
+  const { data, error, response } = await api.POST(
+    '/budgets/{budgetId}/transactions/batch',
+    {
+      params: { path: { budgetId } },
+      body: { upserts: [], deletes: [id] },
+    },
+  )
+  if (response.status === 422 && error && 'errors' in error) {
+    const p = error.errors.at(0)
+    return p ? (problemMessages[p.code] ?? p.message) : '無法刪除'
+  }
+  return data ? null : apiErrorMessage(error)
+}
+
+/**
+ * What a save changes is reloaded: the budget's ledger, and with a shared
+ * expense the friends', groups' and their expenses' pages.
+ */
+export async function afterSave(
+  queryClient: QueryClient,
+  budgetId: string,
+  shared: boolean,
+): Promise<void> {
+  await Promise.all([
+    ledgerChanged(queryClient, budgetId),
+    ...(shared
+      ? [
+          queryClient.invalidateQueries({ queryKey: friendsQuery.queryKey }),
+          queryClient.invalidateQueries({ queryKey: groupsQuery.queryKey }),
+          queryClient.invalidateQueries({
+            queryKey: ['get', '/friends/{friendId}/expenses'],
+          }),
+          queryClient.invalidateQueries({
+            queryKey: ['get', '/groups/{groupId}/expenses'],
+          }),
+        ]
+      : []),
+  ])
+}
+
 function directionLabel(d: 'out' | 'in', transfer: boolean): string {
   if (transfer) return d === 'out' ? '轉出' : '轉入'
   return d === 'out' ? '支出' : '收入'
 }
 
 /** `今天`, `昨天`, `前天`, else the date as every date reads, with its weekday. */
-function dayLabel(date: string, today: string): string {
+export function dayLabel(date: string, today: string): string {
   const day = (iso: string) => {
     const [y, m, d] = iso.split('-').map(Number)
     return new Date(y, m - 1, d)
@@ -598,13 +1056,111 @@ function FieldRow({
         >
           {icon}
         </span>
-        <span className="w-20 shrink-0 text-sm text-muted-foreground">
+        <span className="w-24 shrink-0 text-sm text-muted-foreground">
           {label}
         </span>
         <span className="min-w-0 flex-1 truncate text-right">{children}</span>
         <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" />
       </button>
     </li>
+  )
+}
+
+/** One value of a member line: tapped to type it, or to switch it. */
+function LineCell({
+  label,
+  value,
+  hint,
+  strong,
+  onClick,
+}: {
+  label: string
+  value: string
+  hint: string
+  strong?: boolean
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        'flex h-8 min-w-16 items-center justify-end gap-1 rounded-md border border-input px-2 active:bg-accent',
+        strong && 'border-kraft bg-kraft/15',
+      )}
+    >
+      {label && value && (
+        <span className="text-xs text-muted-foreground">{label}</span>
+      )}
+      {value ? (
+        <span className="amount">{value}</span>
+      ) : (
+        <span className="text-muted-foreground">{hint || '—'}</span>
+      )}
+    </button>
+  )
+}
+
+/** A member's part or payment, typed on a number pad of its own. */
+function PadSheet({
+  open,
+  onOpenChange,
+  title,
+  initial,
+  minorUnits,
+  operators,
+  onDone,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  title: string
+  initial: string
+  minorUnits: number
+  operators: boolean
+  onDone: (text: string) => void
+}) {
+  const [text, setText] = useState(initial)
+  function press(key: PadKey) {
+    if (!operators && ['+', '-', '*', '/'].includes(key)) return
+    setText((t) => pressPad(t, key, minorUnits))
+  }
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent
+        side="bottom"
+        showCloseButton={false}
+        onOpenAutoFocus={(e) => e.preventDefault()}
+        className="gap-0 rounded-t-xl p-0 pb-[env(safe-area-inset-bottom)]"
+      >
+        <SheetHeader className="flex-row items-center justify-between">
+          <SheetTitle>{title}</SheetTitle>
+          <SheetDescription className="sr-only">
+            用數字鍵盤輸入
+          </SheetDescription>
+          <Button
+            size="sm"
+            onClick={() => {
+              onDone(text)
+              onOpenChange(false)
+            }}
+          >
+            完成
+          </Button>
+        </SheetHeader>
+        <div className="amount px-5 pb-3 text-right text-4xl">
+          {text ? (
+            showExpression(text)
+          ) : (
+            <span className="text-muted-foreground/50">0</span>
+          )}
+        </div>
+        <NumberPad
+          minorUnits={minorUnits}
+          className="border-t border-rule"
+          onKey={press}
+        />
+      </SheetContent>
+    </Sheet>
   )
 }
 
@@ -641,9 +1197,7 @@ function DateSheet({
       >
         <SheetHeader className="w-full pb-0">
           <SheetTitle>日期</SheetTitle>
-          <SheetDescription className="sr-only">
-            選擇交易的日期
-          </SheetDescription>
+          <SheetDescription className="sr-only">選擇日期</SheetDescription>
         </SheetHeader>
         <div className="flex gap-2">
           {recent.map((r) => (
@@ -675,11 +1229,13 @@ function DateSheet({
 function NoteSheet({
   open,
   onOpenChange,
+  title,
   value,
   onDone,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  title: string
   value: string
   onDone: (note: string) => void
 }) {
@@ -696,8 +1252,8 @@ function NoteSheet({
         className="gap-3 rounded-t-xl pb-[calc(1rem+env(safe-area-inset-bottom))]"
       >
         <SheetHeader className="flex-row items-center justify-between pb-0">
-          <SheetTitle>備註</SheetTitle>
-          <SheetDescription className="sr-only">交易的備註</SheetDescription>
+          <SheetTitle>{title}</SheetTitle>
+          <SheetDescription className="sr-only">{title}</SheetDescription>
           <Button size="sm" onClick={done}>
             完成
           </Button>
@@ -714,7 +1270,7 @@ function NoteSheet({
             }}
             autoFocus
             enterKeyHint="done"
-            placeholder="例如：和同事午餐"
+            placeholder={title === '說明' ? '例如：晚餐' : '例如：和同事午餐'}
             className="h-11 w-full rounded-md border border-input bg-background px-3 text-base outline-none focus-visible:border-ring"
           />
         </div>

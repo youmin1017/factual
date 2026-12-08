@@ -6,8 +6,9 @@ import {
   PlusIcon,
   UsersIcon,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { QuickEntrySheet } from '#/components/phone/quick-entry'
+import { usePhoneToast } from '#/components/phone/toast'
 import { useSidebar } from '#/components/ui/sidebar'
 import { cn } from '#/lib/utils'
 import type { Budget } from '#/lib/budget'
@@ -21,14 +22,7 @@ export function PhoneTabBar({ budget }: { budget: Budget | undefined }) {
   const path = useLocation({ select: (l) => l.pathname })
   const { setOpenMobile } = useSidebar()
   const [entering, setEntering] = useState(false)
-  const [said, setSaid] = useState<string | null>(null)
-
-  // What was saved shows for a few seconds above the bar.
-  useEffect(() => {
-    if (!said) return
-    const t = setTimeout(() => setSaid(null), 3500)
-    return () => clearTimeout(t)
-  }, [said])
+  const [toast, say] = usePhoneToast()
 
   const base = budget ? `/b/${budget.id}` : null
   const at = {
@@ -45,14 +39,7 @@ export function PhoneTabBar({ budget }: { budget: Budget | undefined }) {
 
   return (
     <>
-      {said && (
-        <div
-          role="status"
-          className="pointer-events-none fixed inset-x-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-40 rounded-lg border border-rule bg-popover px-4 py-2.5 text-sm shadow-lg"
-        >
-          {said}
-        </div>
-      )}
+      {toast}
       <nav
         aria-label="主選單"
         className="flex h-[calc(3.5rem+env(safe-area-inset-bottom))] shrink-0 items-stretch border-t border-rule bg-background pb-[env(safe-area-inset-bottom)]"
@@ -107,7 +94,7 @@ export function PhoneTabBar({ budget }: { budget: Budget | undefined }) {
           budget={budget}
           open={entering}
           onOpenChange={setEntering}
-          onSaved={setSaid}
+          onSaved={(message) => say(message)}
         />
       )}
     </>

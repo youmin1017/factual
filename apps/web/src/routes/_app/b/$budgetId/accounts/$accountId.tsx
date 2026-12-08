@@ -4,7 +4,9 @@ import { useState } from 'react'
 import { Amount } from '#/components/amount'
 import { StatementSummary } from '#/components/cards/statement-summary'
 import { LoanSummary } from '#/components/loans/loan-summary'
+import { PhoneRegister } from '#/components/phone/phone-register'
 import { RegisterGrid } from '#/components/register/register-grid'
+import { useIsMobile } from '#/hooks/use-mobile'
 import { api } from '#/lib/api'
 import { apiErrorMessage } from '#/lib/apiError'
 import {
@@ -101,6 +103,8 @@ function RegisterPage() {
     enabled: isCard,
   })
   const keymap = useKeymap()
+  // Below 768px the register is cards (ADR-156, ADR-181).
+  const phone = useIsMobile()
   /** Bumped when the loan's terms or alignment changed its register. */
   const [stamp, setStamp] = useState(0)
 
@@ -144,6 +148,27 @@ function RegisterPage() {
     key: viewKey,
     accounts: members.map((a) => a.id),
     multi: group !== null,
+  }
+
+  if (phone) {
+    return (
+      <PhoneRegister
+        budget={budget}
+        viewKey={viewKey}
+        title={group ? group.title : (account?.name ?? '')}
+        accounts={accounts.data}
+        shown={view.accounts}
+        ctx={ctx}
+        transactions={register.data}
+        withPlan={
+          new Set(
+            (schedules.data ?? []).flatMap((sc) =>
+              sc.installmentOf ? [sc.installmentOf] : [],
+            ),
+          )
+        }
+      />
+    )
   }
 
   async function reload(): Promise<RegisterData> {

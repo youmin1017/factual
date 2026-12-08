@@ -10,9 +10,11 @@ import { useEffect, useRef, useState } from 'react'
 import { Amount } from '#/components/amount'
 import { BudgetGrid } from '#/components/budget/budget-grid'
 import { useBudgetEdits } from '#/components/budget/category-api'
+import { PhoneBudget } from '#/components/phone/phone-budget'
 import { Button } from '#/components/ui/button'
 import { Label } from '#/components/ui/label'
 import { Switch } from '#/components/ui/switch'
+import { useIsMobile } from '#/hooks/use-mobile'
 import { apiErrorMessage } from '#/lib/apiError'
 import {
   accountsQuery,
@@ -123,6 +125,8 @@ function BudgetPage() {
   // Every change waits in the page's buffer until :w (ADR-109).
   const edits = useBudgetEdits(budget.id, categories.data ?? NO_CATEGORIES)
   const [showArchived, setShowArchived] = useState(false)
+  // Below 768px the budget is a list (ADR-156, ADR-181).
+  const phone = useIsMobile()
 
   function choose(n: number) {
     setChosen(n)
@@ -131,6 +135,21 @@ function BudgetPage() {
     } catch {
       // Not kept; the page still shows what was chosen.
     }
+  }
+
+  if (phone) {
+    return (
+      <PhoneBudget
+        budget={budget}
+        month={first}
+        thisMonth={thisMonth}
+        onMonth={(next) =>
+          void navigate({
+            search: { month: next === thisMonth ? undefined : next },
+          })
+        }
+      />
+    )
   }
 
   const failed = [categories, accounts, summary, ...monthData].find(

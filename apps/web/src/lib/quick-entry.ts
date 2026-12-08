@@ -6,6 +6,7 @@
  * one, so the phone never has a rule of its own. Tested with plain node
  * (`quick-entry.test.ts`).
  */
+import { amountInputValue } from './money.ts'
 import {
   evalAmount,
   lineCategoryMode,
@@ -15,6 +16,7 @@ import {
   toInput,
   validateRow,
 } from './register.ts'
+import type { SharedPart } from './quick-split.ts'
 import type {
   AccountRef,
   CategoryRef,
@@ -38,7 +40,10 @@ export interface QuickEntry {
   accountId: string | null
   /** ISO date, yyyy-mm-dd. */
   date: string
+  /** 備註; for a shared expense its 說明. */
   note: string
+  /** 和朋友分: a shared expense with a friend or a group (`quick-split.ts`). */
+  shared?: SharedPart | null
 }
 
 export function newEntry(
@@ -66,7 +71,8 @@ export function isBlankEntry(e: QuickEntry): boolean {
     !e.payee.trim() &&
     !e.transferTo &&
     !e.categoryId &&
-    !e.note.trim()
+    !e.note.trim() &&
+    !e.shared
   )
 }
 
@@ -299,21 +305,135 @@ export function chooseAccount(
 
 // ---------- saving
 
-/** The register row the entry stands for; null without an account or amount. */
-export function entryRow(e: QuickEntry, ctx: Context): Row | null {
+/**
+ * The register row the entry stands for; null without an account or amount.
+ * With `base`, the saved row it changes (ADR-180): the row keeps its id,
+ * cleared state and the transaction it was, as an edit in the register does,
+ * and another date puts it after that day's ordered ones (ADR-178).
+ */
+export function entryRow(
+  e: QuickEntry,
+  ctx: Context,
+  base: Row | null = null,
+): Row | null {
   const value = padValue(e.amount, ctx.minorUnits)
   if (e.accountId === null || value === null) return null
-  return {
-    ...newRow(e.id, e.date, e.accountId),
+  const fields = {
+    date: e.date,
+    accountId: e.accountId,
     payee: e.transferTo ? '' : e.payee.trim(),
     transferTo: e.transferTo,
     note: e.note.trim(),
     categoryId: needsCategory(e, ctx) ? e.categoryId : null,
     amount: e.direction === 'out' ? -value : value,
   }
+  if (!base) return { ...newRow(e.id, e.date, e.accountId), ...fields }
+  return {
+    ...base,
+    ...fields,
+    dayOrder: e.date === base.date ? base.dayOrder : null,
+  }
 }
 
-export type EntryField = 'amount' | 'payee' | 'category' | 'account' | 'date'
+/** The entry a saved row is changed in on the phone. */
+export function entryFromRow(row: Row, minorUnits: number): QuickEntry {
+  return {
+    id: row.id,
+    direction: row.amount < 0 ? 'out' : 'in',
+    amount:
+      row.amount === 0
+        ? ''
+        : amountInputValue(Math.abs(row.amount), minorUnits),
+    payee: row.payee,
+    transferTo: row.transferTo,
+    categoryId: row.categoryId,
+    accountId: row.accountId,
+    date: row.date,
+    note: row.note,
+  }
+}
+
+/**
+ * Why a saved row cannot be changed in the phone's form, or null: splits,
+ * opening balances and adjustments, a split written from another account,
+ * instalment purchases (`withPlan`: ids of purchases with a plan, ADR-171)
+ * and what splitting keeps are changed on a desktop or the splitting pages.
+ * Swiping to clear or delete is checked again on its own.
+ */
+export function phoneLocked(
+  row: Row,
+  ctx: Context,
+  withPlan: ReadonlySet<string>,
+): string | null {
+  if (row.planned) return '預定的交易請到排程頁修改'
+  if (row.base?.sharedExpenseId) return '分帳產生的交易請到分帳頁修改'
+  if (row.base?.entries.some((x) => ctx.accounts.get(x.accountId)?.splitting))
+    return '朋友、群組和待確認付款帳戶只隨分帳變動，請到分帳頁修改'
+  if (row.splits) return '拆分的交易請在電腦上修改'
+  if (row.locked === 'opening')
+    return isAnchorRow(row) && !row.base?.isOpening
+      ? '餘額調整請在電腦上修改'
+      : '期初餘額請在電腦上修改'
+  if (row.locked === 'foreign') return '這筆交易從其他帳戶拆分，請在電腦上修改'
+  if (withPlan.has(row.id)) return '分期的交易請在電腦上修改'
+  return null
+}
+
+function isAnchorRow(row: Row): boolean {
+  return Boolean(row.anchor)
+}
+
+/** A swipe's change of a row's cleared state; a string says why it cannot. */
+export function toggleCleared(row: Row): Row | string {
+  if (row.cleared === 'reconciled') return '已對帳的交易不能改核對狀態'
+  return {
+    ...row,
+    cleared: row.cleared === 'cleared' ? 'uncleared' : 'cleared',
+  }
+}
+
+/**
+ * The cards of a register on the phone: one per transaction, newest first.
+ * A register of several accounts has a transfer on both; its card is the
+ * side money left, else the first.
+ */
+export function cardRows(rows: Array<Row>): Array<Row> {
+  const byId = new Map<string, Row>()
+  for (const r of rows) {
+    const kept = byId.get(r.id)
+    if (!kept || (kept.amount >= 0 && r.amount < 0)) byId.set(r.id, r)
+  }
+  const kept = new Set(byId.values())
+  return rows.filter((r) => kept.has(r))
+}
+
+export interface CardDay {
+  date: string
+  rows: Array<Row>
+  /** What the day's cards add up to. */
+  total: number
+}
+
+/** Cards grouped by day, in the order given (newest first). */
+export function cardDays(rows: Array<Row>): Array<CardDay> {
+  const out: Array<CardDay> = []
+  for (const r of rows) {
+    const last = out.at(-1)
+    if (last && last.date === r.date) {
+      last.rows.push(r)
+      last.total += r.amount
+    } else out.push({ date: r.date, rows: [r], total: r.amount })
+  }
+  return out
+}
+
+export type EntryField =
+  | 'amount'
+  | 'payee'
+  | 'category'
+  | 'account'
+  | 'date'
+  | 'split'
 
 export interface EntryProblem {
   field: EntryField | null
@@ -321,7 +441,11 @@ export interface EntryProblem {
 }
 
 /** What keeps the entry from being saved, in the user's words; null when nothing. */
-export function entryProblem(e: QuickEntry, ctx: Context): EntryProblem | null {
+export function entryProblem(
+  e: QuickEntry,
+  ctx: Context,
+  base: Row | null = null,
+): EntryProblem | null {
   const value = padValue(e.amount, ctx.minorUnits)
   if (value === null) {
     return {
@@ -331,7 +455,7 @@ export function entryProblem(e: QuickEntry, ctx: Context): EntryProblem | null {
   }
   if (value <= 0) return { field: 'amount', message: '金額要大於 0' }
   if (e.accountId === null) return { field: 'account', message: '請選帳戶' }
-  const row = entryRow(e, ctx)
+  const row = entryRow(e, ctx, base)
   if (!row) return { field: 'amount', message: '請輸入金額' }
   const problem = validateRow(row, ctx)
   if (problem) {
@@ -356,9 +480,10 @@ export function entryProblem(e: QuickEntry, ctx: Context): EntryProblem | null {
 export function entryInput(
   e: QuickEntry,
   ctx: Context,
+  base: Row | null = null,
 ): TransactionInput | null {
-  if (entryProblem(e, ctx)) return null
-  const row = entryRow(e, ctx)
+  if (entryProblem(e, ctx, base)) return null
+  const row = entryRow(e, ctx, base)
   return row ? toInput(row, ctx) : null
 }
 
