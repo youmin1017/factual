@@ -1,7 +1,9 @@
 import { queryOptions } from '@tanstack/react-query'
 import { $api, api } from './api'
 import { isoDate } from './register'
+import type { QueryClient } from '@tanstack/react-query'
 import type { Schemas } from './api'
+import type { AccountRef } from './register'
 
 export type Budget = Schemas['Budget']
 export type Account = Schemas['Account']
@@ -118,6 +120,60 @@ export function accountKindLabel(kind: AccountKind): string {
   if (kind === 'friend') return '朋友'
   if (kind === 'suspense') return '待確認付款'
   return accountKinds.find((k) => k.value === kind)?.label ?? kind
+}
+
+/** Every account of the budget as the register's rules see them (`AccountRef`). */
+export function accountRefs(accounts: Array<Account>): Map<string, AccountRef> {
+  return new Map(
+    accounts.map((a) => [
+      a.id,
+      {
+        id: a.id,
+        name: a.name,
+        onBudget: a.onBudget,
+        // Friend accounts move only through shared expenses (ADR-106):
+        // shown by name, never offered for an entry.
+        closed: a.closed || splittingKind(a.kind),
+        splitting: a.kind === 'friend' || a.kind === 'suspense' ? a.kind : null,
+        creditCard: a.kind === 'credit_card',
+        autopay: a.card?.autopayAccountId ?? null,
+      },
+    ]),
+  )
+}
+
+/**
+ * Marks what saving transactions changes as stale (and reloads what is
+ * shown): payees, balances, registers, what schedules post next, the
+ * budget's months, card statements and loans.
+ */
+export async function ledgerChanged(
+  queryClient: QueryClient,
+  budgetId: string,
+): Promise<void> {
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: payeesQuery(budgetId).queryKey }),
+    queryClient.invalidateQueries({
+      queryKey: accountsQuery(budgetId).queryKey,
+    }),
+    queryClient.invalidateQueries({
+      queryKey: summaryQuery(budgetId).queryKey,
+    }),
+    // A transaction is in other accounts' and groups' registers too.
+    queryClient.invalidateQueries({ queryKey: ['register', budgetId] }),
+    // Posting an occurrence moves its schedule on (ADR-085).
+    queryClient.invalidateQueries({ queryKey: ['upcoming', budgetId] }),
+    queryClient.invalidateQueries({
+      queryKey: schedulesQuery(budgetId).queryKey,
+    }),
+    queryClient.invalidateQueries({ queryKey: ['budget-month', budgetId] }),
+    // What a card's statements ask and were paid (ADR-088).
+    queryClient.invalidateQueries({
+      queryKey: ['get', '/budgets/{budgetId}/accounts/{accountId}/statements'],
+    }),
+    // What a loan owes and has paid (ADR-098).
+    queryClient.invalidateQueries({ queryKey: ['loan', budgetId] }),
+  ])
 }
 
 /** Cash and bank accounts may be tracked outside the budget; the rest are fixed (ADR-024). */

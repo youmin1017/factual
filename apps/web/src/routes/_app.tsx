@@ -24,6 +24,7 @@ import {
 import { useEffect, useState } from 'react'
 import { Logo } from '#/components/logo'
 import { NotificationBell } from '#/components/notifications'
+import { PhoneTabBar } from '#/components/phone/tab-bar'
 import { Statusline } from '#/components/statusline'
 import { ThemeMenuItems } from '#/components/theme'
 import {
@@ -52,6 +53,7 @@ import {
   useSidebar,
 } from '#/components/ui/sidebar'
 import { Wordmark } from '#/components/wordmark'
+import { useIsMobile } from '#/hooks/use-mobile'
 import { $api } from '#/lib/api'
 import { can, meQueryOptions } from '#/lib/auth'
 import {
@@ -110,6 +112,9 @@ function AppLayout() {
   const onSidebarKeyDown = useListKeys(keymap, 'sidebar')
   // Settings have their own sidebar, apart from the ledger's.
   const inSettings = matches.some((m) => m.staticData.section === '設定')
+  // Below 768px the phone's tab bar is added under the page (ADR-156,
+  // ADR-180); its 更多 opens the sidebar.
+  const phone = useIsMobile()
 
   return (
     // Keyed by the grouping so every amount, the sidebar's too, is drawn
@@ -206,6 +211,7 @@ function AppLayout() {
       </div>
 
       <Statusline username={user.username} />
+      {phone && <PhoneTabBar budget={budget} />}
     </SidebarProvider>
   )
 }
@@ -596,9 +602,10 @@ function TopBar({
 }) {
   return (
     <header className="flex h-12 shrink-0 items-center gap-1 border-b border-rule bg-background px-2 md:px-3">
+      {/* On the phone the tab bar's 更多 opens it. */}
       <SidebarTrigger
         title="開關側欄"
-        className="text-muted-foreground hover:text-foreground"
+        className="hidden text-muted-foreground hover:text-foreground md:inline-flex"
       />
       <Link
         to="/"

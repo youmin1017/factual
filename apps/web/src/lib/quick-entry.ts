@@ -1,0 +1,397 @@
+/**
+ * Quick entry on the phone (ADR-156, ADR-180): one transaction typed amount
+ * first on a number pad, its payee, category, account and date picked from
+ * lists. Pure, over the register's own rules (`register.ts`): the entry
+ * becomes a register row, checked and sent as the register checks and sends
+ * one, so the phone never has a rule of its own. Tested with plain node
+ * (`quick-entry.test.ts`).
+ */
+import {
+  evalAmount,
+  lineCategoryMode,
+  newRow,
+  rank,
+  splittingProblem,
+  toInput,
+  validateRow,
+} from './register.ts'
+import type {
+  AccountRef,
+  CategoryRef,
+  Context,
+  Row,
+  TransactionInput,
+} from './register.ts'
+
+/** Money going out of the account, or coming in. */
+export type Direction = 'out' | 'in'
+
+export interface QuickEntry {
+  id: string
+  direction: Direction
+  /** What the number pad has typed: digits, `.`, and `+ - * /`. */
+  amount: string
+  payee: string
+  /** The other account of a transfer, picked instead of a payee. */
+  transferTo: string | null
+  categoryId: string | null
+  accountId: string | null
+  /** ISO date, yyyy-mm-dd. */
+  date: string
+  note: string
+}
+
+export function newEntry(
+  id: string,
+  date: string,
+  accountId: string | null,
+): QuickEntry {
+  return {
+    id,
+    direction: 'out',
+    amount: '',
+    payee: '',
+    transferTo: null,
+    categoryId: null,
+    accountId,
+    date,
+    note: '',
+  }
+}
+
+/** Whether nothing has been put into the entry but its defaults. */
+export function isBlankEntry(e: QuickEntry): boolean {
+  return (
+    e.amount === '' &&
+    !e.payee.trim() &&
+    !e.transferTo &&
+    !e.categoryId &&
+    !e.note.trim()
+  )
+}
+
+// ---------- the number pad
+
+export type PadKey =
+  | '0'
+  | '1'
+  | '2'
+  | '3'
+  | '4'
+  | '5'
+  | '6'
+  | '7'
+  | '8'
+  | '9'
+  | '00'
+  | '.'
+  | '+'
+  | '-'
+  | '*'
+  | '/'
+  | 'back'
+  | 'clear'
+
+const OPERATORS = new Set(['+', '-', '*', '/'])
+
+/** Digits a pad expression may hold, so it stays a safe number. */
+const MAX_LENGTH = 32
+
+/** The number being typed at the end of the expression. */
+function lastNumber(text: string): string {
+  const m = /[\d.]*$/.exec(text)
+  return m ? m[0] : ''
+}
+
+/**
+ * The pad's text after a key: digits without leading zeros, at most the
+ * currency's minor digits after `.`, one operator between numbers (a second
+ * one replaces the first), `back` taking the last character off and
+ * `clear` everything.
+ */
+export function pressPad(
+  text: string,
+  key: PadKey,
+  minorUnits: number,
+): string {
+  if (key === 'clear') return ''
+  if (key === 'back') return text.slice(0, -1)
+  if (text.length >= MAX_LENGTH) return text
+  const number = lastNumber(text)
+  if (OPERATORS.has(key)) {
+    if (text === '') return text
+    const last = text.at(-1) ?? ''
+    if (OPERATORS.has(last)) return text.slice(0, -1) + key
+    // `12.` reads as 12.
+    return (last === '.' ? text.slice(0, -1) : text) + key
+  }
+  if (key === '.') {
+    if (minorUnits === 0 || number.includes('.')) return text
+    return text + (number === '' ? '0.' : '.')
+  }
+  // Digits.
+  const dot = number.indexOf('.')
+  if (dot >= 0) {
+    const room = minorUnits - (number.length - dot - 1)
+    return room > 0 ? text + key.slice(0, room) : text
+  }
+  if (key === '00' && (number === '' || number === '0')) return text
+  if (number === '0') return text.slice(0, -1) + key
+  return text + key
+}
+
+/**
+ * The amount the pad's text comes to, in minor units, an operator left at
+ * the end read as not typed yet; null while it is empty or not a number.
+ */
+export function padValue(text: string, minorUnits: number): number | null {
+  let t = text
+  while (t && (OPERATORS.has(t.at(-1) ?? '') || t.endsWith('.')))
+    t = t.slice(0, -1)
+  if (t === '') return null
+  return evalAmount(t, minorUnits)
+}
+
+/** Whether the text is a sum rather than one number. */
+export function isExpression(text: string): boolean {
+  return /\d[+\-*/]/.test(text)
+}
+
+/** The text as shown: `×` and `÷` for `*` and `/`, `−` for minus. */
+export function showExpression(text: string): string {
+  return text.replaceAll('*', '×').replaceAll('/', '÷').replaceAll('-', '−')
+}
+
+// ---------- choices
+
+/**
+ * The accounts an entry can be recorded in, in the budget's order: open
+ * ones the user keeps by hand (friend, group and suspense accounts move
+ * only through splitting, ADR-106, and come as `closed` in the refs).
+ */
+export function entryAccounts(ctx: Context): Array<AccountRef> {
+  return [...ctx.accounts.values()].filter((a) => !a.closed)
+}
+
+/**
+ * The account a new entry starts in: the one used last, while it can still
+ * be used, else the first on-budget account, else the first.
+ */
+export function defaultAccount(
+  ctx: Context,
+  last: string | null,
+): string | null {
+  const usable = entryAccounts(ctx)
+  if (last && usable.some((a) => a.id === last)) return last
+  return (usable.find((a) => a.onBudget) ?? usable.at(0))?.id ?? null
+}
+
+/** Whether the entry asks for a category (ADR-023), as the register's cell does. */
+export function needsCategory(e: QuickEntry, ctx: Context): boolean {
+  return (
+    e.accountId !== null &&
+    lineCategoryMode(e.accountId, e.transferTo, ctx) === 'required'
+  )
+}
+
+/** A category kept only where the entry still takes one. */
+function keepCategory(e: QuickEntry, ctx: Context): QuickEntry {
+  return e.accountId === null || needsCategory(e, ctx)
+    ? e
+    : { ...e, categoryId: null }
+}
+
+/**
+ * Categories to pick from, best first: those matching the query; with no
+ * query, the kind the direction usually takes (expense going out, income
+ * coming in) before the other, each in the budget's order.
+ */
+export function categoryChoices(
+  ctx: Context,
+  direction: Direction,
+  query: string,
+): Array<CategoryRef> {
+  const usable = [...ctx.categories.values()].filter(
+    (c) => !c.isSystem && !c.archived,
+  )
+  if (query.trim()) return rank(usable, query, (c) => c.path)
+  const first = direction === 'out' ? 'expense' : 'income'
+  return [
+    ...usable.filter((c) => c.kind === first),
+    ...usable.filter((c) => c.kind !== first),
+  ]
+}
+
+export interface PayeeChoice {
+  name: string
+  lastCategoryId: string | null
+  transactionCount: number
+}
+
+/**
+ * Payees to pick from: those matching the query, or with none the most
+ * used first. `fresh` is the typed name when no payee is called exactly
+ * that, to add as a new one.
+ */
+export function payeeChoices(
+  payees: Array<PayeeChoice>,
+  query: string,
+): { list: Array<PayeeChoice>; fresh: string | null } {
+  const q = query.trim()
+  if (!q) {
+    return {
+      list: payees.toSorted(
+        (a, b) =>
+          b.transactionCount - a.transactionCount ||
+          a.name.localeCompare(b.name, 'zh-Hant'),
+      ),
+      fresh: null,
+    }
+  }
+  return {
+    list: rank(payees, q, (p) => p.name),
+    fresh: payees.some((p) => p.name === q) ? null : q,
+  }
+}
+
+/**
+ * Pick a payee: the transfer goes, and a known payee fills in the category
+ * it was last used with when none is picked yet, as the register's payee
+ * cell does.
+ */
+export function choosePayee(
+  e: QuickEntry,
+  name: string,
+  payees: Array<PayeeChoice>,
+  ctx: Context,
+): QuickEntry {
+  const payee = name.trim()
+  const known = payees.find((p) => p.name === payee)
+  const next: QuickEntry = { ...e, payee, transferTo: null }
+  if (known?.lastCategoryId && !e.categoryId) {
+    const c = ctx.categories.get(known.lastCategoryId)
+    if (c && !c.archived) next.categoryId = c.id
+  }
+  return keepCategory(next, ctx)
+}
+
+/** Pick another account to transfer to, instead of a payee. */
+export function chooseTransfer(
+  e: QuickEntry,
+  accountId: string,
+  ctx: Context,
+): QuickEntry {
+  return keepCategory({ ...e, payee: '', transferTo: accountId }, ctx)
+}
+
+/**
+ * Pick the account the entry is recorded in; a transfer to that same
+ * account is dropped.
+ */
+export function chooseAccount(
+  e: QuickEntry,
+  accountId: string,
+  ctx: Context,
+): QuickEntry {
+  const transferTo = e.transferTo === accountId ? null : e.transferTo
+  return keepCategory({ ...e, accountId, transferTo }, ctx)
+}
+
+// ---------- saving
+
+/** The register row the entry stands for; null without an account or amount. */
+export function entryRow(e: QuickEntry, ctx: Context): Row | null {
+  const value = padValue(e.amount, ctx.minorUnits)
+  if (e.accountId === null || value === null) return null
+  return {
+    ...newRow(e.id, e.date, e.accountId),
+    payee: e.transferTo ? '' : e.payee.trim(),
+    transferTo: e.transferTo,
+    note: e.note.trim(),
+    categoryId: needsCategory(e, ctx) ? e.categoryId : null,
+    amount: e.direction === 'out' ? -value : value,
+  }
+}
+
+export type EntryField = 'amount' | 'payee' | 'category' | 'account' | 'date'
+
+export interface EntryProblem {
+  field: EntryField | null
+  message: string
+}
+
+/** What keeps the entry from being saved, in the user's words; null when nothing. */
+export function entryProblem(e: QuickEntry, ctx: Context): EntryProblem | null {
+  const value = padValue(e.amount, ctx.minorUnits)
+  if (value === null) {
+    return {
+      field: 'amount',
+      message: e.amount ? '看不懂這個金額' : '請輸入金額',
+    }
+  }
+  if (value <= 0) return { field: 'amount', message: '金額要大於 0' }
+  if (e.accountId === null) return { field: 'account', message: '請選帳戶' }
+  const row = entryRow(e, ctx)
+  if (!row) return { field: 'amount', message: '請輸入金額' }
+  const problem = validateRow(row, ctx)
+  if (problem) {
+    const field: EntryField | null =
+      problem.field === 'outflow' || problem.field === 'inflow'
+        ? 'amount'
+        : problem.field === 'note' || problem.field === 'cleared'
+          ? null
+          : problem.field
+    // The row's words are the register's; the phone has no 帳戶 column.
+    return {
+      field,
+      message:
+        field === 'category' && !e.transferTo ? '請選類別' : problem.message,
+    }
+  }
+  const kept = splittingProblem(row, ctx)
+  return kept ? { field: null, message: kept } : null
+}
+
+/** What the batch endpoint is sent for the entry; null while it has a problem. */
+export function entryInput(
+  e: QuickEntry,
+  ctx: Context,
+): TransactionInput | null {
+  if (entryProblem(e, ctx)) return null
+  const row = entryRow(e, ctx)
+  return row ? toInput(row, ctx) : null
+}
+
+// ---------- the draft (ADR-043)
+
+const DRAFT_VERSION = 1
+
+/** A half-filled entry kept in localStorage, read back; null when not one. */
+export function readEntryDraft(raw: string | null): QuickEntry | null {
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as {
+      version?: unknown
+      entry?: Partial<Record<keyof QuickEntry, unknown>>
+    }
+    const e = parsed.entry
+    if (
+      parsed.version !== DRAFT_VERSION ||
+      !e ||
+      typeof e.id !== 'string' ||
+      (e.direction !== 'out' && e.direction !== 'in') ||
+      typeof e.amount !== 'string' ||
+      typeof e.payee !== 'string' ||
+      typeof e.note !== 'string' ||
+      typeof e.date !== 'string'
+    )
+      return null
+    return e as QuickEntry
+  } catch {
+    return null
+  }
+}
+
+export function entryDraft(e: QuickEntry): string {
+  return JSON.stringify({ version: DRAFT_VERSION, entry: e })
+}

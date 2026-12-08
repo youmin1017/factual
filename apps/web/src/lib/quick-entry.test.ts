@@ -1,0 +1,276 @@
+// Run with `pnpm test`; dependency-free like register.test.ts.
+import assert from 'node:assert/strict'
+import {
+  categoryChoices,
+  chooseAccount,
+  choosePayee,
+  chooseTransfer,
+  defaultAccount,
+  entryDraft,
+  entryInput,
+  entryProblem,
+  entryRow,
+  isBlankEntry,
+  isExpression,
+  needsCategory,
+  newEntry,
+  padValue,
+  payeeChoices,
+  pressPad,
+  readEntryDraft,
+  showExpression,
+} from './quick-entry.ts'
+import type { PadKey, QuickEntry } from './quick-entry.ts'
+import type { CategoryRef, Context } from './register.ts'
+
+// ---------- the number pad
+const type = (keys: Array<PadKey>, minorUnits = 0) =>
+  keys.reduce((text, k) => pressPad(text, k, minorUnits), '')
+
+assert.equal(type(['1', '2', '0']), '120')
+assert.equal(type(['0', '0', '5']), '5', 'no leading zeros')
+assert.equal(type(['00', '5']), '5', '00 does not start a number')
+assert.equal(type(['1', '00']), '100')
+assert.equal(type(['.', '5']), '5', 'no decimals in a currency without them')
+assert.equal(type(['.', '5'], 2), '0.5')
+assert.equal(type(['1', '.', '2', '5', '9'], 2), '1.25', 'two minor digits')
+assert.equal(type(['1', '.', '.', '2'], 2), '1.2', 'one point')
+assert.equal(type(['1', '.', '00'], 2), '1.00')
+assert.equal(type(['1', '.', '5', '00'], 2), '1.50', 'only the room left')
+assert.equal(type(['+']), '', 'no operator first')
+assert.equal(type(['1', '2', '0', '*', '3']), '120*3')
+assert.equal(type(['5', '+', '-', '2']), '5-2', 'an operator replaces one')
+assert.equal(type(['5', '.', '+'], 2), '5+', '5. reads as 5')
+assert.equal(type(['1', '2', 'back']), '1')
+assert.equal(type(['1', '2', 'clear']), '')
+assert.equal(type(['1', '+', '0', '0', '7']), '1+7', 'leading zeros per number')
+assert.equal(type(Array.from({ length: 40 }, () => '9' as const)).length, 32)
+
+assert.equal(padValue('', 0), null)
+assert.equal(padValue('120', 0), 120)
+assert.equal(padValue('120*3', 0), 360)
+assert.equal(padValue('120+', 0), 120, 'an operator at the end waits')
+assert.equal(padValue('1.5', 2), 150)
+assert.equal(padValue('1.', 2), 100)
+assert.equal(padValue('10/3', 2), 333)
+assert.equal(padValue('5-8', 0), -3)
+assert.equal(isExpression('120'), false)
+assert.equal(isExpression('120+3'), true)
+assert.equal(isExpression('120+'), true)
+assert.equal(showExpression('120*3/2-1'), '120×3÷2−1')
+
+// ---------- choices
+const bank = 'bank'
+const cash = 'cash'
+const loan = 'loan'
+const friend = 'friend'
+const food = 'food'
+const salary = 'salary'
+const old = 'old'
+const cat = (
+  id: string,
+  path: string,
+  kind: 'expense' | 'income',
+  extra: Partial<CategoryRef> = {},
+): [string, CategoryRef] => [
+  id,
+  {
+    id,
+    path,
+    name: path.split('/').at(-1) ?? path,
+    kind,
+    archived: false,
+    isSystem: false,
+    ...extra,
+  },
+]
+const ctx: Context = {
+  minorUnits: 0,
+  accounts: new Map([
+    [bank, { id: bank, name: '台新', onBudget: true, closed: false }],
+    [cash, { id: cash, name: '現金', onBudget: true, closed: false }],
+    [loan, { id: loan, name: '車貸', onBudget: false, closed: false }],
+    [
+      friend,
+      {
+        id: friend,
+        name: '小明',
+        onBudget: true,
+        closed: true,
+        splitting: 'friend',
+      },
+    ],
+  ]),
+  categories: new Map([
+    cat(salary, '薪水', 'income'),
+    cat(food, '飲食/外食', 'expense'),
+    cat(old, '舊的', 'expense', { archived: true }),
+    cat('sys', '待分類', 'expense', { isSystem: true }),
+  ]),
+}
+
+assert.equal(defaultAccount(ctx, null), bank)
+assert.equal(defaultAccount(ctx, cash), cash, 'the one used last')
+assert.equal(defaultAccount(ctx, friend), bank, 'never a friend account')
+assert.equal(defaultAccount(ctx, 'gone'), bank)
+assert.equal(
+  defaultAccount(
+    { ...ctx, accounts: new Map([[loan, ctx.accounts.get(loan)!]]) },
+    null,
+  ),
+  loan,
+  'off budget when nothing else is open',
+)
+
+assert.deepEqual(
+  categoryChoices(ctx, 'out', '').map((c) => c.id),
+  [food, salary],
+  'expenses first going out; archived and system ones left out',
+)
+assert.deepEqual(
+  categoryChoices(ctx, 'in', '').map((c) => c.id),
+  [salary, food],
+)
+assert.deepEqual(
+  categoryChoices(ctx, 'out', '外食').map((c) => c.id),
+  [food],
+)
+
+const payees = [
+  { name: '全家', lastCategoryId: food, transactionCount: 3 },
+  { name: '公司', lastCategoryId: salary, transactionCount: 9 },
+  { name: '舊店', lastCategoryId: old, transactionCount: 1 },
+]
+assert.deepEqual(
+  payeeChoices(payees, '').list.map((p) => p.name),
+  ['公司', '全家', '舊店'],
+  'most used first',
+)
+assert.deepEqual(
+  payeeChoices(payees, '全').list.map((p) => p.name),
+  ['全家'],
+)
+assert.equal(payeeChoices(payees, '全').fresh, '全')
+assert.equal(payeeChoices(payees, '全家').fresh, null)
+
+// ---------- picking
+const blank = newEntry('t1', '2026-12-08', bank)
+assert.equal(isBlankEntry(blank), true)
+assert.equal(needsCategory(blank, ctx), true)
+
+let e: QuickEntry = choosePayee(blank, ' 全家 ', payees, ctx)
+assert.equal(e.payee, '全家')
+assert.equal(e.categoryId, food, 'the payee fills its last category')
+assert.equal(isBlankEntry(e), false)
+e = choosePayee({ ...blank, categoryId: salary }, '全家', payees, ctx)
+assert.equal(e.categoryId, salary, 'a picked category stays')
+assert.equal(
+  choosePayee(blank, '舊店', payees, ctx).categoryId,
+  null,
+  'never an archived category',
+)
+
+e = chooseTransfer({ ...blank, categoryId: food, payee: '全家' }, cash, ctx)
+assert.equal(e.transferTo, cash)
+assert.equal(e.payee, '')
+assert.equal(e.categoryId, null, 'a transfer within the budget has no category')
+assert.equal(needsCategory(e, ctx), false)
+e = chooseTransfer({ ...blank, categoryId: food }, loan, ctx)
+assert.equal(e.categoryId, food, 'out of the budget it keeps one')
+assert.equal(needsCategory(e, ctx), true)
+e = chooseAccount(e, loan, ctx)
+assert.equal(e.transferTo, null, 'no transfer to itself')
+assert.equal(e.categoryId, null, 'an off-budget account has no category')
+e = choosePayee(e, '全家', payees, ctx)
+assert.equal(e.categoryId, null)
+
+// ---------- saving
+assert.deepEqual(entryProblem(blank, ctx), {
+  field: 'amount',
+  message: '請輸入金額',
+})
+assert.deepEqual(entryProblem({ ...blank, amount: '0' }, ctx), {
+  field: 'amount',
+  message: '金額要大於 0',
+})
+assert.deepEqual(entryProblem({ ...blank, amount: '5-8' }, ctx), {
+  field: 'amount',
+  message: '金額要大於 0',
+})
+assert.deepEqual(entryProblem({ ...blank, amount: '120' }, ctx), {
+  field: 'category',
+  message: '請選類別',
+})
+assert.deepEqual(
+  entryProblem({ ...blank, amount: '120', accountId: null }, ctx),
+  { field: 'account', message: '請選帳戶' },
+)
+assert.deepEqual(
+  entryProblem({ ...blank, amount: '120', date: '2026-02-30' }, ctx),
+  { field: 'date', message: '日期不正確' },
+)
+assert.equal(
+  entryProblem(
+    { ...blank, amount: '120', accountId: friend, categoryId: food },
+    ctx,
+  )?.message,
+  '朋友、群組和待確認付款帳戶只隨分帳變動，請到分帳頁記',
+)
+
+const lunch: QuickEntry = {
+  ...choosePayee(blank, '全家', payees, ctx),
+  amount: '60*2',
+  note: ' 午餐 ',
+}
+assert.equal(entryProblem(lunch, ctx), null)
+assert.equal(entryRow(lunch, ctx)?.amount, -120, 'going out is negative')
+assert.deepEqual(entryInput(lunch, ctx), {
+  id: 't1',
+  date: '2026-12-08',
+  payee: '全家',
+  note: '午餐',
+  entries: [
+    {
+      accountId: bank,
+      categoryId: food,
+      amount: -120,
+      memo: '',
+      cleared: 'uncleared',
+    },
+  ],
+})
+const pay: QuickEntry = {
+  ...blank,
+  direction: 'in',
+  amount: '50000',
+  payee: '公司',
+  categoryId: salary,
+}
+assert.equal(entryRow(pay, ctx)?.amount, 50_000, 'coming in is positive')
+const move = chooseTransfer({ ...blank, amount: '1000' }, cash, ctx)
+assert.deepEqual(entryInput(move, ctx)?.entries, [
+  {
+    accountId: bank,
+    categoryId: null,
+    amount: -1000,
+    memo: '',
+    cleared: 'uncleared',
+  },
+  {
+    accountId: cash,
+    categoryId: null,
+    amount: 1000,
+    memo: '',
+    cleared: 'uncleared',
+  },
+])
+assert.equal(entryInput({ ...blank, amount: '1' }, ctx), null)
+
+// ---------- the draft
+assert.deepEqual(readEntryDraft(entryDraft(lunch)), lunch)
+assert.equal(readEntryDraft(null), null)
+assert.equal(readEntryDraft('{'), null)
+assert.equal(readEntryDraft(JSON.stringify({ version: 0, entry: lunch })), null)
+assert.equal(readEntryDraft(JSON.stringify({ version: 1, entry: {} })), null)
+
+console.log('quick-entry: ok')

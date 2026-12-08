@@ -9,13 +9,13 @@ import { api } from '#/lib/api'
 import { apiErrorMessage } from '#/lib/apiError'
 import {
   accountKindLabel,
+  accountRefs,
   accountsQuery,
   categoriesQuery,
+  ledgerChanged,
   payeesQuery,
   schedulesQuery,
-  splittingKind,
   statementsQuery,
-  summaryQuery,
   upcomingQuery,
 } from '#/lib/budget'
 import { useKeymap } from '#/lib/preferences'
@@ -25,7 +25,7 @@ import type {
   RegisterView,
 } from '#/components/register/register-grid'
 import type { Account } from '#/lib/budget'
-import type { AccountRef, Context } from '#/lib/register'
+import type { Context } from '#/lib/register'
 
 // One account's register, or a group's (ADR-071): /accounts/all,
 // /accounts/on-budget and /accounts/off-budget.
@@ -134,22 +134,7 @@ function RegisterPage() {
     : accounts.data.filter((a) => a.id === viewKey)
 
   // Every account of the budget, for transfers.
-  const refs = new Map<string, AccountRef>(
-    accounts.data.map((a) => [
-      a.id,
-      {
-        id: a.id,
-        name: a.name,
-        onBudget: a.onBudget,
-        // Friend accounts move only through shared expenses (ADR-106):
-        // shown by name, never offered for an entry.
-        closed: a.closed || splittingKind(a.kind),
-        splitting: a.kind === 'friend' || a.kind === 'suspense' ? a.kind : null,
-        creditCard: a.kind === 'credit_card',
-        autopay: a.card?.autopayAccountId ?? null,
-      },
-    ]),
-  )
+  const refs = accountRefs(accounts.data)
   const ctx: Context = {
     accounts: refs,
     categories: categoryRefs(categories.data),
@@ -162,34 +147,7 @@ function RegisterPage() {
   }
 
   async function reload(): Promise<RegisterData> {
-    await Promise.all([
-      queryClient.invalidateQueries({
-        queryKey: payeesQuery(budget.id).queryKey,
-      }),
-      queryClient.invalidateQueries({
-        queryKey: accountsQuery(budget.id).queryKey,
-      }),
-      queryClient.invalidateQueries({
-        queryKey: summaryQuery(budget.id).queryKey,
-      }),
-      // A transaction is in other accounts' and groups' registers too.
-      queryClient.invalidateQueries({ queryKey: ['register', budget.id] }),
-      // Posting an occurrence moves its schedule on (ADR-085).
-      queryClient.invalidateQueries({ queryKey: ['upcoming', budget.id] }),
-      queryClient.invalidateQueries({
-        queryKey: schedulesQuery(budget.id).queryKey,
-      }),
-      queryClient.invalidateQueries({ queryKey: ['budget-month', budget.id] }),
-      // What a card's statements ask and were paid (ADR-088).
-      queryClient.invalidateQueries({
-        queryKey: [
-          'get',
-          '/budgets/{budgetId}/accounts/{accountId}/statements',
-        ],
-      }),
-      // What a loan owes and has paid (ADR-098).
-      queryClient.invalidateQueries({ queryKey: ['loan', budget.id] }),
-    ])
+    await ledgerChanged(queryClient, budget.id)
     const [transactions, next] = await Promise.all([
       queryClient.fetchQuery(registerQuery(budget.id, viewKey)),
       queryClient.fetchQuery(upcomingQuery(budget.id)),
