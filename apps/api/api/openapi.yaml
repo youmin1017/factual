@@ -562,6 +562,61 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /me/tokens:
+    get:
+      operationId: listMyTokens
+      tags:
+        - auth
+      summary: The logged-in user's personal access tokens
+      description: |
+        Tokens for the Claude connector at /api/mcp (ADR-184): their names
+        and when they were made and last used, never the tokens themselves.
+      x-auth: authenticated
+      responses:
+        '200':
+          description: Tokens, newest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AccessToken'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /me/tokens/batch:
+    post:
+      operationId: saveMyTokens
+      tags:
+        - auth
+      summary: Make and revoke the logged-in user's access tokens in one request (:w)
+      description: |
+        Makes new tokens (keyed by ids the client chose; each token is
+        returned once and only its SHA-256 is kept), renames and revokes
+        tokens. All or nothing, with problems per token (ADR-044).
+      x-auth: authenticated
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccessTokenBatch'
+      responses:
+        '200':
+          description: Saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessTokensSaved'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          description: Nothing was saved; the tokens listed have problems
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchErrors'
   /budgets:
     get:
       operationId: listBudgets
@@ -3158,6 +3213,86 @@ components:
             Key mappings for the editors in vimrc form (`inoremap jk <Esc>`,
             `nnoremap H 0`, `let mapleader = ","`). Parsed by the web app;
             the server only stores it.
+    AccessToken:
+      type: object
+      required:
+        - id
+        - name
+        - createdAt
+        - lastUsedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          description: What the token is for, e.g. Claude Code.
+        createdAt:
+          type: string
+          format: date-time
+        lastUsedAt:
+          type: string
+          format: date-time
+          nullable: true
+    AccessTokenInput:
+      type: object
+      required:
+        - id
+        - name
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          maxLength: 200
+    AccessTokenBatch:
+      type: object
+      required:
+        - upserts
+        - deletes
+      properties:
+        upserts:
+          type: array
+          maxItems: 100
+          description: New tokens (an id not saved yet) and renamed ones.
+          items:
+            $ref: '#/components/schemas/AccessTokenInput'
+        deletes:
+          type: array
+          maxItems: 100
+          description: Tokens to revoke.
+          items:
+            type: string
+            format: uuid
+    NewAccessToken:
+      type: object
+      required:
+        - id
+        - token
+      properties:
+        id:
+          type: string
+          format: uuid
+        token:
+          type: string
+          description: The bearer token, starting with fct_.
+    AccessTokensSaved:
+      type: object
+      required:
+        - tokens
+        - created
+      properties:
+        tokens:
+          type: array
+          description: Every token of the caller after the save, newest first.
+          items:
+            $ref: '#/components/schemas/AccessToken'
+        created:
+          type: array
+          description: The new tokens' secrets, shown this once.
+          items:
+            $ref: '#/components/schemas/NewAccessToken'
     BudgetRole:
       type: string
       enum:

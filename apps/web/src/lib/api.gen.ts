@@ -434,6 +434,49 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/me/tokens': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * The logged-in user's personal access tokens
+     * @description Tokens for the Claude connector at /api/mcp (ADR-184): their names
+     *     and when they were made and last used, never the tokens themselves.
+     */
+    get: operations['listMyTokens']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/me/tokens/batch': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Make and revoke the logged-in user's access tokens in one request (:w)
+     * @description Makes new tokens (keyed by ids the client chose; each token is
+     *     returned once and only its SHA-256 is kept), renames and revokes
+     *     tokens. All or nothing, with problems per token (ADR-044).
+     */
+    post: operations['saveMyTokens']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/budgets': {
     parameters: {
       query?: never
@@ -2089,6 +2132,39 @@ export interface components {
        *     the server only stores it.
        */
       editorKeymap: string
+    }
+    AccessToken: {
+      /** Format: uuid */
+      id: string
+      /** @description What the token is for, e.g. Claude Code. */
+      name: string
+      /** Format: date-time */
+      createdAt: string
+      /** Format: date-time */
+      lastUsedAt: string | null
+    }
+    AccessTokenInput: {
+      /** Format: uuid */
+      id: string
+      name: string
+    }
+    AccessTokenBatch: {
+      /** @description New tokens (an id not saved yet) and renamed ones. */
+      upserts: components['schemas']['AccessTokenInput'][]
+      /** @description Tokens to revoke. */
+      deletes: string[]
+    }
+    NewAccessToken: {
+      /** Format: uuid */
+      id: string
+      /** @description The bearer token, starting with fct_. */
+      token: string
+    }
+    AccessTokensSaved: {
+      /** @description Every token of the caller after the save, newest first. */
+      tokens: components['schemas']['AccessToken'][]
+      /** @description The new tokens' secrets, shown this once. */
+      created: components['schemas']['NewAccessToken'][]
     }
     /** @enum {string} */
     BudgetRole: 'owner' | 'editor' | 'viewer'
@@ -4459,6 +4535,62 @@ export interface operations {
       }
       400: components['responses']['BadRequest']
       401: components['responses']['Unauthorized']
+    }
+  }
+  listMyTokens: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Tokens, newest first */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['AccessToken'][]
+        }
+      }
+      401: components['responses']['Unauthorized']
+    }
+  }
+  saveMyTokens: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['AccessTokenBatch']
+      }
+    }
+    responses: {
+      /** @description Saved */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['AccessTokensSaved']
+        }
+      }
+      400: components['responses']['BadRequest']
+      401: components['responses']['Unauthorized']
+      /** @description Nothing was saved; the tokens listed have problems */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['BatchErrors']
+        }
+      }
     }
   }
   listBudgets: {
