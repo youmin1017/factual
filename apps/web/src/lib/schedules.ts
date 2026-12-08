@@ -18,7 +18,6 @@ import {
   parseRule,
 } from './schedule-rule.ts'
 import type { Schemas } from './api'
-import type { Field } from './form.ts'
 import type { Context, Row } from './register.ts'
 import type { HolidayShift, Occurrence } from './schedule-rule.ts'
 
@@ -550,29 +549,9 @@ export function installmentAmounts(
   return { first: each, each, paid: each * n }
 }
 
-/** The instalments form under the 分期 cell (ADR-172): 期數 and 年利率. */
-export function installmentFields(): Array<Field> {
-  return [
-    {
-      key: 'count',
-      label: '期數',
-      type: 'number',
-      suffix: '期',
-      placeholder: '空白取消分期',
-    },
-    {
-      key: 'rate',
-      label: '年利率',
-      type: 'number',
-      suffix: '%',
-      placeholder: '0（零利率）',
-    },
-  ]
-}
-
 /**
- * The form's values read: the periods and the yearly rate, or why not; no
- * periods (count 0) takes the plan back (ADR-173).
+ * The 期數 and 年利率 cells read: the periods and the yearly rate, or why
+ * not; no periods (count 0) takes the plan back (ADR-173).
  */
 export function readInstallmentForm(
   values: Record<string, string>,
@@ -589,7 +568,7 @@ export function readInstallmentForm(
   return { count, rate }
 }
 
-/** What the form's values come to, under it: each period, all, the interest. */
+/** What a plan comes to, for the status line: each period, all, the interest. */
 export function installmentPreview(
   total: number,
   values: Record<string, string>,

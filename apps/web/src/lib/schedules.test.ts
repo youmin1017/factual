@@ -322,12 +322,8 @@ assert.equal(
   assert.equal(plan.input.installmentCount, 3)
   assert.equal(plan.input.installmentRate, 0)
   // With interest (ADR-172): equal payments of principal and interest.
-  const {
-    installmentAmounts,
-    installmentPreview,
-    readInstallmentForm,
-    installmentFields,
-  } = await import('./schedules.ts')
+  const { installmentAmounts, installmentPreview, readInstallmentForm } =
+    await import('./schedules.ts')
   assert.deepEqual(installmentAmounts(-10000, 3), {
     first: -3334,
     each: -3333,
@@ -376,7 +372,6 @@ assert.equal(
     installmentPreview(-12000, { count: '12', rate: '6' }, 0),
     '每期 1,033，共 12,396（利息 396）',
   )
-  assert.equal(installmentFields()[0].key, 'count')
   const { installmentBlocked } = await import('./schedules.ts')
   assert.equal(installmentBlocked(laptop), null)
   assert.equal(

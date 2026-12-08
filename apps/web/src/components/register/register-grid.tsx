@@ -11,7 +11,6 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
-import { FormPopover } from '#/components/form-popover'
 import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
@@ -36,7 +35,6 @@ import {
 } from '#/lib/card'
 import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
-import { choose, focusField, formKey, openForm } from '#/lib/form'
 import { formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
 import { useStandardMode } from '#/lib/preferences'
@@ -76,10 +74,8 @@ import {
 } from '#/lib/register'
 import {
   installmentBlocked,
-  installmentFields,
   installmentPlan,
   installmentPreview,
-  readInstallmentForm,
   scheduleFromRow,
 } from '#/lib/schedules'
 import { cn } from '#/lib/utils'
@@ -88,7 +84,6 @@ import { KeyHelp, registerKeys, registerStandard } from './key-help'
 import { SplitEditor } from './split-editor'
 import { useKeyFeed } from './use-key-feed'
 import type { CardStatements } from '#/lib/card'
-import type { FormState } from '#/lib/form'
 import type { Key, Keymap } from '#/lib/keymap'
 import type {
   Column,
@@ -111,7 +106,7 @@ const GUTTER = 28
 /** The width of the account picked on a transaction's detail line (ADR-167). */
 const DETAIL_WIDTH = 220
 /** The detail line's cells: the account, the instalments (ADR-171). */
-const DETAIL_WIDTHS = [DETAIL_WIDTH, 360]
+const DETAIL_WIDTHS = [DETAIL_WIDTH, 120, 120]
 /** Standard mode's gutter also holds the line's tick box. */
 const STANDARD_GUTTER = 52
 const widths: Record<Column, number> = {
@@ -425,8 +420,6 @@ export function RegisterGrid({
   const [onDetail, setOnDetail] = useState<string | null>(null)
   /** The detail line's cell the cursor is on: 0 the account, 1 instalments (ADR-171). */
   const [detailCell, setDetailCell] = useState(0)
-  /** The instalments form under the 分期 cell, while open (ADR-172). */
-  const [instForm, setInstForm] = useState<FormState | null>(null)
   /** Purchases split here since the schedules were read, by transaction. */
   /** Plans made, changed (or, null, taken back) here since the schedules were read. */
   const [splitNow, setSplitNow] = useState<Map<string, Installment | null>>(
@@ -493,7 +486,13 @@ export function RegisterGrid({
   const cursorTop = topOf(cursor.row) + (atDetail ? ROW_HEIGHT : 0)
   /** Where a detail line's values start: under the payee; the second after the first. */
   const detailLeft = layout.lefts.payee
-  const detailLefts = [detailLeft, detailLeft + DETAIL_WIDTH + 64]
+  const detailLefts = DETAIL_WIDTHS.reduce<Array<number>>(
+    (lefts, _, i) => [
+      ...lefts,
+      i === 0 ? detailLeft : lefts[i - 1] + DETAIL_WIDTHS[i - 1] + 64,
+    ],
+    [],
+  )
 
   /** The rule of a purchase's instalment schedule, if it was split (ADR-171). */
   const installmentOf = (row: Row): Installment | undefined =>
@@ -695,57 +694,86 @@ export function RegisterGrid({
   /** Edits the account on the detail line (the completion list has every open account). */
   function startDetailEdit(clear = false) {
     if (!current) return
-    if (detailCell === 1) startInstallmentEdit(current)
+    if (detailCell > 0) startInstallmentEdit(current, detailCell)
     else startDetailEditOf(current, clear)
   }
 
   /**
-   * The instalments cell: a form under it with 期數 and 年利率 (ADR-172);
-   * Enter splits the purchase as :installment does.
+   * The 期數 (cell 1) and 年利率 (cell 2) cells of the detail line (ADR-172,
+   * ADR-174): typed in place as any cell; Enter splits the purchase or makes
+   * its plan again.
    */
-  function startInstallmentEdit(row: Row) {
+  function startInstallmentEdit(row: Row, cell: number, clear = false) {
     const done = installmentOf(row)
     if (!done) {
       const blocked = installmentBlocked(row)
       if (blocked) return say(blocked, 'error')
+      if (cell === 2) return say('先在「期數」填要分幾期', 'error')
     }
-    setInstForm(
-      openForm(
-        {
-          count: done ? String(done.count ?? '') : '12',
-          rate: done?.rate ? String(done.rate) : '',
-        },
-        installmentFields(),
-      ),
+    setEdit(
+      clear || !done
+        ? ''
+        : cell === 1
+          ? String(done.count ?? '')
+          : done.rate
+            ? String(done.rate)
+            : '',
     )
+    setPick(0)
+    setNavigated(false)
+    setBulk(false)
+    setMode('insert')
+    const now =
+      done?.count && done.total !== null
+        ? `${installmentPreview(
+            done.total,
+            { count: String(done.count), rate: String(done.rate ?? '') },
+            ctx.minorUnits,
+          )}；`
+        : ''
     say(
-      done
-        ? '改期數或年利率，Enter 重算；期數清空就取消分期；Ctrl-c 不改'
-        : '打期數，j k 換到年利率（空白是零利率），Enter 分期，Ctrl-c 取消',
+      now +
+        (cell === 1
+          ? done
+            ? '改期數，Enter 重算；清空就取消分期'
+            : '要分幾期？打數字，Enter 分期（年利率在右邊一格）'
+          : '年利率（%），Enter 重算；空白或 0 是零利率'),
     )
   }
 
-  /** A key in the instalments form. */
-  function runInstallmentForm(k: Key): boolean {
-    if (!instForm) return false
-    const fields = installmentFields()
-    const result = formKey(instForm, fields, k, today)
-    if (!('done' in result)) {
-      setInstForm(result.state)
+  /** Takes what is typed in the 期數 or 年利率 cell; false to stay. */
+  function commitInstallmentCell(): boolean {
+    const row = current
+    if (!row) return true
+    const done = installmentOf(row)
+    const text = edit
+      .trim()
+      .replace(/[期%]$/, '')
+      .trim()
+    setMode('normal')
+    if (detailCell === 1) {
+      if (text === '') {
+        if (done) void installment(0)
+        return true
+      }
+      const n = Number(text)
+      if (!Number.isInteger(n) || n < 2 || n > 120) {
+        setMode('insert')
+        say('期數是 2 到 120 的整數，例如 12', 'error')
+        return false
+      }
+      if (done && n === done.count) return true
+      void installment(n, done?.rate ?? 0)
       return true
     }
-    setInstForm(null)
-    gridRef.current?.focus({ preventScroll: true })
-    if (result.done === 'cancel') {
-      say('已取消分期')
-      return true
+    const rate = text === '' ? 0 : Number(text)
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+      setMode('insert')
+      say('年利率是 0 到 100 的數字，例如 6', 'error')
+      return false
     }
-    const read = readInstallmentForm(result.state.values)
-    if (typeof read === 'string') {
-      setInstForm({ ...result.state, error: read })
-      return true
-    }
-    void installment(read.count, read.rate)
+    if (!done?.count || rate === (done.rate ?? 0)) return true
+    void installment(done.count, rate)
     return true
   }
 
@@ -1473,7 +1501,7 @@ export function RegisterGrid({
   }
 
   function suggestions(): Array<Suggestion> {
-    if (mode !== 'insert' || !current) return []
+    if (mode !== 'insert' || !current || (atDetail && detailCell > 0)) return []
     // The cell's own text, while nothing has been typed over it: every
     // option is offered, that one first.
     const own = bulk ? null : cellText(current, column)
@@ -2389,7 +2417,7 @@ export function RegisterGrid({
       case 'w':
         return done(() =>
           atDetail && !visual
-            ? setDetailCell(1)
+            ? setDetailCell((c) => Math.min(2, c + count))
             : moveTo(cursor.row, cursor.col + count),
         )
       case 'h':
@@ -2397,7 +2425,7 @@ export function RegisterGrid({
       case 'b':
         return done(() =>
           atDetail && !visual
-            ? setDetailCell(0)
+            ? setDetailCell((c) => Math.max(0, c - count))
             : moveTo(cursor.row, cursor.col - count),
         )
       case '<Tab>':
@@ -2563,6 +2591,24 @@ export function RegisterGrid({
   }
 
   function runInsert(k: Key): boolean {
+    if (atDetail && detailCell > 0) {
+      switch (k) {
+        case '<CR>':
+        case '<Esc>':
+        case '<Tab>':
+        case '<S-Tab>':
+          commitInstallmentCell()
+          return true
+        case '<C-c>':
+          setMode('normal')
+          return true
+      }
+      if ([...k].length === 1) {
+        setEdit((e) => e + k)
+        return true
+      }
+      return false
+    }
     const options = suggestions()
     switch (k) {
       case '<C-n>':
@@ -2743,11 +2789,11 @@ export function RegisterGrid({
         else step(cursor.row - 1)
         return true
       case 'ArrowRight':
-        if (atDetail) setDetailCell(1)
+        if (atDetail) setDetailCell((c) => Math.min(2, c + 1))
         else moveTo(cursor.row, cursor.col + 1)
         return true
       case 'ArrowLeft':
-        if (atDetail) setDetailCell(0)
+        if (atDetail) setDetailCell((c) => Math.max(0, c - 1))
         else moveTo(cursor.row, cursor.col - 1)
         return true
       case 'Tab':
@@ -2802,6 +2848,17 @@ export function RegisterGrid({
 
   /** Keys in the cell editor in standard mode. */
   function standardEditKey(e: React.KeyboardEvent): boolean {
+    if (atDetail && detailCell > 0) {
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        commitInstallmentCell()
+        return true
+      }
+      if (e.key === 'Escape') {
+        setMode('normal')
+        return true
+      }
+      return false
+    }
     const options = suggestions()
     const ctrl = e.ctrlKey || e.metaKey
     if (ctrl && e.key.toLowerCase() === 's') {
@@ -2964,7 +3021,7 @@ export function RegisterGrid({
                 setExpanded((m) => new Set(m).add(current.key))
                 setOnDetail(current.key)
                 setDetailCell(1)
-                startInstallmentEdit(current)
+                startInstallmentEdit(current, 1)
               })}
             >
               分期付款…
@@ -2990,7 +3047,6 @@ export function RegisterGrid({
   }
 
   const feed = useKeyFeed(keymap, 'register', (k) => {
-    if (instForm) return runInstallmentForm(k)
     if (mode === 'insert') return runInsert(k)
     if (mode === 'command') return runCommandKey(k)
     return runNormal(k)
@@ -3247,7 +3303,7 @@ export function RegisterGrid({
                               return void gridRef.current?.focus({
                                 preventScroll: true,
                               })
-                            if (cell === 1) startInstallmentEdit(row)
+                            if (cell > 0) startInstallmentEdit(row, cell)
                             else startDetailEditOf(row)
                           }}
                         />
@@ -3323,59 +3379,6 @@ export function RegisterGrid({
                     )
                   })}
 
-                  {instForm && current && (
-                    <div
-                      className="absolute z-30"
-                      style={{
-                        top: cursorTop + ROW_HEIGHT,
-                        left: detailLefts[1],
-                      }}
-                    >
-                      <FormPopover
-                        title={`分期：${formatAmount(-current.amount, ctx.minorUnits)}`}
-                        fields={installmentFields()}
-                        state={instForm}
-                        preview={installmentPreview(
-                          current.amount,
-                          instForm.values,
-                          ctx.minorUnits,
-                        )}
-                        width={DETAIL_WIDTHS[1]}
-                        onKeyDown={(e) => {
-                          // The grid around it takes no key of the form.
-                          e.stopPropagation()
-                          feed.onNormalKeyDown(e)
-                        }}
-                        onField={(fieldKey) =>
-                          setInstForm(
-                            focusField(instForm, installmentFields(), fieldKey),
-                          )
-                        }
-                        onChoose={(fieldKey, value) => {
-                          const field = installmentFields().find(
-                            (f) => f.key === fieldKey,
-                          )
-                          if (field?.type !== 'choice') return
-                          const at = field.options.findIndex(
-                            (o) => o.value === value,
-                          )
-                          setInstForm(
-                            choose(
-                              focusField(
-                                instForm,
-                                installmentFields(),
-                                fieldKey,
-                              ),
-                              field,
-                              0,
-                              at,
-                            ),
-                          )
-                        }}
-                      />
-                    </div>
-                  )}
-
                   {mode === 'insert' && current && (
                     <div
                       data-cell-editor
@@ -3394,9 +3397,13 @@ export function RegisterGrid({
                         inputRef={inputRef}
                         value={edit}
                         label={
-                          bulk
-                            ? `${labels[column]}（選取的交易）`
-                            : labels[column]
+                          atDetail && detailCell > 0
+                            ? detailCell === 1
+                              ? '期數'
+                              : '年利率（%）'
+                            : bulk
+                              ? `${labels[column]}（選取的交易）`
+                              : labels[column]
                         }
                         caretPoint={caretPoint}
                         numeric={
@@ -3880,9 +3887,9 @@ function RowView({
 
 /**
  * A transaction's details, under its row (ADR-167): the account it is on,
- * which i (or a click) changes, :w then moving it there; and whether a
- * purchase is split into instalments (ADR-171), which typing a number of
- * periods does.
+ * which i (or a click) changes, :w then moving it there; and a purchase's
+ * instalments (ADR-171, ADR-174): its periods and yearly rate, typed in
+ * their cells.
  */
 function DetailRow({
   row,
@@ -3928,7 +3935,8 @@ function DetailRow({
         if (e.button !== 0) return
         e.preventDefault()
         const x = e.clientX - e.currentTarget.getBoundingClientRect().left
-        onPick(x >= lefts[1] - 56 ? 1 : 0, e.detail === 2)
+        const cell = x >= lefts[2] - 56 ? 2 : x >= lefts[1] - 56 ? 1 : 0
+        onPick(cell, e.detail === 2)
       }}
     >
       <span
@@ -3949,32 +3957,48 @@ function DetailRow({
           </span>
         )}
       </span>
-      {label('分期', lefts[1])}
+      {label('期數', lefts[1])}
       <span
         role="gridcell"
         className={cn(
-          'absolute inset-y-0 flex items-center gap-2 px-2',
+          'absolute inset-y-0 flex items-center px-2 font-mono',
           (installment || !blocked) && 'cursor-text',
         )}
         style={{ left: lefts[1], width: DETAIL_WIDTHS[1] }}
         title={
           installment
-            ? `其餘的期數是排程「${installment.rule}」；在這裡改期數或年利率，期數清空就取消分期`
-            : (blocked ?? undefined)
+            ? `${installmentText(installment, ctx.minorUnits)}；其餘的期數是排程「${installment.rule}」。改期數就重算，清空就取消分期`
+            : (blocked ?? '打期數就分期')
         }
       >
         {installment ? (
-          <span
-            className="truncate font-mono text-kraft"
-            title={installmentText(installment, ctx.minorUnits)}
-          >
-            {installment.count ?? '?'} 期
-            {installment.rate ? `・${installment.rate}%` : ''}
-          </span>
+          <span className="text-kraft">{installment.count ?? '?'} 期</span>
         ) : blocked ? (
-          <span className="text-muted-foreground">—</span>
+          <span className="font-sans text-muted-foreground">—</span>
         ) : (
-          <span className="text-muted-foreground">不分期</span>
+          <span className="font-sans text-muted-foreground">不分期</span>
+        )}
+      </span>
+      {label('年利率', lefts[2])}
+      <span
+        role="gridcell"
+        className={cn(
+          'absolute inset-y-0 flex items-center px-2 font-mono',
+          installment && 'cursor-text',
+        )}
+        style={{ left: lefts[2], width: DETAIL_WIDTHS[2] }}
+        title={installment ? '改年利率就重算；0 是零利率' : '先填期數'}
+      >
+        {installment ? (
+          <span
+            className={
+              installment.rate ? 'text-kraft' : 'text-muted-foreground'
+            }
+          >
+            {installment.rate ?? 0}%
+          </span>
+        ) : (
+          <span className="font-sans text-muted-foreground">—</span>
         )}
       </span>
     </div>
