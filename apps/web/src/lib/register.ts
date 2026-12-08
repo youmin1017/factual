@@ -897,16 +897,74 @@ export function moveInDay(
     return dir < 0
       ? '已經是這一天最上面（最晚）的一筆了；換到別天請改日期'
       : '已經是這一天最下面（最早）的一筆了；換到別天請改日期'
-  // A transaction on several rows (a transfer between accounts shown)
-  // stands where its lowest row does.
+  return numberDay(next, date)
+}
+
+/**
+ * The rows with the transactions of `date` numbered from the bottom of the
+ * screen up (`dayOrder`, ADR-178), so that saving keeps the order shown. A
+ * transaction on several rows (a transfer between accounts shown) stands
+ * where its lowest row does.
+ */
+export function numberDay(rows: Array<Row>, date: string): Array<Row> {
   const order = new Map<string, number>()
-  for (const r of next.toReversed())
+  for (const r of rows.toReversed())
     if (r.date === date && orderable(r) && !r.deleted && !order.has(r.id))
       order.set(r.id, order.size + 1)
-  return next.map((r) => {
+  return rows.map((r) => {
     const n = r.date === date ? order.get(r.id) : undefined
     return n === undefined || r.dayOrder === n ? r : { ...r, dayOrder: n }
   })
+}
+
+/**
+ * p after dd (ADR-178): puts the transactions cut by dd back in at the
+ * cursor, the same transactions rather than copies, as Vim puts a deleted
+ * line: below the cursor's row (above when `after` is false), rows still
+ * cut counting as gone, so `ddp` moves a transaction one row down and
+ * `ddkP` one up. Their marks come off, every row of each goes with it
+ * (`syncRows` rebuilds the others), and the days they land in are numbered
+ * again. Returns the rows and where the first one put back is.
+ */
+export function putBack(
+  rows: Array<Row>,
+  back: Array<Row>,
+  cursor: number,
+  after: boolean,
+  ctx: Context,
+  shown: Set<string>,
+): { rows: Array<Row>; at: number } {
+  const ids = new Set(back.map((r) => r.id))
+  const cut = (i: number) => ids.has(rows[i].id)
+  // The row the cursor is on once the cut rows are gone: the next one
+  // below, else the last one above, as after Vim's dd.
+  let anchor = -1
+  for (let i = cursor; i < rows.length; i++)
+    if (!cut(i)) {
+      anchor = i
+      break
+    }
+  if (anchor < 0)
+    for (let i = Math.min(cursor, rows.length - 1); i >= 0; i--)
+      if (!cut(i)) {
+        anchor = i
+        break
+      }
+  const rest = rows.filter((r) => !ids.has(r.id))
+  const j = anchor < 0 ? -1 : rest.indexOf(rows[anchor])
+  const at = j < 0 ? 0 : j + (after ? 1 : 0)
+  const placed = back.map((b) => ({
+    ...(rows.find((r) => r.key === b.key) ?? b),
+    deleted: false,
+  }))
+  let next = rest.toSpliced(at, 0, ...placed)
+  for (const row of placed) {
+    const i = next.findIndex((r) => r.key === row.key)
+    next = syncRows(next, i, ctx, shown)
+  }
+  for (const date of new Set(placed.map((r) => r.date)))
+    next = numberDay(next, date)
+  return { rows: next, at }
 }
 
 export interface RowProblem {

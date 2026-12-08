@@ -61,6 +61,7 @@ import {
   parseTsv,
   problemColumn,
   problemMessages,
+  putBack,
   rank,
   rankCell,
   rebase,
@@ -436,6 +437,8 @@ export function RegisterGrid({
   const pending = useRef({ count: '', op: '' })
   /** The yanked transactions, one row each. */
   const yanked = useRef<Array<Row>>([])
+  /** The transactions dd took out, which p puts back rather than copies. */
+  const cut = useRef<Set<string>>(new Set())
   const lastChange = useRef<Change | null>(null)
   /** The last selection, for `gv`. */
   const lastVisual = useRef<{ anchor: number; row: number } | null>(null)
@@ -1042,6 +1045,7 @@ export function RegisterGrid({
       yanked.current = rows
         .filter((r) => chosen.has(r.key))
         .map((r) => ({ ...r, deleted: false }))
+      cut.current = ids
     }
     const next = rows.flatMap((r) => {
       if (!ids.has(r.id)) return [r]
@@ -1078,6 +1082,7 @@ export function RegisterGrid({
     const chosen = new Set(keys)
     if (chosen.size === 0) return 0
     yanked.current = rows.filter((r) => chosen.has(r.key))
+    cut.current = new Set()
     tell(
       `已複製 ${chosen.size} 筆交易（p 貼上）`,
       `已複製 ${chosen.size} 筆交易（Ctrl-V 貼上，也可以貼到試算表）`,
@@ -1244,6 +1249,31 @@ export function RegisterGrid({
       return tell(
         '還沒有複製任何交易（yy，或 V 選取後按 y）',
         '還沒有複製任何交易',
+      )
+    }
+    // What dd took out and is still out goes back itself, so ddp and ddkP
+    // move a transaction (ADR-178); p again copies it.
+    const back = sources.filter(
+      (s) =>
+        cut.current.has(s.id) && rows.every((r) => r.id !== s.id || r.deleted),
+    )
+    if (back.length > 0) {
+      const put = putBack(rows, back, cursor.row, after, ctx, shown)
+      change(put.rows)
+      setCursor((c) => ({ ...c, row: put.at }))
+      lastChange.current = { op: after ? 'p' : 'P', lines: 1 }
+      // Put among another day's rows, it still goes back to its own.
+      const date = back[0].date
+      const around = [put.at - 1, put.at + back.length]
+        .filter((i) => i >= 0 && i < put.rows.length)
+        .map((i) => put.rows[i])
+      const elsewhere =
+        around.length > 0 && around.every((r) => r.date !== date)
+      return tell(
+        elsewhere
+          ? `已放回 ${back.length} 筆；日期還是 ${formatDate(date)}，:w 後會回到那一天（換天請改日期）`
+          : `已放回 ${back.length} 筆（:w 儲存順序）`,
+        `已放回 ${back.length} 筆`,
       )
     }
     // A copy of a shared expense's transaction would be a new one on a

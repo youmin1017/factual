@@ -21,6 +21,7 @@ import {
   parseTsv,
   plannedId,
   plannedRows,
+  putBack,
   rankCell,
   rebase,
   rowFromTransaction,
@@ -388,6 +389,31 @@ assert.deepEqual(
   assert.equal(rowStatus(saved, ctx), 'clean')
   assert.equal(rowStatus({ ...saved, dayOrder: null }, ctx), 'clean')
   assert.ok(!orderOnly({ ...down[0], note: '改了' }, ctx), 'saved whole')
+  // dd then p puts the same transaction back, one row down (ddp) or up
+  // (ddkP), the day numbered again; the mark comes off.
+  const cutC = shown.map((r, i) => (i === 0 ? { ...r, deleted: true } : r))
+  const ddp = putBack(cutC, [shown[0]], 0, true, ctx, new Set([card]))
+  assert.deepEqual(keys(ddp.rows), ['b', 'c', 'a', 'd'])
+  assert.equal(ddp.at, 1)
+  assert.deepEqual(
+    ddp.rows.map((r) => [r.deleted, r.dayOrder]),
+    [
+      [false, 3],
+      [false, 2],
+      [false, 1],
+      [false, null],
+    ],
+  )
+  assert.ok(orderOnly(ddp.rows[1], ctx), 'saved as an order, not again')
+  const cutA = shown.map((r, i) => (i === 2 ? { ...r, deleted: true } : r))
+  // ddkP: after dd on a the cursor is on d; k takes it to b, P puts a above.
+  const ddkP = putBack(cutA, [shown[2]], 1, false, ctx, new Set([card]))
+  assert.deepEqual(keys(ddkP.rows), ['c', 'a', 'b', 'd'])
+  // The last row cut: the cursor is on the one above, p puts it back below.
+  const cutD = shown.map((r, i) => (i === 3 ? { ...r, deleted: true } : r))
+  const last = putBack(cutD, [shown[3]], 3, true, ctx, new Set([card]))
+  assert.deepEqual(keys(last.rows), ['c', 'b', 'a', 'd'])
+  assert.ok(!last.rows[3].deleted)
   // A new row moved stands where it was put in the running balance.
   const fresh = { ...newRow('n', '2026-11-05', card), amount: -7 }
   const balances = moveInDay([shown[0], fresh], new Set([fresh.key]), -1)
