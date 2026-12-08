@@ -4098,6 +4098,15 @@ components:
           format: uuid
           nullable: true
           description: The shared expense this transaction was generated from (ADR-035); it is changed on the friend's page, not in the register.
+        scheduleId:
+          type: string
+          format: uuid
+          nullable: true
+          description: The schedule that posted it (ADR-085), with the occurrence it is; an instalment's period is read from them (ADR-175).
+        occurrenceDate:
+          type: string
+          format: date
+          nullable: true
         entries:
           type: array
           items:

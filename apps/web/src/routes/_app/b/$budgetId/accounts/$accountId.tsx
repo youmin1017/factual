@@ -291,6 +291,8 @@ function RegisterPage() {
                             sc.installmentRate != null
                               ? sc.installmentRate / 10000
                               : null,
+                          left: Number(/COUNT=(\d+)/.exec(sc.rule)?.[1] ?? 0),
+                          start: sc.start,
                         },
                       ],
                     ]

@@ -1,7 +1,7 @@
 -- name: ListRegisterTransactions :many
 -- Transactions with an entry on the account, oldest first.
 select t.id, t.date, t.payee_id, p.name as payee_name, t.note, t.needs_review, t.is_opening, t.shared_expense_id,
-       t.anchor_balance
+       t.anchor_balance, t.schedule_id, t.occurrence_date
   from transactions t
   left join payees p on p.id = t.payee_id
  where t.budget_id = $1
@@ -73,7 +73,7 @@ delete from transactions where budget_id = $1 and id = $2;
 -- Transactions with an entry on an account in the scope (on_budget null:
 -- every account), oldest first.
 select t.id, t.date, t.payee_id, p.name as payee_name, t.note, t.needs_review, t.is_opening, t.shared_expense_id,
-       t.anchor_balance
+       t.anchor_balance, t.schedule_id, t.occurrence_date
   from transactions t
   left join payees p on p.id = t.payee_id
  where t.budget_id = sqlc.arg(budget_id)

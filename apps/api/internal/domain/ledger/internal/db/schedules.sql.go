@@ -93,6 +93,31 @@ func (q *Queries) DeleteScheduleEntriesOf(ctx context.Context, arg DeleteSchedul
 	return err
 }
 
+const deleteSchedulePostings = `-- name: DeleteSchedulePostings :exec
+delete from transactions where budget_id = $1 and schedule_id = $2
+`
+
+type DeleteSchedulePostingsParams struct {
+	BudgetID   uuid.UUID
+	ScheduleID uuid.NullUUID
+}
+
+// What an instalment plan posted, before the register makes it again or
+// takes it back (ADR-177).
+func (q *Queries) DeleteSchedulePostings(ctx context.Context, arg DeleteSchedulePostingsParams) error {
+	_, err := q.db.Exec(ctx, deleteSchedulePostings, arg.BudgetID, arg.ScheduleID)
+	return err
+}
+
+const deleteScheduleSkips = `-- name: DeleteScheduleSkips :exec
+delete from schedule_skips where schedule_id = $1
+`
+
+func (q *Queries) DeleteScheduleSkips(ctx context.Context, scheduleID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteScheduleSkips, scheduleID)
+	return err
+}
+
 const getAutopaySchedule = `-- name: GetAutopaySchedule :one
 select id from schedules where card_id = $1
 `

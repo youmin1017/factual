@@ -60,6 +60,14 @@ values ($1, $2, $3, $4, $5, $6);
 -- name: DeleteSchedule :execrows
 delete from schedules where budget_id = $1 and id = $2;
 
+-- name: DeleteSchedulePostings :exec
+-- What an instalment plan posted, before the register makes it again or
+-- takes it back (ADR-177).
+delete from transactions where budget_id = $1 and schedule_id = $2;
+
+-- name: DeleteScheduleSkips :exec
+delete from schedule_skips where schedule_id = $1;
+
 -- name: LastPostedOccurrences :many
 -- The latest occurrence posted from each schedule among the ids.
 select schedule_id::uuid as schedule_id, max(occurrence_date)::date as occurrence_date

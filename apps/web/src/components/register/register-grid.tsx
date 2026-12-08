@@ -49,6 +49,7 @@ import {
   foreignAccount,
   formatDate,
   fullDate,
+  installmentPeriod,
   isAdjustment,
   isBlankNew,
   isoDate,
@@ -72,6 +73,7 @@ import {
   validateRow,
   withSplits,
 } from '#/lib/register'
+import { nextOccurrences } from '#/lib/schedule-rule'
 import {
   installmentBlocked,
   installmentPlan,
@@ -97,6 +99,7 @@ import type {
   SplitLine,
   Transaction,
 } from '#/lib/register'
+import type { ScheduleInput } from '#/lib/schedules'
 import type { Suggestion } from './cell-editor'
 
 // ---------- layout (ADR-045: fixed row height, one cursor overlay)
@@ -420,11 +423,6 @@ export function RegisterGrid({
   const [onDetail, setOnDetail] = useState<string | null>(null)
   /** The detail line's cell the cursor is on: 0 the account, 1 instalments (ADR-171). */
   const [detailCell, setDetailCell] = useState(0)
-  /** Purchases split here since the schedules were read, by transaction. */
-  /** Plans made, changed (or, null, taken back) here since the schedules were read. */
-  const [splitNow, setSplitNow] = useState<Map<string, Installment | null>>(
-    new Map(),
-  )
 
   const gridRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -495,10 +493,52 @@ export function RegisterGrid({
   )
 
   /** The rule of a purchase's instalment schedule, if it was split (ADR-171). */
-  const installmentOf = (row: Row): Installment | undefined =>
-    splitNow.has(row.id)
-      ? (splitNow.get(row.id) ?? undefined)
-      : savedInstallments?.get(row.id)
+  const installmentOf = (row: Row): Installment | undefined => {
+    const p = row.plan
+    if (!p) return savedInstallments?.get(row.id)
+    if ('remove' in p) return undefined
+    // A plan waiting for :w (ADR-177), as it will be saved.
+    const plan = installmentPlan(
+      { ...row, amount: p.total },
+      p.count,
+      p.scheduleId,
+      isoDate(today),
+      p.rate,
+      sinceOf(row),
+    )
+    if (typeof plan === 'string') return undefined
+    return {
+      scheduleId: p.scheduleId,
+      rule: plan.input.source,
+      total: p.total,
+      count: p.count,
+      each: plan.each,
+      rate: p.rate,
+      left: plan.left,
+      start: plan.input.start,
+    }
+  }
+  /** The account's opening balance date, before which periods are in it (ADR-175). */
+  const sinceOf = (row: Row): string | null =>
+    rows
+      .filter((r) => r.accountId === row.accountId && r.base?.isOpening)
+      .map((r) => r.date)
+      .toSorted()
+      .at(0) ?? null
+  /** Why a row's instalments cannot be set: a period of a plan, or installmentBlocked. */
+  const splitBlocked = (row: Row): string | null => {
+    const p = installmentPeriod(row, plans)
+    if (p && p.n > 1) return `這是分期的第 ${p.n} 期：在購買那筆的「期數」修改`
+    return installmentBlocked(row)
+  }
+  /** Every plan known here, by purchase: as read, then as changed here. */
+  const plans = new Map(savedInstallments)
+  for (const row of rows) {
+    if (!row.plan) continue
+    const plan = installmentOf(row)
+    if (plan) plans.set(row.id, plan)
+    else plans.delete(row.id)
+  }
   const splitRow = splitting ? rows.find((r) => r.key === splitting) : undefined
   const selection: Range | null =
     mode === 'visual' || (mode === 'insert' && bulk)
@@ -706,7 +746,7 @@ export function RegisterGrid({
   function startInstallmentEdit(row: Row, cell: number, clear = false) {
     const done = installmentOf(row)
     if (!done) {
-      const blocked = installmentBlocked(row)
+      const blocked = splitBlocked(row)
       if (blocked) return say(blocked, 'error')
       if (cell === 2) return say('先在「期數」填要分幾期', 'error')
     }
@@ -735,8 +775,8 @@ export function RegisterGrid({
       now +
         (cell === 1
           ? done
-            ? '改期數，Enter 重算；清空就取消分期'
-            : '要分幾期？打數字，Enter 分期（年利率在右邊一格）'
+            ? '改期數，Enter 預覽重算；清空或改成 1 就取消分期；:w 才儲存'
+            : '要分幾期？打數字，Enter 預覽（年利率在右邊一格），:w 才儲存'
           : '年利率（%），Enter 重算；空白或 0 是零利率'),
     )
   }
@@ -752,7 +792,8 @@ export function RegisterGrid({
       .trim()
     setMode('normal')
     if (detailCell === 1) {
-      if (text === '') {
+      // No periods, or one, is no plan.
+      if (text === '' || text === '1') {
         if (done) void installment(0)
         return true
       }
@@ -762,7 +803,6 @@ export function RegisterGrid({
         say('期數是 2 到 120 的整數，例如 12', 'error')
         return false
       }
-      if (done && n === done.count) return true
       void installment(n, done?.rate ?? 0)
       return true
     }
@@ -1470,7 +1510,12 @@ export function RegisterGrid({
           : ''
       case 'outflow':
       case 'inflow':
-        return amountCellText(row.amount, col, ctx.minorUnits)
+        // A split purchase's amount is typed as its total (ADR-176).
+        return amountCellText(
+          installmentOf(row)?.total ?? row.amount,
+          col,
+          ctx.minorUnits,
+        )
       case 'cleared':
         return ''
     }
@@ -1678,6 +1723,22 @@ export function RegisterGrid({
       say(refused, 'error')
       return null
     }
+    // A split purchase's amount is its total: the plan is made again from
+    // it, the row becoming its new first period (ADR-176).
+    const plan = installmentOf(current)
+    if (
+      plan?.count &&
+      plan.total !== null &&
+      patch.amount !== undefined &&
+      patch.amount !== plan.total
+    ) {
+      if (patch.amount >= 0) {
+        say('分期的交易只能是支出：先把期數改成 1 取消分期', 'error')
+        return null
+      }
+      installment(plan.count, plan.rate ?? 0, patch.amount)
+      return current
+    }
     updateRow(cursor.row, patch)
     setMessage(null)
     return { ...current, ...patch }
@@ -1821,8 +1882,64 @@ export function RegisterGrid({
         .filter((r) => r.anchor && rowStatus(r, ctx) === 'clean')
         .map((r) => [r.key, r.amount]),
     )
+    // Instalment plans waiting on rows go first (ADR-177): made with the
+    // same schedule every time, so a :w that fails after them only makes
+    // them again; a purchase deleted takes its plan with it.
+    const planUpserts: Array<ScheduleInput> = []
+    const planDeletes: Array<string> = []
+    const planned = new Set<string>()
+    for (const r of kept) {
+      if (held(r) || planned.has(r.id)) continue
+      const saved = savedInstallments?.get(r.id)
+      if (r.deleted && r.base && saved) {
+        planned.add(r.id)
+        planDeletes.push(saved.scheduleId)
+        continue
+      }
+      const p = r.plan
+      if (!p || r.deleted) continue
+      planned.add(r.id)
+      if ('remove' in p) {
+        planDeletes.push(p.scheduleId)
+        continue
+      }
+      const plan = installmentPlan(
+        { ...r, amount: p.total },
+        p.count,
+        p.scheduleId,
+        isoDate(today),
+        p.rate,
+        sinceOf(r),
+      )
+      if (typeof plan === 'string')
+        return reportProblems(
+          new Map([[r.id, { field: 'outflow', message: plan }]]),
+        )
+      planUpserts.push(plan.input)
+    }
     setSaving(true)
     try {
+      if (planUpserts.length > 0 || planDeletes.length > 0) {
+        const { error } = await api.POST(
+          '/budgets/{budgetId}/schedules/batch',
+          {
+            params: { path: { budgetId } },
+            body: {
+              upserts: planUpserts,
+              deletes: planDeletes,
+              installments: true,
+            },
+          },
+        )
+        if (error) {
+          const problem = 'errors' in error ? error.errors.at(0) : error
+          say(
+            `沒有儲存：分期${problem ? messageFor(problem.code, problem.message) : '無法建立'}`,
+            'error',
+          )
+          return false
+        }
+      }
       const { data, error, response } = await api.POST(
         '/budgets/{budgetId}/transactions/batch',
         { params: { path: { budgetId } }, body: { upserts, deletes } },
@@ -2179,13 +2296,13 @@ export function RegisterGrid({
    */
   /**
    * Splits the cursor's purchase into `n` instalments at a yearly `rate`
-   * (ADR-171, ADR-172), or changes or takes back its plan (ADR-173): a plan
-   * is kept from its purchase, as a loan's payments from its terms, so it is
-   * made again from the purchase's total with the same schedule, and `n` 0
-   * deletes it and gives the row its total back. The schedule is saved at
-   * once; the row's amount waits for :w.
+   * (ADR-171, ADR-172), makes its plan again (ADR-173, a `newTotal` being
+   * its 支出 typed, ADR-176), or takes it back (`n` 0). Nothing is saved
+   * here: the row becomes the plan's first period with the plan waiting on
+   * it, the status line saying what the plan comes to, and :w saves both
+   * (ADR-177), one undo step as any change.
    */
-  async function installment(n: number, rate = 0) {
+  function installment(n: number, rate = 0, newTotal?: number) {
     commandKeys.current = null
     const row = current
     if (!row) return say('沒有交易，按 o 新增一筆')
@@ -2193,61 +2310,60 @@ export function RegisterGrid({
     const existing = installmentOf(row)
     if (existing && existing.total === null)
       return say('這筆分期是之前建立的，沒有記錄總額，不能在這裡改', 'error')
-    if (!existing && n === 0) return
-    const total = existing?.total ?? row.amount
-    const plan =
-      n === 0
-        ? null
-        : installmentPlan(
-            { ...row, amount: total },
-            n,
-            existing?.scheduleId ?? crypto.randomUUID(),
-            isoDate(today),
-            rate,
-          )
-    if (typeof plan === 'string') return say(plan, 'error')
-    setSaving(true)
-    try {
-      const { error } = await api.POST('/budgets/{budgetId}/schedules/batch', {
-        params: { path: { budgetId } },
-        body: {
-          upserts: plan ? [plan.input] : [],
-          deletes: !plan && existing ? [existing.scheduleId] : [],
-          installments: true,
-        },
+    const saved = savedInstallments?.get(row.id)
+    const money = (v: number) => formatAmount(-v, ctx.minorUnits)
+    const pendingTotal = row.plan?.total
+    const total = newTotal ?? existing?.total ?? pendingTotal ?? row.amount
+    if (n === 0) {
+      if (!existing) return
+      updateRow(cursor.row, {
+        amount: total,
+        plan: saved
+          ? { scheduleId: saved.scheduleId, remove: true, total }
+          : undefined,
       })
-      if (error) {
-        const problem = 'errors' in error ? error.errors.at(0) : error
-        return say(
-          problem ? messageFor(problem.code, problem.message) : '無法建立分期',
-          'error',
-        )
-      }
-      const money = (v: number) => formatAmount(-v, ctx.minorUnits)
-      if (!plan) {
-        updateRow(cursor.row, { amount: total })
-        setSplitNow((m) => new Map(m).set(row.id, null))
-        return say(`已取消分期：這筆改回全額 ${money(total)}（:w 儲存）`)
-      }
-      updateRow(cursor.row, { amount: plan.first })
-      setSplitNow((m) =>
-        new Map(m).set(row.id, {
-          scheduleId: plan.input.id,
-          rule: plan.input.source,
-          total,
-          count: n,
-          each: plan.each,
-          rate,
-        }),
+      return say(
+        saved
+          ? `取消分期：這筆改回全額 ${money(total)}，已入帳的期數會刪掉（:w 儲存，u 復原）`
+          : `已取消分期：這筆改回全額 ${money(total)}`,
       )
-      say(
-        `${existing ? '已改成' : '分成'} ${n} 期：這筆是第一期 ${money(plan.first)}（:w 儲存），其餘 ${plan.left} 期每期 ${money(plan.each)}${plan.past > 0 ? `；已經過的 ${plan.past} 期當作繳過，不補記` : ''}`,
-      )
-    } catch {
-      say('無法連線至伺服器', 'error')
-    } finally {
-      setSaving(false)
     }
+    const scheduleId =
+      existing?.scheduleId ??
+      row.plan?.scheduleId ??
+      saved?.scheduleId ??
+      crypto.randomUUID()
+    const plan = installmentPlan(
+      { ...row, amount: total },
+      n,
+      scheduleId,
+      isoDate(today),
+      rate,
+      sinceOf(row),
+    )
+    if (typeof plan === 'string') return say(plan, 'error')
+    updateRow(cursor.row, {
+      amount: plan.first,
+      plan: { scheduleId, count: n, rate, total },
+    })
+    const dates = nextOccurrences(
+      plan.input.rule,
+      plan.input.start,
+      'noShift',
+      plan.input.start,
+      plan.left,
+    ).map((o) => formatDate(o.nominal))
+    const when =
+      dates.length > 3 ? `${dates.slice(0, 3).join('、')}…` : dates.join('、')
+    const each =
+      plan.first === plan.each
+        ? `每期 ${money(plan.each)}`
+        : `第 1 期 ${money(plan.first)}，之後每期 ${money(plan.each)}`
+    say(
+      `預覽 ${n} 期：${each}，其餘 ${plan.left} 期在 ${when}${
+        plan.due > 0 ? `；已到期的 ${plan.due} 期 :w 後入帳` : ''
+      }${saved ? '；已入帳的期數會照新的計畫重新入帳' : ''}（:w 儲存，u 復原）`,
+    )
   }
 
   /**
@@ -3291,7 +3407,7 @@ export function RegisterGrid({
                           lefts={detailLefts}
                           ctx={ctx}
                           installment={installmentOf(row) ?? null}
-                          blocked={installmentBlocked(row)}
+                          blocked={splitBlocked(row)}
                           onPick={(cell, enter) => {
                             if (mode === 'insert' && !commitCell(edit)) return
                             if (mode === 'visual') endVisual()
@@ -3321,6 +3437,7 @@ export function RegisterGrid({
                           toggleDetails(v.index, false)
                         }}
                         installment={installmentOf(row) ?? null}
+                        period={installmentPeriod(row, plans)}
                         movedTo={
                           shown.has(row.accountId)
                             ? null
@@ -3545,6 +3662,7 @@ function RowView({
   onFold,
   movedTo,
   installment,
+  period,
   layout,
   status,
   problem,
@@ -3567,6 +3685,8 @@ function RowView({
   movedTo: string | null
   /** Its instalments, when the purchase was split (ADR-171). */
   installment: Installment | null
+  /** Which period of a plan it is: the purchase, or one its schedule posted (ADR-175). */
+  period: { n: number; of: number | null } | null
   layout: Layout
   status: RowStatus
   problem: RowProblem | undefined
@@ -3692,11 +3812,11 @@ function RowView({
             <span className="truncate">
               {row.note}
               {/* The plan after the note, which stays the row's own (ADR-173). */}
-              {installment && (
+              {period && (
                 <span className="text-kraft/80">
                   {row.note && '・'}
-                  分期 1/{installment.count ?? '?'}
-                  {installment.total !== null &&
+                  分期 {period.n}/{period.of ?? '?'}
+                  {installment?.total != null &&
                     `・總額 ${formatAmount(-installment.total, ctx.minorUnits)}`}
                 </span>
               )}
@@ -3967,16 +4087,15 @@ function DetailRow({
         style={{ left: lefts[1], width: DETAIL_WIDTHS[1] }}
         title={
           installment
-            ? `${installmentText(installment, ctx.minorUnits)}；其餘的期數是排程「${installment.rule}」。改期數就重算，清空就取消分期`
-            : (blocked ?? '打期數就分期')
+            ? `${installmentText(installment, ctx.minorUnits)}；其餘的期數是排程「${installment.rule}」。改期數就重算，清空就取消分期；:w 才儲存`
+            : (blocked ?? '不分期：打期數就分期')
         }
       >
+        {/* A number, as any cell holds; — when there is none, as 年利率. */}
         {installment ? (
-          <span className="text-kraft">{installment.count ?? '?'} 期</span>
-        ) : blocked ? (
-          <span className="font-sans text-muted-foreground">—</span>
+          <span>{installment.count ?? '?'}</span>
         ) : (
-          <span className="font-sans text-muted-foreground">不分期</span>
+          <span className="font-sans text-muted-foreground">—</span>
         )}
       </span>
       {label('年利率', lefts[2])}
@@ -3990,13 +4109,7 @@ function DetailRow({
         title={installment ? '改年利率就重算；0 是零利率' : '先填期數'}
       >
         {installment ? (
-          <span
-            className={
-              installment.rate ? 'text-kraft' : 'text-muted-foreground'
-            }
-          >
-            {installment.rate ?? 0}%
-          </span>
+          <span>{installment.rate ?? 0}%</span>
         ) : (
           <span className="font-sans text-muted-foreground">—</span>
         )}

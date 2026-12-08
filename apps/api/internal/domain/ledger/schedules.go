@@ -391,7 +391,30 @@ func (h *Handlers) SaveSchedules(ctx context.Context, req api.SaveSchedulesReque
 
 	caller := uuid.NullUUID{UUID: reqctx.Caller(ctx).UserID, Valid: true}
 	var deleted int32
+	// An instalment plan made again or taken back from its purchase loses
+	// what it posted, which it posts again as the plan now says (ADR-177).
+	replanned := map[uuid.UUID]bool{}
+	if fromPurchase {
+		for _, u := range b.Upserts {
+			if old[u.Id].InstallmentOf.Valid {
+				replanned[u.Id] = true
+			}
+		}
+		for _, id := range b.Deletes {
+			if old[id].InstallmentOf.Valid {
+				replanned[id] = true
+			}
+		}
+	}
 	err = h.s.inTx(ctx, func(q *db.Queries) error {
+		for id := range replanned {
+			if err := q.DeleteSchedulePostings(ctx, db.DeleteSchedulePostingsParams{BudgetID: budgetID, ScheduleID: uuid.NullUUID{UUID: id, Valid: true}}); err != nil {
+				return err
+			}
+			if err := q.DeleteScheduleSkips(ctx, id); err != nil {
+				return err
+			}
+		}
 		for _, id := range b.Deletes {
 			n, err := q.DeleteSchedule(ctx, db.DeleteScheduleParams{BudgetID: budgetID, ID: id})
 			if err != nil {
@@ -426,7 +449,7 @@ func (h *Handlers) SaveSchedules(ctx context.Context, req api.SaveSchedulesReque
 			}
 			// Occurrences already behind the schedule are never posted again.
 			floor := day(u.Start.Time)
-			if o, ok := old[u.Id]; ok {
+			if o, ok := old[u.Id]; ok && !replanned[u.Id] {
 				if o.NextOccurrence.Valid && day(o.NextOccurrence.Time).After(floor) {
 					floor = day(o.NextOccurrence.Time)
 				} else if l, ok := last[u.Id]; ok && !o.NextOccurrence.Valid && !l.Before(floor) {

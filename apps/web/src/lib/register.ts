@@ -35,6 +35,32 @@ export interface Installment {
   each: number
   /** The plan's yearly rate, in percent; 0 or null without interest (ADR-172). */
   rate: number | null
+  /** The periods its schedule posts, and the first of them (ADR-175). */
+  left: number
+  start: string
+}
+
+/**
+ * Which period of its plan a row is (ADR-175): 1 for the purchase, else
+ * that of the schedule's occurrence it was posted from (or is, 預定), the
+ * plan's periods before its schedule counted; null when it is neither.
+ */
+export function installmentPeriod(
+  row: Row,
+  plans: Map<string, Installment>,
+): { n: number; of: number | null } | null {
+  const own = plans.get(row.id)
+  if (own) return { n: 1, of: own.count }
+  const scheduleId = row.planned?.scheduleId ?? row.base?.scheduleId
+  const occurrence = row.planned?.occurrence ?? row.base?.occurrenceDate
+  if (!scheduleId || !occurrence) return null
+  const plan = [...plans.values()].find((p) => p.scheduleId === scheduleId)
+  if (!plan) return null
+  const [sy, sm] = plan.start.split('-').map(Number)
+  const [oy, om] = occurrence.split('-').map(Number)
+  const months = (oy - sy) * 12 + (om - sm)
+  const before = plan.count === null ? 1 : plan.count - plan.left
+  return { n: before + 1 + months, of: plan.count }
 }
 
 export interface AccountRef {
@@ -161,7 +187,18 @@ export interface Row {
    * the change on :w. Absent on rows from drafts older than schedules.
    */
   planned?: Planned | null
+  /**
+   * A purchase's instalment plan as changed here and not saved yet
+   * (ADR-177): what :w makes of it, or takes back; absent when unchanged.
+   * The row's amount is already the plan's first period.
+   */
+  plan?: PendingPlan
 }
+
+/** An instalment plan waiting for :w (ADR-177). */
+export type PendingPlan =
+  | { scheduleId: string; count: number; rate: number; total: number }
+  | { scheduleId: string; remove: true; total: number }
 
 export interface Context {
   accounts: Map<string, AccountRef>
@@ -760,6 +797,8 @@ const statusCache = new WeakMap<Context, WeakMap<Row, RowStatus>>()
 export function rowStatus(row: Row, ctx: Context): RowStatus {
   if (!row.base) return 'new'
   if (row.deleted) return 'deleted'
+  // A plan waiting for :w is a change, whatever the amount (ADR-177).
+  if (row.plan) return 'changed'
   let known = statusCache.get(ctx)
   if (!known) {
     known = new WeakMap()

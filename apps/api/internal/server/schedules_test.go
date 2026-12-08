@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -490,6 +491,62 @@ func TestScheduleInstallmentOf(t *testing.T) {
 	wantStatus(t, rec, http.StatusOK)
 	if _, ok := listSchedules(t, admin, f.budget)[in.Id]; ok {
 		t.Fatal("the plan is still there after its purchase cancelled it")
+	}
+	// A plan whose periods have begun (today is 11/20): those due are posted
+	// when it is saved, each naming its schedule and occurrence (ADR-175).
+	begun := monthly(uuid.New(), f.card.Id, &f.food.Id, "5", date(2026, 11, 5), -500)
+	begun.InstallmentOf = &purchase
+	rec = admin.do(http.MethodPost, budgetPath(f.budget, "/schedules/batch"),
+		api.ScheduleBatch{Upserts: []api.ScheduleInput{begun}, Deletes: []uuid.UUID{}, Installments: &yes})
+	wantStatus(t, rec, http.StatusOK)
+	var posted *api.Transaction
+	for _, tx := range register(t, admin, f.budget, f.card) {
+		if tx.ScheduleId != nil && *tx.ScheduleId == begun.Id {
+			posted = &tx
+		}
+	}
+	if posted == nil || posted.OccurrenceDate == nil || posted.OccurrenceDate.String() != "2026-11-05" {
+		t.Fatalf("posted period = %+v", posted)
+	}
+	// Made again from its purchase (ADR-177): what it posted goes, and is
+	// posted again as the plan now says; taken back, it all goes.
+	periods := func() []int64 {
+		var out []int64
+		for _, tx := range register(t, admin, f.budget, f.card) {
+			if tx.ScheduleId != nil && *tx.ScheduleId == begun.Id {
+				out = append(out, tx.Entries[0].Amount)
+			}
+		}
+		return out
+	}
+	begun.Amount = -600
+	rec = admin.do(http.MethodPost, budgetPath(f.budget, "/schedules/batch"),
+		api.ScheduleBatch{Upserts: []api.ScheduleInput{begun}, Deletes: []uuid.UUID{}, Installments: &yes})
+	wantStatus(t, rec, http.StatusOK)
+	if got := periods(); len(got) != 1 || got[0] != -600 {
+		t.Fatalf("periods after the plan was made again = %v", got)
+	}
+	rec = admin.do(http.MethodPost, budgetPath(f.budget, "/schedules/batch"),
+		api.ScheduleBatch{Upserts: []api.ScheduleInput{}, Deletes: []uuid.UUID{begun.Id}, Installments: &yes})
+	wantStatus(t, rec, http.StatusOK)
+	if got := periods(); len(got) != 0 {
+		t.Fatalf("periods after the plan was taken back = %v", got)
+	}
+	// The 30th, or a shorter month's last day (ADR-175), as card dates are.
+	thirtieth := monthly(uuid.New(), f.card.Id, &f.food.Id, "30", date(2026, 10, 30), -700)
+	thirtieth.Source, thirtieth.Rule = "每月 30 日（小月月底），共 5 次", "FREQ=MONTHLY;BYMONTHDAY=28,29,30;BYSETPOS=-1;COUNT=5"
+	thirtieth.InstallmentOf = &purchase
+	rec = admin.do(http.MethodPost, budgetPath(f.budget, "/schedules/batch"),
+		api.ScheduleBatch{Upserts: []api.ScheduleInput{thirtieth}, Deletes: []uuid.UUID{}, Installments: &yes})
+	wantStatus(t, rec, http.StatusOK)
+	var dates []string
+	for _, o := range upcoming(t, admin, f.budget, "2027-03-31") {
+		if o.ScheduleId == thirtieth.Id {
+			dates = append(dates, o.Occurrence.String())
+		}
+	}
+	if fmt.Sprint(dates) != "[2026-11-30 2026-12-30 2027-01-30 2027-02-28]" {
+		t.Fatalf("the 30th or the month's last day = %v", dates)
 	}
 	plain := monthly(uuid.New(), f.bank.Id, &f.food.Id, "1", date(2026, 12, 1), -300)
 	mustSaveSchedules(t, admin, f.budget, plain)

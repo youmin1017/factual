@@ -10,6 +10,7 @@ import {
   foreignAccount,
   formatDate,
   fullDate,
+  installmentPeriod,
   isAdjustment,
   isBlankNew,
   matchScore,
@@ -811,5 +812,38 @@ assert.deepEqual(parseTsv('"x\ty"\t"say ""hi"""\n"two\nlines"\t1,280'), [
 ])
 
 assert.equal(fullDate('2027-01-07'), '2027/01/07')
+
+// Which period of its plan a row is (ADR-175): the purchase is the first;
+// the schedule posts the rest, 11 from 11/30.
+{
+  const plans = new Map([
+    [
+      'buy',
+      {
+        scheduleId: 'plan',
+        rule: '每月 30 日（小月月底），共 11 次',
+        total: -12000,
+        count: 12,
+        each: -1000,
+        rate: 0,
+        left: 11,
+        start: '2026-11-30',
+      },
+    ],
+  ])
+  const buy = { ...newRow('buy', '2026-10-30', card), amount: -1000 }
+  assert.deepEqual(installmentPeriod(buy, plans), { n: 1, of: 12 })
+  const posted = {
+    ...newRow('p1', '2026-11-30', card),
+    base: { scheduleId: 'plan', occurrenceDate: '2026-11-30' },
+  } as unknown as Parameters<typeof installmentPeriod>[0]
+  assert.deepEqual(installmentPeriod(posted, plans), { n: 2, of: 12 })
+  const planned = {
+    ...newRow('p2', '2027-02-28', card),
+    planned: { scheduleId: 'plan', occurrence: '2027-02-28' },
+  } as unknown as Parameters<typeof installmentPeriod>[0]
+  assert.deepEqual(installmentPeriod(planned, plans), { n: 5, of: 12 })
+  assert.equal(installmentPeriod(newRow('x', '2026-12-01', card), plans), null)
+}
 
 console.log('register: ok')

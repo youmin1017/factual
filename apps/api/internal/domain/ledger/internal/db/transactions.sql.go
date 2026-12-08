@@ -213,7 +213,7 @@ func (q *Queries) ListRegisterEntries(ctx context.Context, arg ListRegisterEntri
 
 const listRegisterTransactions = `-- name: ListRegisterTransactions :many
 select t.id, t.date, t.payee_id, p.name as payee_name, t.note, t.needs_review, t.is_opening, t.shared_expense_id,
-       t.anchor_balance
+       t.anchor_balance, t.schedule_id, t.occurrence_date
   from transactions t
   left join payees p on p.id = t.payee_id
  where t.budget_id = $1
@@ -236,6 +236,8 @@ type ListRegisterTransactionsRow struct {
 	IsOpening       bool
 	SharedExpenseID uuid.NullUUID
 	AnchorBalance   pgtype.Int8
+	ScheduleID      uuid.NullUUID
+	OccurrenceDate  pgtype.Date
 }
 
 // Transactions with an entry on the account, oldest first.
@@ -258,6 +260,8 @@ func (q *Queries) ListRegisterTransactions(ctx context.Context, arg ListRegister
 			&i.IsOpening,
 			&i.SharedExpenseID,
 			&i.AnchorBalance,
+			&i.ScheduleID,
+			&i.OccurrenceDate,
 		); err != nil {
 			return nil, err
 		}
@@ -329,7 +333,7 @@ func (q *Queries) ListScopeEntries(ctx context.Context, arg ListScopeEntriesPara
 
 const listScopeTransactions = `-- name: ListScopeTransactions :many
 select t.id, t.date, t.payee_id, p.name as payee_name, t.note, t.needs_review, t.is_opening, t.shared_expense_id,
-       t.anchor_balance
+       t.anchor_balance, t.schedule_id, t.occurrence_date
   from transactions t
   left join payees p on p.id = t.payee_id
  where t.budget_id = $1
@@ -356,6 +360,8 @@ type ListScopeTransactionsRow struct {
 	IsOpening       bool
 	SharedExpenseID uuid.NullUUID
 	AnchorBalance   pgtype.Int8
+	ScheduleID      uuid.NullUUID
+	OccurrenceDate  pgtype.Date
 }
 
 // Transactions with an entry on an account in the scope (on_budget null:
@@ -379,6 +385,8 @@ func (q *Queries) ListScopeTransactions(ctx context.Context, arg ListScopeTransa
 			&i.IsOpening,
 			&i.SharedExpenseID,
 			&i.AnchorBalance,
+			&i.ScheduleID,
+			&i.OccurrenceDate,
 		); err != nil {
 			return nil, err
 		}

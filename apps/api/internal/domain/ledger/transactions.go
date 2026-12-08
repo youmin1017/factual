@@ -95,6 +95,10 @@ func transactionsOut(txs []db.ListRegisterTransactionsRow, entries []db.ListRegi
 		if t.AnchorBalance.Valid {
 			tx.AnchorBalance = &t.AnchorBalance.Int64
 		}
+		tx.ScheduleId = idPtr(t.ScheduleID)
+		if t.OccurrenceDate.Valid {
+			tx.OccurrenceDate = &openapi_types.Date{Time: t.OccurrenceDate.Time}
+		}
 		out = append(out, tx)
 	}
 	return out

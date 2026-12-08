@@ -2618,6 +2618,13 @@ export interface components {
        * @description The shared expense this transaction was generated from (ADR-035); it is changed on the friend's page, not in the register.
        */
       sharedExpenseId?: string | null
+      /**
+       * Format: uuid
+       * @description The schedule that posted it (ADR-085), with the occurrence it is; an instalment's period is read from them (ADR-175).
+       */
+      scheduleId?: string | null
+      /** Format: date */
+      occurrenceDate?: string | null
       entries: components['schemas']['Entry'][]
     }
     OpenStatement: {

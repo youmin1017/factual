@@ -485,7 +485,9 @@ export function scheduleFromRow(
   }
   if (row.amount === 0) return '金額是 0 的交易不能變成排程'
   const day = Number(row.date.slice(8, 10))
-  const parsed = parseRule(day > 28 ? '每月最後一天' : `每月 ${day} 日`)
+  const parsed = parseRule(
+    day > 28 ? `每月 ${day} 日（小月月底）` : `每月 ${day} 日`,
+  )
   if ('error' in parsed) return parsed.error
   const after = addDays(row.date, 1)
   const tomorrow = addDays(today, 1)
@@ -521,10 +523,15 @@ export interface InstallmentPlan {
   each: number
   /** The schedule of the instalments still to come. */
   input: ScheduleInput
-  /** Instalments already past (counted as paid, not posted). */
+  /**
+   * Instalments before the account's opening balance (`since`): its
+   * balance holds them, so they are not posted (ADR-175).
+   */
   past: number
   /** Instalments the schedule posts. */
   left: number
+  /** Of those, the ones due by today: posted as soon as the plan is saved. */
+  due: number
 }
 
 /**
@@ -601,7 +608,10 @@ export function installmentBlocked(row: Row): string | null {
 /**
  * `:installment N` on a purchase: the row becomes the first instalment
  * (the total divided by N, the remainder on it) and a monthly schedule on
- * its day holds the others still to come; dates already past count as paid.
+ * its day holds the others (a day past the 28th falling on a shorter
+ * month's last day, ADR-175). Periods before `since`, the account's opening
+ * balance, are in that balance and count as paid; the others, past ones
+ * included, are the schedule's, the past ones posted as soon as it is saved.
  * A message instead when the row cannot be split so.
  */
 export function installmentPlan(
@@ -611,6 +621,8 @@ export function installmentPlan(
   today: string,
   /** The plan's yearly rate, in percent (ADR-172); 0 without interest. */
   rate = 0,
+  /** The account's opening balance date, if it has one (ADR-175). */
+  since: string | null = null,
 ): InstallmentPlan | string {
   if (!Number.isInteger(n) || n < 2 || n > 120) return '期數是 2 到 120'
   const blocked = installmentBlocked(row)
@@ -619,7 +631,7 @@ export function installmentPlan(
   const { first, each } = installmentAmounts(row.amount, n, rate)
   if (each === 0) return '金額太小，分不了這麼多期'
   const day = Number(row.date.slice(8, 10))
-  const text = day > 28 ? '每月最後一天' : `每月 ${day} 日`
+  const text = day > 28 ? `每月 ${day} 日（小月月底）` : `每月 ${day} 日`
   const parsed = parseRule(text)
   if ('error' in parsed) return parsed.error
   const later = nextOccurrences(
@@ -629,9 +641,9 @@ export function installmentPlan(
     addDays(row.date, 1),
     n - 1,
   ).map((o) => o.nominal)
-  const coming = later.filter((d) => d > today)
+  const coming = later.filter((d) => !since || d >= since)
   if (coming.length === 0) {
-    return `${n} 期的日期都已經過了，不用建立排程（已經繳過的不會補記）`
+    return `${n} 期都在這個帳戶的期初餘額之前，已經算在餘額裡，不用建立排程`
   }
   const counted = parseRule(`${text}，共 ${coming.length} 次`)
   if ('error' in counted) return counted.error
@@ -640,6 +652,7 @@ export function installmentPlan(
     each,
     past: later.length - coming.length,
     left: coming.length,
+    due: coming.filter((d) => d <= today).length,
     input: {
       id,
       source: describeRRule(counted.rule, counted.shift) ?? '',

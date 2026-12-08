@@ -28,6 +28,12 @@ export interface Rule {
   count: number | null
   /** Last possible date, inclusive. */
   until: string | null
+  /**
+   * A day of the month past the 28th that falls on the month's last day in
+   * shorter months (`每月 30 日（小月月底）`, ADR-175), as card dates and
+   * instalments do: `BYMONTHDAY=28,29,30;BYSETPOS=-1`.
+   */
+  orLast?: boolean
 }
 
 export interface ParsedRule {
@@ -153,6 +159,7 @@ export function parseRule(text: string): ParsedRule | { error: string } {
       const d = Number(m[1])
       if (d < 1 || d > 31) return { error: '每月的日期是 1 到 31' }
       rule.byMonthDay = [d]
+      if (d > 28 && take(/^[（(]?小月月底[）)]?/)) rule.orLast = true
     }
   } else if ((m = take(new RegExp(`^每(?:${NUM}個?)?年`)))) {
     rule.freq = 'YEARLY'
@@ -477,7 +484,12 @@ export function writeRRule(r: Rule): string {
   const parts = [`FREQ=${r.freq}`]
   if (r.interval > 1) parts.push(`INTERVAL=${r.interval}`)
   if (r.byMonth.length) parts.push(`BYMONTH=${r.byMonth.join(',')}`)
-  if (r.byMonthDay.length) parts.push(`BYMONTHDAY=${r.byMonthDay.join(',')}`)
+  const day = r.byMonthDay.at(0)
+  if (r.orLast && day !== undefined && day > 28) {
+    const days = Array.from({ length: day - 27 }, (_, i) => 28 + i)
+    parts.push(`BYMONTHDAY=${days.join(',')}`, 'BYSETPOS=-1')
+  } else if (r.byMonthDay.length)
+    parts.push(`BYMONTHDAY=${r.byMonthDay.join(',')}`)
   if (r.byDay.length) {
     parts.push(
       `BYDAY=${r.byDay.map((b) => `${b.n || ''}${dayCodes[b.day]}`).join(',')}`,
@@ -500,6 +512,7 @@ export function readRRule(text: string): Rule | null {
     until: null,
   }
   let freq = false
+  let setPos = false
   for (const part of text.split(';')) {
     const [key, value = ''] = part.split('=')
     const ints = () => value.split(',').map(Number)
@@ -538,9 +551,22 @@ export function readRRule(text: string): Rule | null {
         r.until = `${m[1]}-${m[2]}-${m[3]}`
         break
       }
+      case 'BYSETPOS':
+        if (value !== '-1') return null
+        setPos = true
+        break
       default:
         return null
     }
+  }
+  // 28..D with BYSETPOS=-1: the D-th, or the last day of a shorter month.
+  if (setPos) {
+    const days = r.byMonthDay
+    const last = days.at(-1) ?? 0
+    const run = days.every((d, i) => d === 28 + i)
+    if (!run || last <= 28 || r.freq !== 'MONTHLY') return null
+    r.byMonthDay = [last]
+    r.orLast = true
   }
   const numbers = [r.interval, ...r.byMonth, ...r.byMonthDay]
   if (!freq || numbers.some((n) => !Number.isInteger(n))) return null
@@ -577,7 +603,11 @@ function matches(r: Rule, start: number, day: number): boolean {
   const [ty, tm, td] = [t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate()]
   const wd = weekdayOf(day)
   const monthDayOk = (days: Array<number>) =>
-    days.some((v) => (v > 0 ? td === v : td === daysInMonth(ty, tm) + v + 1))
+    days.some((v) =>
+      v > 0
+        ? td === (r.orLast ? Math.min(v, daysInMonth(ty, tm)) : v)
+        : td === daysInMonth(ty, tm) + v + 1,
+    )
   switch (r.freq) {
     case 'DAILY':
       return (day - start) % r.interval === 0
@@ -748,7 +778,8 @@ export function describeRule(r: Rule, shift: HolidayShift): string {
       const day = r.byMonthDay.at(0)
       const by = r.byDay.at(0)
       if (day === -1) text += '最後一天'
-      else if (day !== undefined) text += ` ${day} 日`
+      else if (day !== undefined)
+        text += ` ${day} 日${r.orLast ? '（小月月底）' : ''}`
       else if (by && by.n === -1) text += `最後一個週${dayNames[by.day]}`
       else if (by) text += `第 ${by.n || 1} 個週${dayNames[by.day]}`
       break

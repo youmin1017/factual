@@ -242,14 +242,14 @@ assert.equal(
   )
   assert.ok(typeof todays !== 'string')
   assert.equal(todays.first, '2026-12-23')
-  // The 31st becomes the month's last day.
+  // The 31st, or a shorter month's last day (ADR-175).
   const late = scheduleFromRow(
     { ...paid, date: '2026-10-31' },
     's9',
     '2026-11-23',
   )
   assert.ok(typeof late !== 'string')
-  assert.equal(late.input.source, '每月最後一天')
+  assert.equal(late.input.source, '每月 31 日（小月月底）')
   assert.equal(late.first, '2026-11-30')
   assert.equal(
     scheduleFromRow({ ...paid, amount: 0 }, 's9', '2026-11-23'),
@@ -280,36 +280,59 @@ assert.equal(
   assert.equal(plan.input.amount, -3333)
   assert.equal(plan.input.budgetMode, 'full')
   assert.equal(plan.input.note, '分期（共 3 期）')
-  // Bought in July in 12: August to November are past.
+  // Bought in July in 12, the card's opening balance on 10/01 (ADR-175):
+  // August and September are in that balance; October and November are
+  // posted when the plan is saved.
   const old = installmentPlan(
     { ...laptop, date: '2026-07-15', amount: -12000 },
     12,
     's11',
     '2026-11-23',
+    0,
+    '2026-10-01',
   )
   assert.ok(typeof old !== 'string')
-  assert.equal(old.past, 4)
-  assert.equal(old.left, 7)
-  assert.equal(old.input.start, '2026-12-15')
-  assert.equal(old.input.source, '每月 15 日，共 7 次')
-  // The 31st: the month's last day.
-  const late = installmentPlan(
-    { ...laptop, date: '2026-10-31' },
-    3,
-    's12',
+  assert.equal(old.past, 2)
+  assert.equal(old.left, 9)
+  assert.equal(old.due, 2)
+  assert.equal(old.input.start, '2026-10-15')
+  assert.equal(old.input.source, '每月 15 日，共 9 次')
+  // No opening balance: every period after the purchase is the schedule's.
+  const fresh = installmentPlan(
+    { ...laptop, date: '2026-07-15', amount: -12000 },
+    12,
+    's11',
     '2026-11-23',
+  )
+  assert.ok(typeof fresh !== 'string')
+  assert.equal(fresh.past, 0)
+  assert.equal(fresh.left, 11)
+  assert.equal(fresh.due, 4)
+  assert.equal(fresh.input.start, '2026-08-15')
+  // Bought on 10/30: the 30th, February's last day (ADR-175); 11/30 is due.
+  const late = installmentPlan(
+    { ...laptop, date: '2026-10-30' },
+    6,
+    's12',
+    '2026-12-08',
+    0,
+    '2026-11-20',
   )
   assert.ok(typeof late !== 'string')
   assert.equal(late.input.start, '2026-11-30')
-  assert.equal(late.input.source, '每月最後一天，共 2 次')
+  assert.equal(late.input.source, '每月 30 日（小月月底），共 5 次')
+  assert.equal(late.due, 1)
   assert.equal(
     typeof installmentPlan(
       { ...laptop, date: '2025-01-15' },
       3,
       's',
       '2026-11-23',
+      0,
+      '2026-01-01',
     ),
     'string',
+    'every period before the opening balance',
   )
   assert.equal(
     installmentPlan({ ...laptop, amount: 500 }, 3, 's', '2026-11-23'),
