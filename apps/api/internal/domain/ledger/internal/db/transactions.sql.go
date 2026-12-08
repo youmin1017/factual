@@ -213,12 +213,12 @@ func (q *Queries) ListRegisterEntries(ctx context.Context, arg ListRegisterEntri
 
 const listRegisterTransactions = `-- name: ListRegisterTransactions :many
 select t.id, t.date, t.payee_id, p.name as payee_name, t.note, t.needs_review, t.is_opening, t.shared_expense_id,
-       t.anchor_balance, t.schedule_id, t.occurrence_date
+       t.anchor_balance, t.schedule_id, t.occurrence_date, t.day_order
   from transactions t
   left join payees p on p.id = t.payee_id
  where t.budget_id = $1
    and exists (select 1 from entries e where e.transaction_id = t.id and e.account_id = $2)
- order by t.date, t.created_at, t.id
+ order by t.date, t.day_order nulls last, t.created_at, t.id
 `
 
 type ListRegisterTransactionsParams struct {
@@ -238,6 +238,7 @@ type ListRegisterTransactionsRow struct {
 	AnchorBalance   pgtype.Int8
 	ScheduleID      uuid.NullUUID
 	OccurrenceDate  pgtype.Date
+	DayOrder        pgtype.Int4
 }
 
 // Transactions with an entry on the account, oldest first.
@@ -262,6 +263,7 @@ func (q *Queries) ListRegisterTransactions(ctx context.Context, arg ListRegister
 			&i.AnchorBalance,
 			&i.ScheduleID,
 			&i.OccurrenceDate,
+			&i.DayOrder,
 		); err != nil {
 			return nil, err
 		}
@@ -333,7 +335,7 @@ func (q *Queries) ListScopeEntries(ctx context.Context, arg ListScopeEntriesPara
 
 const listScopeTransactions = `-- name: ListScopeTransactions :many
 select t.id, t.date, t.payee_id, p.name as payee_name, t.note, t.needs_review, t.is_opening, t.shared_expense_id,
-       t.anchor_balance, t.schedule_id, t.occurrence_date
+       t.anchor_balance, t.schedule_id, t.occurrence_date, t.day_order
   from transactions t
   left join payees p on p.id = t.payee_id
  where t.budget_id = $1
@@ -342,7 +344,7 @@ select t.id, t.date, t.payee_id, p.name as payee_name, t.note, t.needs_review, t
                  join accounts a on a.id = e.account_id
                 where e.transaction_id = t.id
                   and ($2::boolean is null or a.on_budget = $2::boolean))
- order by t.date, t.created_at, t.id
+ order by t.date, t.day_order nulls last, t.created_at, t.id
 `
 
 type ListScopeTransactionsParams struct {
@@ -362,6 +364,7 @@ type ListScopeTransactionsRow struct {
 	AnchorBalance   pgtype.Int8
 	ScheduleID      uuid.NullUUID
 	OccurrenceDate  pgtype.Date
+	DayOrder        pgtype.Int4
 }
 
 // Transactions with an entry on an account in the scope (on_budget null:
@@ -387,6 +390,7 @@ func (q *Queries) ListScopeTransactions(ctx context.Context, arg ListScopeTransa
 			&i.AnchorBalance,
 			&i.ScheduleID,
 			&i.OccurrenceDate,
+			&i.DayOrder,
 		); err != nil {
 			return nil, err
 		}
@@ -466,6 +470,24 @@ func (q *Queries) MarkReviewed(ctx context.Context, arg MarkReviewedParams) (int
 	return result.RowsAffected(), nil
 }
 
+const setDayOrder = `-- name: SetDayOrder :exec
+update transactions set day_order = $1
+ where budget_id = $2 and id = $3
+`
+
+type SetDayOrderParams struct {
+	DayOrder pgtype.Int4
+	BudgetID uuid.UUID
+	ID       uuid.UUID
+}
+
+// Where a transaction stands within its day (ADR-178); nothing else of it
+// changes, not even whether it needs review.
+func (q *Queries) SetDayOrder(ctx context.Context, arg SetDayOrderParams) error {
+	_, err := q.db.Exec(ctx, setDayOrder, arg.DayOrder, arg.BudgetID, arg.ID)
+	return err
+}
+
 const setTransactionAnchor = `-- name: SetTransactionAnchor :exec
 update transactions set anchor_balance = $1
  where budget_id = $2 and id = $3
@@ -523,10 +545,13 @@ func (q *Queries) UpsertPayee(ctx context.Context, arg UpsertPayeeParams) (uuid.
 }
 
 const upsertTransaction = `-- name: UpsertTransaction :exec
-insert into transactions (id, budget_id, date, payee_id, note, created_by)
-values ($1, $2, $3, $4, $5, $6)
+insert into transactions (id, budget_id, date, payee_id, note, created_by, day_order)
+values ($1, $2, $3, $4, $5, $6,
+        $7)
 on conflict (id) do update
    set date = excluded.date, payee_id = excluded.payee_id, note = excluded.note,
+       day_order = coalesce(excluded.day_order,
+                            case when transactions.date = excluded.date then transactions.day_order end),
        -- Saving an edit is reviewing it (ADR-085).
        needs_review = false, updated_at = now()
  where transactions.budget_id = excluded.budget_id
@@ -539,9 +564,12 @@ type UpsertTransactionParams struct {
 	PayeeID   uuid.NullUUID
 	Note      string
 	CreatedBy uuid.NullUUID
+	DayOrder  pgtype.Int4
 }
 
 // The caller has checked that an existing id belongs to this budget.
+// Without a day order it keeps its own, unless it moves to another day,
+// where it comes after those that were ordered (ADR-178).
 func (q *Queries) UpsertTransaction(ctx context.Context, arg UpsertTransactionParams) error {
 	_, err := q.db.Exec(ctx, upsertTransaction,
 		arg.ID,
@@ -550,6 +578,7 @@ func (q *Queries) UpsertTransaction(ctx context.Context, arg UpsertTransactionPa
 		arg.PayeeID,
 		arg.Note,
 		arg.CreatedBy,
+		arg.DayOrder,
 	)
 	return err
 }

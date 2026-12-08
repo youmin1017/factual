@@ -1,12 +1,12 @@
 -- name: ListRegisterTransactions :many
 -- Transactions with an entry on the account, oldest first.
 select t.id, t.date, t.payee_id, p.name as payee_name, t.note, t.needs_review, t.is_opening, t.shared_expense_id,
-       t.anchor_balance, t.schedule_id, t.occurrence_date
+       t.anchor_balance, t.schedule_id, t.occurrence_date, t.day_order
   from transactions t
   left join payees p on p.id = t.payee_id
  where t.budget_id = $1
    and exists (select 1 from entries e where e.transaction_id = t.id and e.account_id = $2)
- order by t.date, t.created_at, t.id;
+ order by t.date, t.day_order nulls last, t.created_at, t.id;
 
 -- name: ListRegisterEntries :many
 -- Every entry of the transactions above, including those on other accounts.
@@ -55,10 +55,15 @@ returning id;
 
 -- name: UpsertTransaction :exec
 -- The caller has checked that an existing id belongs to this budget.
-insert into transactions (id, budget_id, date, payee_id, note, created_by)
-values (sqlc.arg(id), sqlc.arg(budget_id), sqlc.arg(date), sqlc.narg(payee_id), sqlc.arg(note), sqlc.narg(created_by))
+-- Without a day order it keeps its own, unless it moves to another day,
+-- where it comes after those that were ordered (ADR-178).
+insert into transactions (id, budget_id, date, payee_id, note, created_by, day_order)
+values (sqlc.arg(id), sqlc.arg(budget_id), sqlc.arg(date), sqlc.narg(payee_id), sqlc.arg(note), sqlc.narg(created_by),
+        sqlc.narg(day_order))
 on conflict (id) do update
    set date = excluded.date, payee_id = excluded.payee_id, note = excluded.note,
+       day_order = coalesce(excluded.day_order,
+                            case when transactions.date = excluded.date then transactions.day_order end),
        -- Saving an edit is reviewing it (ADR-085).
        needs_review = false, updated_at = now()
  where transactions.budget_id = excluded.budget_id;
@@ -73,7 +78,7 @@ delete from transactions where budget_id = $1 and id = $2;
 -- Transactions with an entry on an account in the scope (on_budget null:
 -- every account), oldest first.
 select t.id, t.date, t.payee_id, p.name as payee_name, t.note, t.needs_review, t.is_opening, t.shared_expense_id,
-       t.anchor_balance, t.schedule_id, t.occurrence_date
+       t.anchor_balance, t.schedule_id, t.occurrence_date, t.day_order
   from transactions t
   left join payees p on p.id = t.payee_id
  where t.budget_id = sqlc.arg(budget_id)
@@ -82,7 +87,7 @@ select t.id, t.date, t.payee_id, p.name as payee_name, t.note, t.needs_review, t
                  join accounts a on a.id = e.account_id
                 where e.transaction_id = t.id
                   and (sqlc.narg(on_budget)::boolean is null or a.on_budget = sqlc.narg(on_budget)::boolean))
- order by t.date, t.created_at, t.id;
+ order by t.date, t.day_order nulls last, t.created_at, t.id;
 
 -- name: ListScopeEntries :many
 select e.id, e.transaction_id, e.account_id, e.category_id, e.amount, e.memo, e.cleared, e.statement_id
@@ -106,3 +111,9 @@ update transactions set schedule_id = $2, occurrence_date = $3
 update transactions
    set needs_review = false, updated_at = now()
  where budget_id = sqlc.arg(budget_id) and id = any(sqlc.arg(ids)::uuid[]) and needs_review;
+
+-- name: SetDayOrder :exec
+-- Where a transaction stands within its day (ADR-178); nothing else of it
+-- changes, not even whether it needs review.
+update transactions set day_order = sqlc.narg(day_order)
+ where budget_id = sqlc.arg(budget_id) and id = sqlc.arg(id);

@@ -14,7 +14,9 @@ import {
   isAdjustment,
   isBlankNew,
   matchScore,
+  moveInDay,
   newRow,
+  orderOnly,
   parseDate,
   parseTsv,
   plannedId,
@@ -331,6 +333,67 @@ assert.deepEqual(
   ]),
   [-8640, -15370, -13640],
 )
+
+// ---------- the order within a day (ADR-178)
+{
+  const day = (id: string, extra: Partial<Transaction> = {}) =>
+    rowFromTransaction(
+      tx(id, [entry(card, food, -100)], { date: '2026-11-05', ...extra }),
+      card,
+    )
+  // Newest first: c was made last, a first; d is on the day before.
+  const before = rowFromTransaction(
+    tx('d', [entry(card, food, -1)], { date: '2026-11-04' }),
+    card,
+  )
+  const shown = [day('c'), day('b'), day('a'), before]
+  const keys = (r: Array<{ id: string }>) => r.map((x) => x.id)
+
+  const down = moveInDay(shown, new Set([shown[0].key]), 1)
+  assert.ok(typeof down !== 'string')
+  assert.deepEqual(keys(down), ['b', 'c', 'a', 'd'])
+  assert.deepEqual(
+    down.map((r) => r.dayOrder),
+    [3, 2, 1, null],
+    'the day numbered from the bottom up, the day before untouched',
+  )
+  assert.ok(orderOnly(down[0], ctx), 'only its place changed')
+  assert.equal(rowStatus(down[0], ctx), 'changed')
+  assert.equal(toInput(down[0], ctx).dayOrder, 3)
+  assert.equal(toInput(before, ctx).dayOrder, undefined, 'never moved')
+  // A count moves further, a block together, never past the day.
+  const block = moveInDay(shown, new Set([shown[0].key, shown[1].key]), 5)
+  assert.ok(typeof block !== 'string')
+  assert.deepEqual(keys(block), ['a', 'c', 'b', 'd'])
+  assert.match(String(moveInDay(shown, new Set([shown[2].key]), 1)), /最下面/)
+  assert.match(String(moveInDay(shown, new Set([shown[0].key]), -1)), /最上面/)
+  assert.match(
+    String(moveInDay(shown, new Set([shown[0].key, before.key]), 1)),
+    /同一天/,
+  )
+  // What keeps a balance starts or ends its day; a 預定 row is not in yet.
+  const opened = day('o', { isOpening: true })
+  assert.match(String(moveInDay([opened], new Set([opened.key]), 1)), /期初/)
+  const stays = moveInDay(
+    [shown[0], shown[1], opened],
+    new Set([shown[1].key]),
+    1,
+  )
+  assert.match(String(stays), /最下面/, 'not past the opening balance')
+  // Saved again in that order, nothing is left to save.
+  const saved = rowFromTransaction(
+    tx('c', [entry(card, food, -100)], { date: '2026-11-05', dayOrder: 2 }),
+    card,
+  )
+  assert.equal(rowStatus(saved, ctx), 'clean')
+  assert.equal(rowStatus({ ...saved, dayOrder: null }, ctx), 'clean')
+  assert.ok(!orderOnly({ ...down[0], note: '改了' }, ctx), 'saved whole')
+  // A new row moved stands where it was put in the running balance.
+  const fresh = { ...newRow('n', '2026-11-05', card), amount: -7 }
+  const balances = moveInDay([shown[0], fresh], new Set([fresh.key]), -1)
+  assert.ok(typeof balances !== 'string')
+  assert.deepEqual(runningBalances(balances), [-107, -100])
+}
 
 // ---------- kept balances (ADR-150)
 {

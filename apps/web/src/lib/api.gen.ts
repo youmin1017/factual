@@ -2614,6 +2614,11 @@ export interface components {
        */
       anchorBalance?: number | null
       /**
+       * Format: int32
+       * @description Where it stands among the transactions of its day (ADR-178), lower earlier; null for one never moved, which comes after those that were, in the order they were made.
+       */
+      dayOrder?: number | null
+      /**
        * Format: uuid
        * @description The shared expense this transaction was generated from (ADR-035); it is changed on the friend's page, not in the register.
        */
@@ -2876,10 +2881,23 @@ export interface components {
        * @description The balance the transaction keeps (ADR-150): makes it an opening balance's or a balance adjustment's, with one entry on a cash, bank, credit card or investment account (on a budget account in the opening-balance category, set by the server). Left out, a transaction that keeps a balance keeps the one it has. The entry's amount is computed when saved.
        */
       anchorBalance?: number | null
+      /**
+       * Format: int32
+       * @description Where it stands among the transactions of its day (ADR-178). Left out, it keeps the one it has, unless its date changes: then it comes after the ordered transactions of its new day.
+       */
+      dayOrder?: number
+    }
+    DayOrder: {
+      /** Format: uuid */
+      id: string
+      /** Format: int32 */
+      dayOrder: number
     }
     TransactionBatch: {
       upserts: components['schemas']['TransactionInput'][]
       deletes: string[]
+      /** @description Transactions whose place within their day is all that changed (ADR-178): set without writing them again, so they stay as they are otherwise (entries, statements, needing review). */
+      orders?: components['schemas']['DayOrder'][]
     }
     BatchSaved: {
       /** Format: int32 */

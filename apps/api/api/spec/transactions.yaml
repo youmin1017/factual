@@ -297,6 +297,14 @@ schemas:
           of its day for an opening balance, at the end of it for a balance
           adjustment (餘額調整). Its one entry's amount is derived from it, so
           transactions dated before it do not change that balance.
+      dayOrder:
+        type: integer
+        format: int32
+        nullable: true
+        description: >-
+          Where it stands among the transactions of its day (ADR-178), lower
+          earlier; null for one never moved, which comes after those that
+          were, in the order they were made.
       sharedExpenseId:
         type: string
         format: uuid
@@ -411,6 +419,14 @@ schemas:
           opening-balance category, set by the server). Left out, a
           transaction that keeps a balance keeps the one it has. The entry's
           amount is computed when saved.
+      dayOrder:
+        type: integer
+        format: int32
+        minimum: 0
+        description: >-
+          Where it stands among the transactions of its day (ADR-178). Left
+          out, it keeps the one it has, unless its date changes: then it
+          comes after the ordered transactions of its new day.
 
   TransactionBatch:
     type: object
@@ -427,6 +443,27 @@ schemas:
         items:
           type: string
           format: uuid
+      orders:
+        type: array
+        maxItems: 2000
+        description: >-
+          Transactions whose place within their day is all that changed
+          (ADR-178): set without writing them again, so they stay as they
+          are otherwise (entries, statements, needing review).
+        items:
+          $ref: '#/schemas/DayOrder'
+
+  DayOrder:
+    type: object
+    required: [id, dayOrder]
+    properties:
+      id:
+        type: string
+        format: uuid
+      dayOrder:
+        type: integer
+        format: int32
+        minimum: 0
 
   TransactionIds:
     type: object

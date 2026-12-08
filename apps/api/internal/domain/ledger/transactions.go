@@ -95,6 +95,9 @@ func transactionsOut(txs []db.ListRegisterTransactionsRow, entries []db.ListRegi
 		if t.AnchorBalance.Valid {
 			tx.AnchorBalance = &t.AnchorBalance.Int64
 		}
+		if t.DayOrder.Valid {
+			tx.DayOrder = &t.DayOrder.Int32
+		}
 		tx.ScheduleId = idPtr(t.ScheduleID)
 		if t.OccurrenceDate.Valid {
 			tx.OccurrenceDate = &openapi_types.Date{Time: t.OccurrenceDate.Time}
@@ -150,11 +153,18 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 		isCategory[c.ID] = true
 	}
 
-	ids := make([]uuid.UUID, 0, len(b.Upserts)+len(b.Deletes))
+	var orders []api.DayOrder
+	if b.Orders != nil {
+		orders = *b.Orders
+	}
+	ids := make([]uuid.UUID, 0, len(b.Upserts)+len(b.Deletes)+len(orders))
 	for _, u := range b.Upserts {
 		ids = append(ids, u.Id)
 	}
 	ids = append(ids, b.Deletes...)
+	for _, o := range orders {
+		ids = append(ids, o.Id)
+	}
 	owners, err := h.s.q.GetTransactionOwners(ctx, ids)
 	if err != nil {
 		return nil, err
@@ -243,6 +253,20 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 			probs.add(id, "", "shared_transaction", "a shared expense's transaction is changed on the friend's page")
 		}
 	}
+	// Only a transaction's place within its day (ADR-178); any transaction
+	// of the budget, a shared expense's too.
+	for _, o := range orders {
+		if seen[o.Id] {
+			probs.add(o.Id, "", "duplicate_id", "the transaction appears twice in the batch")
+			continue
+		}
+		seen[o.Id] = true
+		if own, ok := owner[o.Id]; !ok || own != budgetID {
+			probs.add(o.Id, "", "not_found", "transaction not found")
+		} else if o.DayOrder < 0 {
+			probs.add(o.Id, "dayOrder", "invalid", "a day order is not negative")
+		}
+	}
 	if len(probs) > 0 {
 		return api.SaveTransactions422JSONResponse{Errors: probs}, nil
 	}
@@ -286,7 +310,7 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 			}
 			err := q.UpsertTransaction(ctx, db.UpsertTransactionParams{
 				ID: u.Id, BudgetID: budgetID, Date: u.Date.Time, PayeeID: payee,
-				Note: strings.TrimSpace(u.Note), CreatedBy: caller,
+				Note: strings.TrimSpace(u.Note), CreatedBy: caller, DayOrder: nullInt4(u.DayOrder),
 			})
 			if err != nil {
 				return err
@@ -338,6 +362,14 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 				if err != nil {
 					return err
 				}
+			}
+		}
+		for _, o := range orders {
+			err := q.SetDayOrder(ctx, db.SetDayOrderParams{
+				BudgetID: budgetID, ID: o.Id, DayOrder: pgtype.Int4{Int32: o.DayOrder, Valid: true},
+			})
+			if err != nil {
+				return err
 			}
 		}
 		return nil

@@ -278,3 +278,71 @@ func TestScopeRegisters(t *testing.T) {
 	}
 	wantStatus(t, admin.do(http.MethodGet, budgetPath(f.budget, "/register?scope=nope"), nil), http.StatusBadRequest)
 }
+
+// Transactions of one day stand in the order the register gives them
+// (ADR-178): ordered ones by their day order, the rest after them in the
+// order they were made; a transaction moved to another day loses its place.
+func TestDayOrder(t *testing.T) {
+	hs := newHarness(t)
+	admin := hs.browser().mustLogin(adminName, adminPassword)
+	f := newLedgerFixture(t, admin)
+
+	a, b, c := uuid.New(), uuid.New(), uuid.New()
+	tx := func(id uuid.UUID, d int, order *int32) api.TransactionInput {
+		return api.TransactionInput{Id: id, Date: day(d), Entries: []api.EntryInput{entry(f.card.Id, &f.food.Id, -100)}, DayOrder: order}
+	}
+	n := func(v int32) *int32 { return &v }
+	ids := func() []uuid.UUID {
+		var out []uuid.UUID
+		for _, x := range register(t, admin, f.budget, f.card) {
+			out = append(out, x.Id)
+		}
+		return out
+	}
+	want := func(what string, order ...uuid.UUID) {
+		t.Helper()
+		got := ids()
+		if len(got) != len(order) {
+			t.Fatalf("%s: register = %v", what, got)
+		}
+		for i := range order {
+			if got[i] != order[i] {
+				t.Fatalf("%s: register = %v, want %v", what, got, order)
+			}
+		}
+	}
+	for _, id := range []uuid.UUID{a, b, c} {
+		wantStatus(t, save(admin, f.budget, []api.TransactionInput{tx(id, 3, nil)}), http.StatusOK)
+	}
+	want("as made", a, b, c)
+
+	// c first, then a: b, never ordered, comes after them.
+	rec := admin.do(http.MethodPost, budgetPath(f.budget, "/transactions/batch"), api.TransactionBatch{
+		Upserts: []api.TransactionInput{}, Deletes: []uuid.UUID{},
+		Orders: &[]api.DayOrder{{Id: c, DayOrder: 1}, {Id: a, DayOrder: 2}},
+	})
+	wantStatus(t, rec, http.StatusOK)
+	want("ordered", c, a, b)
+	if got := register(t, admin, f.budget, f.card); got[0].DayOrder == nil || *got[0].DayOrder != 1 || got[2].DayOrder != nil {
+		t.Fatalf("day orders = %v, %v", got[0].DayOrder, got[2].DayOrder)
+	}
+
+	// Saving without an order keeps it; with one, sets it.
+	wantStatus(t, save(admin, f.budget, []api.TransactionInput{tx(c, 3, nil), tx(b, 3, n(0))}), http.StatusOK)
+	want("kept", b, c, a)
+
+	// Another day: c loses its place there, and comes back after the others.
+	wantStatus(t, save(admin, f.budget, []api.TransactionInput{tx(c, 4, nil)}), http.StatusOK)
+	wantStatus(t, save(admin, f.budget, []api.TransactionInput{tx(c, 3, nil)}), http.StatusOK)
+	want("moved away and back", b, a, c)
+
+	// Unknown transactions are refused, as in the rest of the batch.
+	stray := uuid.New()
+	rec = admin.do(http.MethodPost, budgetPath(f.budget, "/transactions/batch"), api.TransactionBatch{
+		Upserts: []api.TransactionInput{}, Deletes: []uuid.UUID{},
+		Orders: &[]api.DayOrder{{Id: stray, DayOrder: 1}},
+	})
+	if p := wantProblems(t, rec)[stray]; p.Code != "not_found" {
+		t.Fatalf("problem = %+v", p)
+	}
+}

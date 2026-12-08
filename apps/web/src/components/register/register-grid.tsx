@@ -53,8 +53,10 @@ import {
   isAdjustment,
   isBlankNew,
   isoDate,
+  moveInDay,
   multiColumns,
   newRow,
+  orderOnly,
   parseDate,
   parseTsv,
   problemColumn,
@@ -988,6 +990,29 @@ export function RegisterGrid({
   }
 
   /**
+   * Alt-j / Alt-k: moves the transactions of `keys` `step` rows within
+   * their day (ADR-178), every row of each together, as one undo step; the
+   * cursor (and a visual selection) follow. :w saves the order.
+   */
+  function moveRows(keys: Array<string>, step: number) {
+    const chosen = new Set(keys)
+    const ids = new Set(rows.filter((r) => chosen.has(r.key)).map((r) => r.id))
+    const all = new Set(rows.filter((r) => ids.has(r.id)).map((r) => r.key))
+    const next = moveInDay(rows, all, step)
+    if (typeof next === 'string') return say(next, 'error')
+    if (next === rows) return
+    change(next)
+    const at = (row: number) => {
+      const was = rows.at(row)?.key
+      const i = next.findIndex((r) => r.key === was)
+      return i >= 0 ? i : row
+    }
+    setCursor((c) => ({ ...c, row: at(c.row) }))
+    if (mode === 'visual') setAnchor((a) => at(a))
+    tell('已調整順序（:w 儲存）', '已調整順序')
+  }
+
+  /**
    * dd, or d on a selection: marks saved transactions deleted and drops
    * unsaved ones; every row of a transaction goes with it. As in Vim, what
    * is deleted is also yanked, so p puts it back elsewhere. When all of them
@@ -1627,6 +1652,8 @@ export function RegisterGrid({
         if (!date)
           return '看不懂這個日期：可以輸入 t、-1、5、11/5 或 2026-11-05'
         patch.date = date
+        // On another day it comes after that day's ordered ones (ADR-178).
+        if (date !== row.date) patch.dayOrder = null
         break
       }
       case 'account': {
@@ -1848,6 +1875,12 @@ export function RegisterGrid({
 
     // One upsert per transaction, though it may be on several rows.
     const sent = new Set<string>()
+    // A transaction whose place in its day is all that changed is sent as
+    // an order, without writing it again (ADR-178).
+    const orders = kept
+      .filter((r) => !held(r) && orderOnly(r, ctx))
+      .filter((r) => !sent.has(r.id) && Boolean(sent.add(r.id)))
+      .map((r) => ({ id: r.id, dayOrder: r.dayOrder ?? 0 }))
     const upserts = kept
       .filter((r) => !held(r) && !r.deleted && rowStatus(r, ctx) !== 'clean')
       .filter((r) => !sent.has(r.id) && Boolean(sent.add(r.id)))
@@ -1857,7 +1890,7 @@ export function RegisterGrid({
         kept.filter((r) => !held(r) && r.deleted && r.base).map((r) => r.id),
       ),
     ]
-    if (upserts.length === 0 && deletes.length === 0) {
+    if (upserts.length === 0 && deletes.length === 0 && orders.length === 0) {
       if (found.size > 0) return false
       if (kept.length < rows.length) {
         const keep = new Set(kept.map((r) => r.key))
@@ -1942,7 +1975,10 @@ export function RegisterGrid({
       }
       const { data, error, response } = await api.POST(
         '/budgets/{budgetId}/transactions/batch',
-        { params: { path: { budgetId } }, body: { upserts, deletes } },
+        {
+          params: { path: { budgetId } },
+          body: { upserts, deletes, orders },
+        },
       )
       if (response.status === 422 && error && 'errors' in error) {
         const fromServer = new Map<string, RowProblem>()
@@ -1997,7 +2033,7 @@ export function RegisterGrid({
             `${formatDate(r.date)} 的${isAdjustment(r) ? '餘額調整' : '期初餘額'}自動由 ${money(keptBefore.get(r.key) ?? 0)} 改為 ${money(r.amount)}`,
         )
       say(
-        `已儲存：${data.upserted} 筆新增或修改，${data.deleted} 筆刪除${moved.length > 0 ? `；${moved.join('，')}` : ''}`,
+        `已儲存：${data.upserted} 筆新增或修改，${data.deleted} 筆刪除${orders.length > 0 ? `，${orders.length} 筆調整順序` : ''}${moved.length > 0 ? `；${moved.join('，')}` : ''}`,
       )
       return true
     } catch {
@@ -2569,6 +2605,13 @@ export function RegisterGrid({
       case '<PageUp>':
       case '<C-b>':
         return done(() => moveTo(cursor.row - half * 2, cursor.col))
+      // The order within a day, as editors move lines (ADR-178).
+      case '<M-j>':
+      case '<M-Down>':
+        return done(() => moveRows(targetKeys(), count))
+      case '<M-k>':
+      case '<M-Up>':
+        return done(() => moveRows(targetKeys(), -count))
       case 'g':
       case 'z':
       case '<C-w>':
@@ -2894,7 +2937,12 @@ export function RegisterGrid({
           return false
       }
     }
-    if (e.altKey) return false
+    if (e.altKey) {
+      // The order within a day (ADR-178).
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return false
+      moveRows(targetKeys(), e.key === 'ArrowDown' ? 1 : -1)
+      return true
+    }
     switch (e.key) {
       case 'ArrowDown':
         if (!e.shiftKey) down(1)
@@ -3107,6 +3155,20 @@ export function RegisterGrid({
         >
           核對／取消核對
           {shortcut('x', '')}
+        </ContextMenuItem>
+        <ContextMenuItem
+          disabled={!some}
+          onSelect={act(() => moveRows(keys, -1))}
+        >
+          在當天往上移
+          {shortcut('Alt-k', 'Alt-↑')}
+        </ContextMenuItem>
+        <ContextMenuItem
+          disabled={!some}
+          onSelect={act(() => moveRows(keys, 1))}
+        >
+          在當天往下移
+          {shortcut('Alt-j', 'Alt-↓')}
         </ContextMenuItem>
         <ContextMenuSub>
           <ContextMenuSubTrigger disabled={!some}>更多</ContextMenuSubTrigger>

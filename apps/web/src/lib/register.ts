@@ -193,6 +193,12 @@ export interface Row {
    * The row's amount is already the plan's first period.
    */
   plan?: PendingPlan
+  /**
+   * Where the transaction stands among those of its day (ADR-178), lower
+   * earlier: set when rows are moved within their day (`moveInDay`); null
+   * or absent keeps what the server has.
+   */
+  dayOrder?: number | null
 }
 
 /** An instalment plan waiting for :w (ADR-177). */
@@ -262,6 +268,7 @@ export function rowFromTransaction(tx: Transaction, accountId: string): Row {
     cleared: mine[0]?.cleared ?? 'uncleared',
     splits: null,
     locked: null,
+    dayOrder: tx.dayOrder ?? null,
   }
   const lines = linesOf(tx, accountId)
   if (!lines) {
@@ -480,6 +487,7 @@ function asTransaction(row: Row, ctx: Context): Transaction {
     needsReview: row.base?.needsReview ?? false,
     isOpening: row.base?.isOpening ?? false,
     anchorBalance: input.anchorBalance ?? null,
+    dayOrder: input.dayOrder ?? null,
     entries: input.entries.map((e, i) => ({ ...e, id: `${row.id}-${i}` })),
   }
 }
@@ -759,6 +767,7 @@ export function toInput(row: Row, ctx: Context): TransactionInput {
   }
   const anchor = anchorOf(row)
   if (anchor !== null) input.anchorBalance = anchor
+  if (row.dayOrder != null) input.dayOrder = row.dayOrder
   return input
 }
 
@@ -810,10 +819,94 @@ export function rowStatus(row: Row, ctx: Context): RowStatus {
     const saved = baseInput(row.base)
     if (row.transferTo) saved.payee = ''
     status =
-      canonical(toInput(row, ctx)) === canonical(saved) ? 'clean' : 'changed'
+      canonical(toInput(row, ctx)) === canonical(saved) && !reordered(row)
+        ? 'clean'
+        : 'changed'
     known.set(row, status)
   }
   return status
+}
+
+/** Whether a row was given another place within its day (ADR-178). */
+function reordered(row: Row): boolean {
+  return row.dayOrder != null && row.dayOrder !== (row.base?.dayOrder ?? null)
+}
+
+/**
+ * Whether a saved row's place within its day is all that changed
+ * (ADR-178): :w sends it as an order, without writing it again.
+ */
+export function orderOnly(row: Row, ctx: Context): boolean {
+  if (!row.base || row.deleted || row.plan || row.planned) return false
+  if (!reordered(row)) return false
+  const saved = baseInput(row.base)
+  if (row.transferTo) saved.payee = ''
+  return canonical(toInput(row, ctx)) === canonical(saved)
+}
+
+/**
+ * Whether a row can change places within its day: an opening balance
+ * starts its day and an adjustment ends it (ADR-150), and a 預定 row is
+ * not in the account yet.
+ */
+export function orderable(row: Row): boolean {
+  return !row.planned && !row.anchor && !row.base?.isOpening
+}
+
+/**
+ * Moves the rows `keys` `step` places among the rows of their day, as
+ * editors move lines (rows are newest first, so a negative step is up, later
+ * in the day; a block keeps together, a count moves further), then numbers
+ * the transactions of that day from the bottom up (`dayOrder`, ADR-178) so
+ * that saving keeps the order. Returns the rows, or why they cannot move.
+ */
+export function moveInDay(
+  rows: Array<Row>,
+  keys: ReadonlySet<string>,
+  step: number,
+): Array<Row> | string {
+  const picked = rows.filter((r) => keys.has(r.key))
+  if (picked.length === 0 || step === 0) return rows
+  if (picked.some((r) => r.deleted)) return '標記刪除的交易不能調整順序'
+  if (picked.some((r) => r.planned)) return '預定的交易還沒入帳，不能調整順序'
+  if (picked.some((r) => !orderable(r)))
+    return '期初餘額和餘額調整固定在當天的開頭和結尾，不能調整順序'
+  const date = picked[0].date
+  if (picked.some((r) => r.date !== date)) return '一次只能調整同一天的交易順序'
+  const dir = step < 0 ? -1 : 1
+  const next = [...rows]
+  let moved = false
+  for (let n = 0; n < Math.abs(step); n++) {
+    let any = false
+    // Up from the top, down from the bottom, so a block keeps together.
+    const indices = [...next.keys()]
+    for (const i of dir < 0 ? indices : indices.toReversed()) {
+      const j = i + dir
+      if (!keys.has(next[i].key) || j < 0 || j >= next.length) continue
+      const there = next[j]
+      if (keys.has(there.key) || there.date !== date || !orderable(there))
+        continue
+      next[j] = next[i]
+      next[i] = there
+      any = true
+    }
+    if (!any) break
+    moved = true
+  }
+  if (!moved)
+    return dir < 0
+      ? '已經是這一天最上面（最晚）的一筆了；換到別天請改日期'
+      : '已經是這一天最下面（最早）的一筆了；換到別天請改日期'
+  // A transaction on several rows (a transfer between accounts shown)
+  // stands where its lowest row does.
+  const order = new Map<string, number>()
+  for (const r of next.toReversed())
+    if (r.date === date && orderable(r) && !r.deleted && !order.has(r.id))
+      order.set(r.id, order.size + 1)
+  return next.map((r) => {
+    const n = r.date === date ? order.get(r.id) : undefined
+    return n === undefined || r.dayOrder === n ? r : { ...r, dayOrder: n }
+  })
 }
 
 export interface RowProblem {
@@ -990,15 +1083,17 @@ export function problemColumn(field: string): Column | null {
 function sameDayRank(row: Row): number {
   if (row.base?.isOpening) return 0
   if (isAdjustment(row)) return 3
-  return row.base ? 1 : 2
+  // A new row moved within its day (ADR-178) stands where it was put.
+  return row.base || row.dayOrder != null ? 1 : 2
 }
 
 /**
  * Balance after each row, for rows in display order (newest first). Rows
  * count by date; within a day the opening balance comes first, then saved
- * rows, then unsaved ones, each group bottom of the screen first, and a
- * balance adjustment last. Where a row sits on screen does not move it in
- * time. Deleted and 預定 rows count as 0.
+ * rows and rows moved within the day (ADR-178), then other unsaved ones,
+ * each group bottom of the screen first, and a balance adjustment last.
+ * Where `o` puts a row does not move it in time. Deleted and 預定 rows count
+ * as 0.
  */
 export function runningBalances(
   rows: Array<Row>,
