@@ -246,6 +246,8 @@ export function PhoneBudget({
                 </div>
                 <div className="mt-1 flex justify-between text-xs text-muted-foreground">
                   <span>
+                    {item.line.carried !== 0 &&
+                      `結轉 ${money(item.line.carried)}・`}
                     分配 {money(item.line.allocated)}・花費{' '}
                     {money(-item.line.activity)}
                   </span>

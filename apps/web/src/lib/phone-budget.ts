@@ -38,7 +38,15 @@ export function phoneBudgetItems(
       line,
       kind: line.kind,
       left,
-      spent: used <= 0 ? 0 : had <= 0 ? 1 : Math.min(1, used / had),
+      // Overspent, this month or carried from before: a full bar.
+      spent:
+        line.balance < 0
+          ? 1
+          : used <= 0
+            ? 0
+            : had <= 0
+              ? 1
+              : Math.min(1, used / had),
       overspent: line.balance < 0,
       offTarget: offTarget(line),
     })

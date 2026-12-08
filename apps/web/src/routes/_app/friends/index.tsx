@@ -2,6 +2,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { SplittingGrid } from '#/components/friends/splitting-grid'
 import { InfoHint } from '#/components/page-title'
+import { PhoneSplittingList } from '#/components/phone/phone-splitting'
+import { useIsMobile } from '#/hooks/use-mobile'
 import { apiErrorMessage } from '#/lib/apiError'
 import {
   friendRequestsQuery,
@@ -34,6 +36,8 @@ function FriendsPage() {
   const invites = useQuery({ ...groupInvitesQuery, ...owned })
   const budget = homeBudget(budgets)
   const minorUnits = budget?.minorUnits ?? 0
+  // Below 768px a list of groups and friends (ADR-156, ADR-181).
+  const phone = useIsMobile()
 
   const failed = [friends, groups, requests, invites].find((q) => q.isError)
   if (failed) {
@@ -70,6 +74,20 @@ function FriendsPage() {
       queryClient.fetchQuery({ ...groupInvitesQuery, staleTime: 0 }),
     ])
     return { friends: f, groups: g, requests: r, invites: i }
+  }
+
+  if (phone && friends.data && groups.data) {
+    return (
+      <PhoneSplittingList
+        friends={friends.data}
+        groups={groups.data}
+        minorUnits={minorUnits}
+        waiting={
+          (requests.data ?? []).filter((r) => r.incoming).length +
+          (invites.data ?? []).length
+        }
+      />
+    )
   }
 
   const all = [...(friends.data ?? []), ...(groups.data ?? [])]

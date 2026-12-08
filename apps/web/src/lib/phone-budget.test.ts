@@ -68,6 +68,11 @@ assert.equal(items[2].spent, 1, 'overspent: a full bar')
 assert.equal(items[2].overspent, true)
 assert.equal(items[2].offTarget, true)
 assert.equal(items[3].spent, 0)
+assert.equal(
+  phoneBudgetItems([line({ carried: -500, balance: -500 })])[0].spent,
+  1,
+  'overspent before this month: a full bar too',
+)
 assert.equal(items[0].left, 300, 'a group shows its balance')
 
 assert.equal(coverAllocation(lines[4]), 800, 'enough to bring it back to 0')

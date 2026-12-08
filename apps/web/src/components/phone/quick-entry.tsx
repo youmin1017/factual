@@ -322,7 +322,13 @@ function EntryForm({
   const [entry, setEntry] = useState<QuickEntry>(() => {
     if (mode.kind === 'transaction')
       return entryFromRow(mode.row, ctx.minorUnits)
-    if (mode.kind === 'expense') return mode.initial
+    if (mode.kind === 'expense') {
+      // A new one is paid from the account used last, if on the budget.
+      if (mode.row || mode.initial.accountId) return mode.initial
+      const last = defaultAccount(ctx, readStored(lastAccountKey(budget.id)))
+      const onBudget = last ? ctx.accounts.get(last)?.onBudget : false
+      return { ...mode.initial, accountId: onBudget ? last : null }
+    }
     const draft = readEntryDraft(readStored(draftKey(budget.id)))
     if (draft && !isBlankEntry(draft)) {
       // A draft shared with someone no longer offered is kept as the user's own.
@@ -825,7 +831,7 @@ function EntryForm({
       {shared && (
         <PadSheet
           // Opened afresh for each member and value.
-          key={linePick ? `${linePick.member}:${linePick.field}` : 'closed'}
+          key={linePick ? `pad:${linePick.member}:${linePick.field}` : 'pad'}
           open={linePick !== null}
           onOpenChange={(o) => {
             if (!o) setPicker(null)
@@ -910,7 +916,7 @@ function EntryForm({
       />
       <NoteSheet
         // Opened afresh each time, from the note as it is.
-        key={picker === 'note' ? 'open' : 'closed'}
+        key={picker === 'note' ? 'note:open' : 'note'}
         open={picker === 'note'}
         title={shared ? '說明' : '備註'}
         onOpenChange={(o) => setPicker(o ? 'note' : null)}

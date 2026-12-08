@@ -2,9 +2,11 @@
 import assert from 'node:assert/strict'
 import { newEntry } from './quick-entry.ts'
 import {
+  balanceText,
   chooseWay,
   entryFromExpense,
   expenseLocked,
+  newSharedEntry,
   partToggles,
   setLine,
   settlementEntry,
@@ -256,5 +258,15 @@ assert.equal(
   ),
   '小明 記的分帳，你不能修改（對方沒有允許你修改）',
 )
+
+// ---------- a friend's or group's page
+const started = newSharedEntry('x3', '2026-12-08', withMing, friend)
+assert.equal(started.accountId, null)
+assert.equal(sharedChoice(started, friend, ctx).text, '我付・平分')
+const money = (n: number) => String(n)
+assert.equal(balanceText(0, friend, money), '已結清')
+assert.equal(balanceText(300, friend, money), '小明欠我 300')
+assert.equal(balanceText(-300, friend, money), '我欠小明 300')
+assert.equal(balanceText(300, group, money), '別人欠我 300')
 
 console.log('quick-split: ok')

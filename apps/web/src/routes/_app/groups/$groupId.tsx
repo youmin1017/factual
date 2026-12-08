@@ -3,6 +3,8 @@ import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { ArrowLeftIcon } from 'lucide-react'
 import { ExpenseGrid } from '#/components/friends/expense-grid'
 import { PageTitle } from '#/components/page-title'
+import { PhoneExpenses } from '#/components/phone/phone-splitting'
+import { useIsMobile } from '#/hooks/use-mobile'
 import { apiErrorMessage } from '#/lib/apiError'
 import {
   accountsQuery,
@@ -33,6 +35,8 @@ function GroupPage() {
   const keymap = useKeymap()
   // Standard mode opens the lines with a click, not with za (ADR-155).
   const standard = useStandardMode()
+  // Below 768px the expenses are cards (ADR-156, ADR-181).
+  const phone = useIsMobile()
 
   const expenses = useQuery({
     ...groupExpensesQuery(groupId),
@@ -75,6 +79,20 @@ function GroupPage() {
 
   const { group } = expenses.data
   const people = groupPeople(user.id, group)
+  if (phone) {
+    return (
+      <PhoneExpenses
+        budget={budget}
+        scope={{
+          scope: { kind: 'group', id: groupId },
+          name: group.name,
+          people,
+        }}
+        expenses={expenses.data.expenses}
+        note={undefined}
+      />
+    )
+  }
   // The accounts the user pays from or into: the budget's, not friend or
   // group accounts (those move only through shared expenses).
   const refs = new Map<string, AccountRef>(

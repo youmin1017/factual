@@ -307,3 +307,42 @@ export function settlementEntry(
     },
   }
 }
+
+/** A new shared expense with `scope`, as a friend's or group's page starts one. */
+export function newSharedEntry(
+  id: string,
+  date: string,
+  scope: ShareScope,
+  people: People,
+): QuickEntry {
+  const fresh = newSplitRow(id, date, null, null, people)
+  return {
+    id,
+    direction: 'out',
+    amount: '',
+    payee: '',
+    transferTo: null,
+    categoryId: null,
+    accountId: null,
+    date,
+    note: '',
+    shared: { scope, way: wayOf(fresh) },
+  }
+}
+
+/** What a member's balance says, in the user's words (positive: owed to them). */
+export function balanceText(
+  balance: number,
+  people: People,
+  money: (n: number) => string,
+): string {
+  if (balance === 0) return '已結清'
+  const friend = people.friend
+    ? (people.members.find((m) => m.id === people.friend)?.name ?? '對方')
+    : null
+  if (friend)
+    return balance > 0
+      ? `${friend}欠我 ${money(balance)}`
+      : `我欠${friend} ${money(-balance)}`
+  return balance > 0 ? `別人欠我 ${money(balance)}` : `我欠 ${money(-balance)}`
+}

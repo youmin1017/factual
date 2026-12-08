@@ -3,6 +3,8 @@ import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { ArrowLeftIcon } from 'lucide-react'
 import { ExpenseGrid } from '#/components/friends/expense-grid'
 import { PageTitle } from '#/components/page-title'
+import { PhoneExpenses } from '#/components/phone/phone-splitting'
+import { useIsMobile } from '#/hooks/use-mobile'
 import { apiErrorMessage } from '#/lib/apiError'
 import {
   accountsQuery,
@@ -32,6 +34,8 @@ function FriendPage() {
   const keymap = useKeymap()
   // Standard mode opens the lines with a click, not with za (ADR-155).
   const standard = useStandardMode()
+  // Below 768px the expenses are cards (ADR-156, ADR-181).
+  const phone = useIsMobile()
 
   const expenses = useQuery({
     ...friendExpensesQuery(friendId),
@@ -74,6 +78,24 @@ function FriendPage() {
 
   const { friend } = expenses.data
   const people = friendPeople(user.id, friend)
+  if (phone) {
+    return (
+      <PhoneExpenses
+        budget={budget}
+        scope={{
+          scope: { kind: 'friend', id: friendId },
+          name: friend.displayName,
+          people,
+        }}
+        expenses={expenses.data.expenses}
+        note={
+          friend.placeholder
+            ? `${friend.displayName} 還沒有帳號，只有你看得到這些分帳`
+            : undefined
+        }
+      />
+    )
+  }
   // The accounts the user pays from or into: the budget's, not friend
   // accounts (those move only through shared expenses).
   const refs = new Map<string, AccountRef>(
