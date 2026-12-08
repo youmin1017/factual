@@ -485,7 +485,7 @@ export const passwordLabels: Record<PasswordField, string> = {
   again: '再輸入一次',
 }
 
-export type OwnGroup = 'password' | 'accounts'
+export type OwnGroup = 'password' | 'accounts' | 'tokens'
 
 /** A sign-in account line: an enabled provider, and the identity linked there if any. */
 export interface AccountLine {
@@ -502,6 +502,7 @@ export type OwnLine =
   | { kind: 'group'; group: OwnGroup }
   | { kind: 'password'; field: PasswordField }
   | { kind: 'account'; account: AccountLine }
+  | { kind: 'token'; token: TokenLine }
 
 /** Every provider offered, then the identities whose provider is not. */
 export function accountLines(
@@ -533,6 +534,7 @@ export function ownLines(
   open: ReadonlySet<OwnGroup>,
   hasPassword: boolean,
   accounts: Array<AccountLine>,
+  tokens: Array<TokenLine> = [],
 ): Array<OwnLine> {
   const out: Array<OwnLine> = [{ kind: 'group', group: 'password' }]
   if (open.has('password'))
@@ -542,7 +544,85 @@ export function ownLines(
   out.push({ kind: 'group', group: 'accounts' })
   if (open.has('accounts'))
     for (const account of accounts) out.push({ kind: 'account', account })
+  out.push({ kind: 'group', group: 'tokens' })
+  if (open.has('tokens'))
+    for (const token of tokens) out.push({ kind: 'token', token })
   return out
+}
+
+/** The group an own line belongs to. */
+export function groupOf(line: OwnLine): OwnGroup {
+  if (line.kind === 'group') return line.group
+  if (line.kind === 'password') return 'password'
+  return line.kind === 'token' ? 'tokens' : 'accounts'
+}
+
+// ---------- personal access tokens (ADR-184)
+
+export type AccessToken = Schemas['AccessToken']
+export type AccessTokenBatch = Schemas['AccessTokenBatch']
+
+/**
+ * A personal access token for the Claude connector, as a line under the
+ * caller's own line: its name is typed, `dd` revokes it at :w (a new one
+ * simply goes). The token itself is shown once, after the save that made
+ * it, and never goes into a draft.
+ */
+export interface TokenLine {
+  /** The token's id (chosen here for a new one). */
+  id: string
+  name: string
+  /** The saved token; null for one not saved yet. */
+  base: AccessToken | null
+  /** A saved token marked to be revoked. */
+  deleted: boolean
+}
+
+export function tokenLines(saved: Array<AccessToken>): Array<TokenLine> {
+  return saved.map((t) => ({
+    id: t.id,
+    name: t.name,
+    base: t,
+    deleted: false,
+  }))
+}
+
+export function newTokenLine(id: string): TokenLine {
+  return { id, name: '', base: null, deleted: false }
+}
+
+/** Whether :w has something to send for the line. */
+export function tokenChanged(line: TokenLine): boolean {
+  return !line.base || line.deleted || line.name.trim() !== line.base.name
+}
+
+/** Why the line cannot be saved, or null. */
+export function tokenProblem(line: TokenLine): string | null {
+  if (line.deleted) return null
+  const name = line.name.trim()
+  if (!name) return '請替權杖取個名稱，例如 Claude Code'
+  if ([...name].length > 200) return '名稱太長了（最多 200 個字）'
+  return null
+}
+
+/** What :w sends for the lines changed. */
+export function tokenBatch(lines: Array<TokenLine>): AccessTokenBatch {
+  return {
+    upserts: lines
+      .filter((l) => !l.deleted && tokenChanged(l))
+      .map((l) => ({ id: l.id, name: l.name.trim() })),
+    deletes: lines.filter((l) => l.deleted && l.base).map((l) => l.id),
+  }
+}
+
+/** The Claude Code command that adds this instance as a connector with a token. */
+export function mcpCommand(origin: string, token: string): string {
+  return `claude mcp add --transport http factual ${origin}/api/mcp --header "Authorization: Bearer ${token}"`
+}
+
+/** When a saved token was made and last used, in words. */
+export function tokenUsedText(t: AccessToken): string {
+  return `${dateText(t.createdAt)} 建立・${t.lastUsedAt ? `上次使用 ${dateText(t.lastUsedAt)}` : '還沒用過'}`
 }
 
 /** Why the passwords typed cannot be sent, and which field; null when fine or none typed. */
@@ -595,4 +675,6 @@ export const userProblemMessages: Record<string, string> = {
   invalid_email: '請輸入 email，例如 hua@example.com',
   email_approved: '這個 email 已經核准了',
   forbidden: '只有管理員能做這件事',
+  name_required: '請替權杖取個名稱，例如 Claude Code',
+  name_too_long: '名稱太長了（最多 200 個字）',
 }
