@@ -241,7 +241,7 @@ func newMCPServer(m *mcpCaller, cache *mcp.SchemaCache) *mcp.Server {
 		}))
 
 	mcp.AddTool(srv, tool("get_month", "A month of the budget",
-		"One month of a budget: the pool (money not given to any envelope), the month's income per income category, and every envelope with what it carried in, was allocated, spent (activity, negative) and holds at the end (balance), its target, and 可動用 (available: the balance less what its schedules and goals hold). Use it for how much is left."),
+		"One month of a budget: the pool (money not given to any envelope), the month's income per income category, and every envelope with what it carried in, was allocated, spent (activity, negative) and holds at the end (balance), its target, and 可動用 (available: the balance less what its schedules and goals hold). An envelope with nothing carried, allocated or spent is left out: it holds 0. Use it for how much is left."),
 		answer(m.month))
 
 	mcp.AddTool(srv, tool("list_accounts", "Accounts",

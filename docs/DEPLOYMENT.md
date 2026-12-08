@@ -48,6 +48,18 @@ App 用 `X-Forwarded-For` 中最後一個不是內網位址的項目當作用戶
 
 在身分提供者登記的回呼網址是 `<FACTUAL_PUBLIC_URL>/api/auth/oidc/callback`。提供者本身在網頁的「第三方登入」頁設定，不需要重新啟動：任何 OpenID Connect 服務（Google、Authentik、Keycloak…）之外，也支援只有 OAuth2 的 GitHub（含 GitHub Enterprise Server）和 Discord。伺服器要連得到提供者（OIDC 的 discovery、換 token；GitHub、Discord 還有它們的使用者 API）。
 
+### 連到 Claude（MCP）
+
+本站在 `<FACTUAL_PUBLIC_URL>/api/mcp` 提供 MCP 伺服器（streamable HTTP），讓 Claude 讀取預算：每月的資金池和預算（含可動用）、帳戶、類別、明細、排程、信用卡帳單、貸款、目標和分帳。目前只能讀取，不會改到任何資料。
+
+每個人在「設定 → 使用者」自己那一列底下的「存取權杖」建立權杖（`fct_` 開頭，只會顯示一次，並自動複製 Claude Code 的連線指令），例如：
+
+```
+claude mcp add --transport http factual https://money.example.com/api/mcp --header "Authorization: Bearer fct_…"
+```
+
+權杖代表建立它的人，只在 `/api/mcp` 有效，看得到的和他在網頁上看得到的一樣；不用了就在同一個地方撤銷。停用的使用者，權杖也一起失效。反向代理要把 `Authorization` 標頭原樣轉給 App（Caddy 和上面的 nginx 設定都會）。claude.ai 和手機 App 的 connector 要等之後支援 OAuth 才能用。
+
 ## 環境變數
 
 `deploy/docker-compose.yml` 會從 `deploy/.env` 讀取；不用 Compose 時直接設給容器或執行檔。

@@ -2,8 +2,10 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  KeyRoundIcon,
   LinkIcon,
   MailIcon,
+  PlusIcon,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
@@ -29,12 +31,15 @@ import { plainWords } from '#/lib/standard'
 import {
   approveCommand,
   deleteBlocked,
+  groupOf,
   isLink,
   linkUrl,
   lockedReason,
   loginText,
+  mcpCommand,
   newJoinRow,
   newResetRow,
+  newTokenLine,
   noPasswords,
   ownLines,
   passwordLabels,
@@ -45,6 +50,11 @@ import {
   settingCommand,
   settingsText,
   toBatch,
+  tokenBatch,
+  tokenChanged,
+  tokenLines,
+  tokenProblem,
+  tokenUsedText,
   unlinkProblem,
   userCellText,
   userColumns,
@@ -66,6 +76,7 @@ import { KeyHelp, userKeys, userStandard } from '../register/key-help'
 import { useKeyFeed } from '../register/use-key-feed'
 import type { Key, Keymap } from '#/lib/keymap'
 import type {
+  AccessToken,
   AccountLine,
   ApprovedEmail,
   InstanceRole,
@@ -74,6 +85,7 @@ import type {
   OwnGroup,
   OwnLine,
   Passwords,
+  TokenLine,
   UserColumn,
   UserProblem,
   UserRow,
@@ -229,6 +241,8 @@ export interface UsersData {
   settings: InstanceSettings
   /** Emails approved to register by signing in (ADR-133). */
   emails: Array<ApprovedEmail>
+  /** The caller's personal access tokens (ADR-184). */
+  tokens: Array<AccessToken>
 }
 
 interface Props {
@@ -285,6 +299,12 @@ export function UserGrid({
   const [passwords, setPasswords] = useState<Passwords>(noPasswords)
   /** Identities marked to be unlinked at :w. */
   const [unlink, setUnlink] = useState<ReadonlySet<string>>(new Set())
+  /** The caller's access tokens as edited (ADR-184); never in the draft. */
+  const [tokenEdits, setTokenEdits] = useState<Array<TokenLine>>(() =>
+    tokenLines(data.tokens),
+  )
+  /** Tokens made on this page, shown until it is left (only now known). */
+  const [secrets, setSecrets] = useState<ReadonlyMap<string, string>>(new Map())
   const [mode, setMode] = useState<Mode>('normal')
   const [edit, setEdit] = useState('')
   const [pick, setPick] = useState(0)
@@ -339,10 +359,11 @@ export function UserGrid({
     states.filter((s) => s !== 'clean').length +
     (typed ? 1 : 0) +
     unlink.size +
+    tokenEdits.filter(tokenChanged).length +
     (settingsChanged ? 1 : 0)
   const current = rows.at(cursor.row)
   const column = columns[cursor.col]
-  const own = ownLines(open, loaded.hasPassword, loaded.accounts)
+  const own = ownLines(open, loaded.hasPassword, loaded.accounts, tokenEdits)
   const ownLine: OwnLine | null =
     sub !== null && current?.id === me ? (own.at(sub) ?? null) : null
   const selection: Range | null =
@@ -387,12 +408,20 @@ export function UserGrid({
       (r, i) => states[i] !== 'clean' && r.id !== except,
     )
     const pw = typing || !typed ? null : passwords
-    if (waiting.length === 0 && !pw && unlink.size === 0 && !settingsChanged)
+    const toks = typing ? [] : tokenEdits.filter(tokenChanged)
+    if (
+      waiting.length === 0 &&
+      !pw &&
+      unlink.size === 0 &&
+      toks.length === 0 &&
+      !settingsChanged
+    )
       return
     const signature = JSON.stringify([
       waiting,
       pw,
       [...unlink],
+      toks,
       settingsChanged ? settings : null,
     ])
     if (signature === tried.current) return
@@ -543,23 +572,87 @@ export function UserGrid({
     setOpen(next)
   }
 
-  /** `za`/`zo`/`zc`: on a group, that group; on the caller's line, both. */
+  /** `za`/`zo`/`zc`: on a group, that group; on the caller's line, all of them. */
   function fold(op: 'za' | 'zo' | 'zc') {
     if (!current || current.id !== me)
-      return say('只有自己那一列底下有密碼和第三方帳號', 'error')
+      return say('只有自己那一列底下有密碼、第三方帳號和存取權杖', 'error')
     const show = op === 'za' ? undefined : op === 'zo'
     if (ownLine?.kind === 'group') return toggleGroup(ownLine.group, show)
     if (ownLine) {
       // Inside a group: close it, back on its header.
-      const group = ownLine.kind === 'password' ? 'password' : 'accounts'
+      const group = groupOf(ownLine)
       if (op === 'zo') return
       toggleGroup(group, false)
       setSub(own.findIndex((l) => l.kind === 'group' && l.group === group))
       return
     }
-    const both = op === 'za' ? open.size < 2 : op === 'zo'
-    setOpen(both ? new Set(['password', 'accounts']) : new Set())
-    if (both && op === 'zo') setSub(0)
+    const all = op === 'za' ? open.size < 3 : op === 'zo'
+    setOpen(all ? new Set(['password', 'accounts', 'tokens']) : new Set())
+    if (all && op === 'zo') setSub(0)
+  }
+
+  /** `o` among the tokens: a new token line, its name open (ADR-184). */
+  function addToken() {
+    const line = newTokenLine(crypto.randomUUID())
+    const next = [...tokenEdits, line]
+    const shown = new Set(open).add('tokens')
+    setTokenEdits(next)
+    setOpen(shown)
+    const lines = ownLines(shown, loaded.hasPassword, loaded.accounts, next)
+    setCursor((c) => ({
+      ...c,
+      row: Math.max(
+        0,
+        rows.findIndex((r) => r.id === me),
+      ),
+    }))
+    setSub(lines.findIndex((l) => l.kind === 'token' && l.token.id === line.id))
+    setSubEdit(true)
+    setEdit('')
+    setCaretPoint(null)
+    setMode('insert')
+    tell(
+      '權杖的名稱：寫它給什麼用，例如 Claude Code；:w 儲存後產生權杖，並複製 Claude Code 的連線指令',
+      '權杖的名稱：寫它給什麼用，例如 Claude Code；按 Enter 後產生權杖，並複製 Claude Code 的連線指令',
+    )
+  }
+
+  /**
+   * Takes the token name typed and returns the tokens as they now are; a
+   * new token left without a name (or cancelled) goes away again.
+   */
+  function commitToken(line: TokenLine, cancel = false): Array<TokenLine> {
+    setSubEdit(false)
+    setMode('normal')
+    setEdit('')
+    const name = cancel ? line.name : edit
+    let next: Array<TokenLine>
+    if (!line.base && !name.trim()) {
+      next = tokenEdits.filter((t) => t.id !== line.id)
+      setSub((s) => (s === null ? s : Math.max(0, s - 1)))
+      say('已取消新增')
+    } else {
+      next = tokenEdits.map((t) => (t.id === line.id ? { ...t, name } : t))
+      if (cancel) say('已取消編輯')
+    }
+    setTokenEdits(next)
+    return next
+  }
+
+  /** `yy` on a token: copies the Claude Code command while the token is known. */
+  async function copyToken(line: TokenLine) {
+    const token = secrets.get(line.id)
+    if (!token)
+      return tell(
+        line.base
+          ? '權杖只在建立時顯示一次；要再給就 dd 撤銷它、o 建一個新的'
+          : '先 :w 儲存，權杖才會產生',
+        line.base
+          ? '權杖只在建立時顯示一次；要再給就撤銷它、建一個新的'
+          : '儲存後權杖才會產生',
+        'error',
+      )
+    await copy(mcpCommand(window.location.origin, token), line.id)
   }
 
   // ---------- line commands
@@ -680,6 +773,22 @@ export function UserGrid({
     }
     if (line.kind === 'group')
       return tell('這一條不能刪；za 收起', '這一條不能刪', 'error')
+    if (line.kind === 'token') {
+      const t = line.token
+      if (!t.base) {
+        setTokenEdits((ts) => ts.filter((x) => x.id !== t.id))
+        setSub((s) => (s === null ? s : Math.max(0, s - 1)))
+        return say('已取消新增')
+      }
+      setTokenEdits((ts) =>
+        ts.map((x) => (x.id === t.id ? { ...x, deleted: !x.deleted } : x)),
+      )
+      if (t.deleted) return say(`已取消撤銷 ${t.base.name}`)
+      return tell(
+        `${t.base.name} 會在 :w 時撤銷，用它連線的 Claude 就不能再讀取；再 dd 取消`,
+        `已撤銷 ${t.base.name}，用它連線的 Claude 就不能再讀取`,
+      )
+    }
     const identity = line.account.identity
     if (!identity)
       return say(`還沒連結 ${line.account.name}；i 去連結`, 'error')
@@ -780,6 +889,14 @@ export function UserGrid({
   /** `i` under the caller's line: a group opens, a password is typed, an account is linked. */
   function startOwn(line: OwnLine, clear: boolean) {
     if (line.kind === 'group') return toggleGroup(line.group)
+    if (line.kind === 'token') {
+      if (line.token.deleted)
+        return tell('這個權杖已標記撤銷；dd 取消', '這個權杖已撤銷', 'error')
+      setSubEdit(true)
+      setEdit(clear ? '' : line.token.name)
+      setMode('insert')
+      return
+    }
     if (line.kind === 'account') {
       if (line.account.identity)
         return say(
@@ -843,6 +960,10 @@ export function UserGrid({
 
   /** Takes the password typed (and returns them all); Tab goes on to the next one. */
   function commitPassword(move: 'stay' | 'next' | 'prev'): Passwords {
+    if (ownLine?.kind === 'token') {
+      commitToken(ownLine.token)
+      return passwords
+    }
     if (ownLine?.kind !== 'password') return passwords
     const next = { ...passwords, [ownLine.field]: edit }
     setPasswords(next)
@@ -952,6 +1073,7 @@ export function UserGrid({
     pw: Passwords = passwords,
     except: string | null = null,
     typing = false,
+    toks: Array<TokenLine> = tokenEdits,
   ): Promise<boolean> {
     // Everything is checked before anything is sent.
     const found = new Map<string, UserProblem>()
@@ -994,6 +1116,20 @@ export function UserGrid({
       ownNotes.push(lost)
       unlinking = new Set()
     }
+    // Tokens wait while one is typed (standard mode saves the rest).
+    let tokenSending = typing ? [] : toks.filter(tokenChanged)
+    const badToken = tokenSending.find((t) => tokenProblem(t))
+    if (badToken) {
+      const text = tokenProblem(badToken) ?? ''
+      if (!standard)
+        return reportOwn(
+          'tokens',
+          (l) => l.kind === 'token' && l.token.id === badToken.id,
+          text,
+        )
+      ownNotes.push(text)
+      tokenSending = tokenSending.filter((t) => !tokenProblem(t))
+    }
 
     const held = new Set([
       ...found.keys(),
@@ -1010,7 +1146,13 @@ export function UserGrid({
       (b.settings !== null ? 1 : 0)
     let body = toBatch(sending, settingsChanged ? settings : null)
     const batch = (manage || invite) && sizeOf(body) > 0
-    if (!profile && !typedNow && unlinking.size === 0 && !batch) {
+    if (
+      !profile &&
+      !typedNow &&
+      unlinking.size === 0 &&
+      tokenSending.length === 0 &&
+      !batch
+    ) {
       if (ownNotes.length > 0) say(`${ownNotes[0]}（改好就會儲存）`, 'error')
       else if (!standard) say('沒有需要儲存的變更')
       return found.size === 0 && ownNotes.length === 0
@@ -1075,6 +1217,64 @@ export function UserGrid({
           )
       }
       if (unlinking.size > 0) done.push(`解除 ${unlinking.size} 個第三方帳號`)
+
+      let madeTokens: Array<{ id: string; token: string }> = []
+      if (tokenSending.length > 0) {
+        const {
+          data: savedTokens,
+          error,
+          response,
+        } = await api.POST('/me/tokens/batch', {
+          body: tokenBatch(tokenSending),
+        })
+        if (response.status === 422 && error && 'errors' in error) {
+          const p = error.errors.at(0)
+          return reportOwn(
+            'tokens',
+            (l) => l.kind === 'token' && l.token.id === p?.id,
+            `${done.length ? `已儲存${done.join('、')}；` : ''}${p ? messageFor(p.code, p.message) : '權杖沒有儲存'}`,
+          )
+        }
+        if (!savedTokens) {
+          say(
+            `${done.length ? `已儲存${done.join('、')}；` : ''}${messageFor(codeOf(error), '權杖沒有儲存')}`,
+            'error',
+          )
+          return false
+        }
+        madeTokens = savedTokens.created
+        const sentTokens = new Map(
+          tokenSending.map((t) => [t.id, JSON.stringify(t)]),
+        )
+        const fresh = tokenLines(savedTokens.tokens)
+        // Lines not sent, or changed while it was out, stay as they are.
+        setTokenEdits((cur) => {
+          const out = [...fresh]
+          for (const t of cur) {
+            if (!tokenChanged(t) || sentTokens.get(t.id) === JSON.stringify(t))
+              continue
+            const i = out.findIndex((f) => f.id === t.id)
+            if (i >= 0) out[i] = { ...t, base: out[i].base }
+            else if (!t.base) out.push(t)
+          }
+          return out
+        })
+        setSecrets((m) => {
+          const next = new Map(m)
+          for (const c of madeTokens) next.set(c.id, c.token)
+          return next
+        })
+        const revoked = tokenSending.filter((t) => t.deleted).length
+        done.push(
+          [
+            madeTokens.length ? `${madeTokens.length} 個新權杖` : '',
+            revoked ? `撤銷 ${revoked} 個權杖` : '',
+            tokenSending.length - madeTokens.length - revoked ? '權杖名稱' : '',
+          ]
+            .filter(Boolean)
+            .join('、'),
+        )
+      }
 
       let created: Array<{ id: string; token: string }> = []
       for (let attempt = 0; batch && sizeOf(body) > 0; attempt++) {
@@ -1167,7 +1367,19 @@ export function UserGrid({
         void copy(linkUrl(window.location.origin, row, first.token), row.id)
         if (created.length > 1)
           say(`${summary}；第一條連結已複製，其他的按「複製連結」`)
-      } else if (!standard || typedNow || unlinking.size > 0) say(summary)
+      } else if (madeTokens.length > 0) {
+        // A new token is shown this once: its command goes to the clipboard.
+        const t = madeTokens[0]
+        void copy(mcpCommand(window.location.origin, t.token), t.id).then(() =>
+          say(`${summary}；Claude Code 的連線指令已複製（權杖只會顯示這一次）`),
+        )
+      } else if (
+        !standard ||
+        typedNow ||
+        unlinking.size > 0 ||
+        tokenSending.length > 0
+      )
+        say(summary)
       return true
     } catch {
       say('無法連線至伺服器；變更仍保留在草稿裡（密碼除外）', 'error')
@@ -1183,6 +1395,9 @@ export function UserGrid({
     change(fresh)
     setPasswords(noPasswords)
     setUnlink(new Set())
+    setTokenEdits((ts) =>
+      tokenLines(ts.flatMap((t) => (t.base ? [t.base] : []))),
+    )
     setProblems(new Map())
     setSub(null)
     setCursor((c) => ({ ...c, row: clamp(c.row, fresh.length) }))
@@ -1251,7 +1466,12 @@ export function UserGrid({
       const op = p.op + k
       if (op === 'dd')
         return done(() => (ownLine ? deleteOwn(ownLine) : deleteRange(counted)))
-      if (op === 'yy') return done(() => void copyLink(current))
+      if (op === 'yy')
+        return done(() =>
+          ownLine?.kind === 'token'
+            ? void copyToken(ownLine.token)
+            : void copyLink(current),
+        )
       if (op === 'gg')
         return done(() => moveTo(p.count ? count - 1 : 0, cursor.col))
       if (op === 'za' || op === 'zo' || op === 'zc') return done(() => fold(op))
@@ -1374,7 +1594,9 @@ export function UserGrid({
         )
       case 'o':
       case 'O':
-        return done(() => openInvite())
+        return done(() =>
+          ownLine && groupOf(ownLine) === 'tokens' ? addToken() : openInvite(),
+        )
       case 'u':
         return done(undo)
       case '<C-r>':
@@ -1400,6 +1622,10 @@ export function UserGrid({
         commitPassword('stay')
         return true
       case '<C-c>':
+        if (ownLine?.kind === 'token') {
+          commitToken(ownLine.token, true)
+          return true
+        }
         setEdit('')
         setSubEdit(false)
         setMode('normal')
@@ -1407,6 +1633,11 @@ export function UserGrid({
         return true
       case '<C-s>':
       case '<D-s>':
+        if (ownLine?.kind === 'token') {
+          tried.current = ''
+          void save(passwords, null, false, commitToken(ownLine.token))
+          return true
+        }
         void save(commitPassword('stay'))
         return true
       default:
@@ -1534,7 +1765,7 @@ export function UserGrid({
   function editHere(first?: string) {
     setCaretPoint(null)
     if (ownLine) {
-      if (ownLine.kind === 'password') {
+      if (ownLine.kind === 'password' || ownLine.kind === 'token') {
         startOwn(ownLine, first !== undefined)
         if (first !== undefined) setEdit(first)
       } else if (first === undefined) startOwn(ownLine, false)
@@ -1681,7 +1912,9 @@ export function UserGrid({
     const ctrl = e.ctrlKey || e.metaKey
     if (ctrl && e.key.toLowerCase() === 's') {
       tried.current = ''
-      void save(commitPassword('stay'))
+      if (ownLine?.kind === 'token')
+        void save(passwords, null, false, commitToken(ownLine.token))
+      else void save(commitPassword('stay'))
       return true
     }
     if (ctrl || e.altKey) return false
@@ -1755,6 +1988,38 @@ export function UserGrid({
               {open.has(l.group) ? '收合' : '展開'}
               {keys('za')}
             </ContextMenuItem>
+          )}
+          {groupOf(l) === 'tokens' && (
+            <ContextMenuItem onSelect={act(addToken)}>
+              新增存取權杖{keys('o')}
+            </ContextMenuItem>
+          )}
+          {l.kind === 'token' && (
+            <>
+              <ContextMenuItem
+                disabled={l.token.deleted}
+                onSelect={act(() => startOwn(l, false))}
+              >
+                改名稱{keys('i', 'Enter')}
+              </ContextMenuItem>
+              <ContextMenuItem
+                disabled={!secrets.has(l.token.id)}
+                onSelect={act(() => copyToken(l.token))}
+              >
+                複製 Claude Code 連線指令{keys('yy')}
+              </ContextMenuItem>
+              <ContextMenuItem
+                variant={l.token.deleted ? 'default' : 'destructive'}
+                onSelect={act(() => deleteOwn(l))}
+              >
+                {!l.token.base
+                  ? '取消新增'
+                  : l.token.deleted
+                    ? '取消撤銷'
+                    : '撤銷'}
+                {keys('dd', 'Delete')}
+              </ContextMenuItem>
+            </>
           )}
           {l.kind === 'password' && (
             <>
@@ -1891,11 +2156,35 @@ export function UserGrid({
       label = (
         <span className="flex items-center gap-1 text-foreground">
           <Chevron className="size-3.5 text-muted-foreground" />
-          {l.group === 'password' ? '密碼' : `第三方帳號（${linked}）`}
+          {l.group === 'password'
+            ? '密碼'
+            : l.group === 'accounts'
+              ? `第三方帳號（${linked}）`
+              : `存取權杖（${tokenEdits.filter((t) => t.base && !t.deleted).length}）`}
         </span>
       )
+      const revoking = tokenEdits.filter((t) => t.deleted).length
       value =
-        l.group === 'password' ? (
+        l.group === 'tokens' ? (
+          <span className="flex items-center gap-2 text-muted-foreground">
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 rounded px-1.5 text-xs text-foreground hover:bg-accent"
+              onMouseDown={(e) => {
+                e.stopPropagation()
+                e.preventDefault()
+                if (e.button !== 0 || !finishEditing()) return
+                addToken()
+              }}
+            >
+              <PlusIcon className="size-3.5" />
+              新增
+            </button>
+            {revoking > 0
+              ? `${revoking} 個將撤銷${standard ? '' : '（:w 儲存）'}`
+              : '讓 Claude 讀取這裡的預算（MCP 連線用）'}
+          </span>
+        ) : l.group === 'password' ? (
           <span className="text-muted-foreground">
             {typed
               ? standard
@@ -1921,6 +2210,74 @@ export function UserGrid({
       ) : (
         <span className="text-muted-foreground/60">
           {l.field === 'next' ? '至少 8 個字元' : ''}
+        </span>
+      )
+    } else if (l.kind === 'token') {
+      const t = l.token
+      const secret = secrets.get(t.id)
+      label = (
+        <span className="flex items-center gap-1.5 text-foreground">
+          <KeyRoundIcon className="size-3.5 text-muted-foreground" />
+          權杖
+        </span>
+      )
+      value = t.deleted ? (
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-muted-foreground line-through">
+            {t.name}
+          </span>
+          <span className="shrink-0 text-xs text-destructive">
+            將撤銷{standard ? '' : '（:w 儲存；再 dd 取消）'}
+          </span>
+        </span>
+      ) : (
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="shrink-0">
+            {t.name || <span className="text-muted-foreground/60">名稱</span>}
+          </span>
+          {secret ? (
+            <>
+              <code className="min-w-0 truncate font-mono text-xs">
+                {secret}
+              </code>
+              <button
+                type="button"
+                className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 text-xs text-foreground hover:bg-accent"
+                onMouseDown={(e) => {
+                  e.stopPropagation()
+                  e.preventDefault()
+                  if (e.button !== 0 || !finishEditing()) return
+                  // The cursor goes to the token copied.
+                  setCursor((c) => ({
+                    ...c,
+                    row: Math.max(
+                      0,
+                      rows.findIndex((r) => r.id === me),
+                    ),
+                  }))
+                  setSub(li)
+                  gridRef.current?.focus({ preventScroll: true })
+                  void copyToken(t)
+                }}
+              >
+                {copied?.id === t.id ? (
+                  <CheckIcon className="size-3.5 text-positive" />
+                ) : null}
+                複製連線指令
+              </button>
+              <span className="shrink-0 text-xs text-kraft">
+                只會顯示這一次
+              </span>
+            </>
+          ) : (
+            <span className="truncate text-xs text-muted-foreground">
+              {t.base
+                ? tokenUsedText(t.base)
+                : standard
+                  ? '按 Enter 後產生'
+                  : ':w 儲存後產生'}
+            </span>
+          )}
         </span>
       )
     } else {
@@ -1966,12 +2323,16 @@ export function UserGrid({
             ? `g-${l.group}`
             : l.kind === 'password'
               ? `p-${l.field}`
-              : `a-${l.account.code}`
+              : l.kind === 'token'
+                ? `t-${l.token.id}`
+                : `a-${l.account.code}`
         }
         data-own={li}
         className={cn(
           'relative border-b border-rule/40 bg-card/40 text-sm leading-normal',
-          standard && l.kind === 'password' && 'cursor-text',
+          standard &&
+            (l.kind === 'password' || l.kind === 'token') &&
+            'cursor-text',
         )}
         style={{ height: ROW_HEIGHT }}
         onMouseDown={(e) => {
@@ -1989,7 +2350,7 @@ export function UserGrid({
             l.kind === 'group' ||
             (l.kind === 'account' && !l.account.identity) ||
             e.detail === 2 ||
-            (standard && l.kind === 'password')
+            (standard && (l.kind === 'password' || l.kind === 'token'))
           )
             startOwn(l, false)
         }}
@@ -2036,11 +2397,11 @@ export function UserGrid({
             <CellEditor
               inputRef={inputRef}
               value={edit}
-              label={l.kind === 'password' ? passwordLabels[l.field] : ''}
+              label={l.kind === 'password' ? passwordLabels[l.field] : '名稱'}
               width={valueWidth}
               options={[]}
               pick={-1}
-              secret
+              secret={l.kind === 'password'}
               onChange={setEdit}
               onKeyDown={(e) => {
                 if (!standard)
