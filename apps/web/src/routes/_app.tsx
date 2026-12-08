@@ -112,8 +112,8 @@ function AppLayout() {
   const onSidebarKeyDown = useListKeys(keymap, 'sidebar')
   // Settings have their own sidebar, apart from the ledger's.
   const inSettings = matches.some((m) => m.staticData.section === '設定')
-  // Below 768px the phone's tab bar is added under the page (ADR-156,
-  // ADR-180); its 更多 opens the sidebar.
+  // Below 768px the phone's tab bar takes the status line's place under the
+  // page (ADR-156, ADR-180, ADR-182); its 更多 opens the sidebar.
   const phone = useIsMobile()
 
   return (
@@ -210,7 +210,7 @@ function AppLayout() {
         </SidebarInset>
       </div>
 
-      <Statusline username={user.username} />
+      {!phone && <Statusline username={user.username} />}
       {phone && <PhoneTabBar budget={budget} />}
     </SidebarProvider>
   )
