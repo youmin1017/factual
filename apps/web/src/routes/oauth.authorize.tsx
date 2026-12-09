@@ -152,7 +152,7 @@ function ConsentPage() {
                 className="mt-0.5"
               />
               <Label htmlFor="oauth-write" className="block leading-5">
-                也允許記帳
+                允許記帳
                 <span className="block text-xs font-normal text-muted-foreground">
                   新增、修改、刪除交易，分配預算，記分帳
                 </span>
