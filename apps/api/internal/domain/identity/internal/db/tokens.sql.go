@@ -179,7 +179,7 @@ func (q *Queries) GetAccessTokenByHash(ctx context.Context, tokenHash []byte) (G
 
 const getOAuthClientByURL = `-- name: GetOAuthClientByURL :one
 
-select id, name, redirect_uris, created_at, metadata_url, fetched_at from oauth_clients where metadata_url = $1
+select id, name, redirect_uris, created_at, metadata_url, fetched_at, auth_method, jwks_uri, jwks from oauth_clients where metadata_url = $1
 `
 
 // ---------- OAuth (ADR-186)
@@ -193,6 +193,9 @@ func (q *Queries) GetOAuthClientByURL(ctx context.Context, metadataUrl string) (
 		&i.CreatedAt,
 		&i.MetadataUrl,
 		&i.FetchedAt,
+		&i.AuthMethod,
+		&i.JwksUri,
+		&i.Jwks,
 	)
 	return i, err
 }
@@ -282,6 +285,15 @@ func (q *Queries) ListAccessTokens(ctx context.Context, userID uuid.UUID) ([]Lis
 	return items, nil
 }
 
+const pruneClientAssertions = `-- name: PruneClientAssertions :exec
+delete from oauth_client_assertions where expires_at < $1
+`
+
+func (q *Queries) PruneClientAssertions(ctx context.Context, expiresAt time.Time) error {
+	_, err := q.db.Exec(ctx, pruneClientAssertions, expiresAt)
+	return err
+}
+
 const pruneOAuthClients = `-- name: PruneOAuthClients :exec
 delete from oauth_clients c
  where c.created_at < $1
@@ -365,11 +377,13 @@ func (q *Queries) RevokeOAuthToken(ctx context.Context, arg RevokeOAuthTokenPara
 }
 
 const saveOAuthClientDocument = `-- name: SaveOAuthClientDocument :one
-insert into oauth_clients (id, name, redirect_uris, metadata_url, fetched_at, created_at)
-values ($1, $2, $3, $4, $5, $5)
+insert into oauth_clients (id, name, redirect_uris, metadata_url, fetched_at, created_at,
+                           auth_method, jwks_uri, jwks)
+values ($1, $2, $3, $4, $5, $5, $6, $7, $8)
 on conflict (metadata_url) do update
-   set name = excluded.name, redirect_uris = excluded.redirect_uris, fetched_at = excluded.fetched_at
-returning id, name, redirect_uris, created_at, metadata_url, fetched_at
+   set name = excluded.name, redirect_uris = excluded.redirect_uris, fetched_at = excluded.fetched_at,
+       auth_method = excluded.auth_method, jwks_uri = excluded.jwks_uri, jwks = excluded.jwks
+returning id, name, redirect_uris, created_at, metadata_url, fetched_at, auth_method, jwks_uri, jwks
 `
 
 type SaveOAuthClientDocumentParams struct {
@@ -378,9 +392,12 @@ type SaveOAuthClientDocumentParams struct {
 	RedirectUris []string
 	MetadataUrl  string
 	FetchedAt    time.Time
+	AuthMethod   string
+	JwksUri      pgtype.Text
+	Jwks         pgtype.Text
 }
 
-// A client's metadata document as last read (ADR-187).
+// A client's metadata document as last read (ADR-187, ADR-192).
 func (q *Queries) SaveOAuthClientDocument(ctx context.Context, arg SaveOAuthClientDocumentParams) (OauthClient, error) {
 	row := q.db.QueryRow(ctx, saveOAuthClientDocument,
 		arg.ID,
@@ -388,6 +405,9 @@ func (q *Queries) SaveOAuthClientDocument(ctx context.Context, arg SaveOAuthClie
 		arg.RedirectUris,
 		arg.MetadataUrl,
 		arg.FetchedAt,
+		arg.AuthMethod,
+		arg.JwksUri,
+		arg.Jwks,
 	)
 	var i OauthClient
 	err := row.Scan(
@@ -397,6 +417,9 @@ func (q *Queries) SaveOAuthClientDocument(ctx context.Context, arg SaveOAuthClie
 		&i.CreatedAt,
 		&i.MetadataUrl,
 		&i.FetchedAt,
+		&i.AuthMethod,
+		&i.JwksUri,
+		&i.Jwks,
 	)
 	return i, err
 }
@@ -461,6 +484,27 @@ func (q *Queries) UpdateAccessToken(ctx context.Context, arg UpdateAccessTokenPa
 		arg.Name,
 		arg.CanWrite,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const useClientAssertion = `-- name: UseClientAssertion :execrows
+insert into oauth_client_assertions (client_id, jti, expires_at)
+values ($1, $2, $3)
+on conflict do nothing
+`
+
+type UseClientAssertionParams struct {
+	ClientID  uuid.UUID
+	Jti       string
+	ExpiresAt time.Time
+}
+
+// A client assertion's jti, taken once (ADR-192); 0 rows: seen before.
+func (q *Queries) UseClientAssertion(ctx context.Context, arg UseClientAssertionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, useClientAssertion, arg.ClientID, arg.Jti, arg.ExpiresAt)
 	if err != nil {
 		return 0, err
 	}

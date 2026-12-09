@@ -5,8 +5,10 @@ package server
 // (RFC 9728 for the protected resource /api/mcp, RFC 8414 for the
 // authorization server), the token endpoint and revocation (RFC 7009).
 // Clients are known by their metadata document (ADR-187); there is no
-// registration endpoint and no client secret (ADR-188). They answer clients, not the web app:
-// no session, no cross-site guard, CORS open (nothing here reads a cookie).
+// registration endpoint and no client secret (ADR-188); a client may prove
+// itself with a signed JWT (private_key_jwt, ADR-192). They answer clients,
+// not the web app: no session, no cross-site guard, CORS open (nothing here
+// reads a cookie).
 // The authorization endpoint is the web app's consent page /oauth/authorize,
 // which asks the spec's /oauth/authorize operations as the logged-in user.
 
@@ -59,22 +61,28 @@ func (s *server) mountOAuth(e *echo.Echo) {
 	e.GET(protectedResourcePath+apispec.BaseURL+"/mcp", resource, openCORS, on)
 	e.GET(protectedResourcePath, resource, openCORS, on)
 
+	algs := make([]string, 0, len(identity.SigningAlgorithms))
+	for _, a := range identity.SigningAlgorithms {
+		algs = append(algs, string(a))
+	}
 	e.GET(authServerPath, func(c echo.Context) error {
 		issuer := id.Issuer()
 		return c.JSON(http.StatusOK, map[string]any{
-			"issuer":                                         issuer,
-			"authorization_endpoint":                         issuer + "/oauth/authorize",
-			"token_endpoint":                                 issuer + oauthBase + "/token",
-			"revocation_endpoint":                            issuer + oauthBase + "/revoke",
-			"scopes_supported":                               scopes,
-			"response_types_supported":                       []string{"code"},
-			"response_modes_supported":                       []string{"query"},
-			"grant_types_supported":                          []string{"authorization_code", "refresh_token"},
-			"token_endpoint_auth_methods_supported":          []string{"none"},
-			"revocation_endpoint_auth_methods_supported":     []string{"none"},
-			"code_challenge_methods_supported":               []string{"S256"},
-			"client_id_metadata_document_supported":          true,
-			"authorization_response_iss_parameter_supported": true,
+			"issuer":                                                issuer,
+			"authorization_endpoint":                                issuer + "/oauth/authorize",
+			"token_endpoint":                                        id.TokenEndpoint(),
+			"revocation_endpoint":                                   id.RevocationEndpoint(),
+			"scopes_supported":                                      scopes,
+			"response_types_supported":                              []string{"code"},
+			"response_modes_supported":                              []string{"query"},
+			"grant_types_supported":                                 []string{"authorization_code", "refresh_token"},
+			"token_endpoint_auth_methods_supported":                 []string{"none", "private_key_jwt"},
+			"revocation_endpoint_auth_methods_supported":            []string{"none", "private_key_jwt"},
+			"token_endpoint_auth_signing_alg_values_supported":      algs,
+			"revocation_endpoint_auth_signing_alg_values_supported": algs,
+			"code_challenge_methods_supported":                      []string{"S256"},
+			"client_id_metadata_document_supported":                 true,
+			"authorization_response_iss_parameter_supported":        true,
 		})
 	}, openCORS, on)
 
@@ -96,7 +104,7 @@ func (s *server) mountOAuth(e *echo.Echo) {
 		if err != nil {
 			return oauthJSONError(c, err)
 		}
-		if err := id.Revoke(c.Request().Context(), req.ClientID, c.FormValue("token")); err != nil {
+		if err := id.Revoke(c.Request().Context(), req.ClientAuth, c.FormValue("token")); err != nil {
 			return oauthJSONError(c, err)
 		}
 		return c.NoContent(http.StatusOK)
@@ -120,7 +128,11 @@ func tokenRequest(c echo.Context) (identity.TokenRequest, error) {
 	req := identity.TokenRequest{
 		GrantType: f.Get("grant_type"), Code: f.Get("code"), RedirectURI: f.Get("redirect_uri"),
 		CodeVerifier: f.Get("code_verifier"), RefreshToken: f.Get("refresh_token"),
-		ClientID: f.Get("client_id"), Resource: f.Get("resource"),
+		Resource: f.Get("resource"),
+		ClientAuth: identity.ClientAuth{
+			ClientID: f.Get("client_id"), AssertionType: f.Get("client_assertion_type"),
+			Assertion: f.Get("client_assertion"),
+		},
 	}
 	return req, nil
 }

@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"factual/apps/api/internal/domain/identity/internal/db"
 )
@@ -80,6 +81,11 @@ type clientDocument struct {
 	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
 	GrantTypes              []string `json:"grant_types"`
 	ResponseTypes           []string `json:"response_types"`
+	// For private_key_jwt (ADR-192): where the client's public keys are, or
+	// the keys themselves, and the algorithm it signs with.
+	JWKSURI    string          `json:"jwks_uri"`
+	JWKS       json.RawMessage `json:"jwks"`
+	SigningAlg string          `json:"token_endpoint_auth_signing_alg"`
 }
 
 // documentClient is the client a metadata document describes: the row kept
@@ -100,52 +106,73 @@ func (s *Service) documentClient(ctx context.Context, clientID string) (db.Oauth
 	if err != nil {
 		return db.OauthClient{}, err
 	}
-	return s.q.SaveOAuthClientDocument(ctx, db.SaveOAuthClientDocumentParams{
+	params := db.SaveOAuthClientDocumentParams{
 		ID: uuid.New(), Name: truncate(strings.TrimSpace(doc.ClientName), maxTokenName), RedirectUris: doc.RedirectURIs,
-		MetadataUrl: clientID, FetchedAt: now,
-	})
+		MetadataUrl: clientID, FetchedAt: now, AuthMethod: authNone,
+	}
+	if doc.TokenEndpointAuthMethod == authPrivateKeyJWT {
+		params.AuthMethod = authPrivateKeyJWT
+		params.JwksUri = pgtype.Text{String: doc.JWKSURI, Valid: doc.JWKSURI != ""}
+		params.Jwks = pgtype.Text{String: string(doc.JWKS), Valid: len(doc.JWKS) > 0}
+	}
+	return s.q.SaveOAuthClientDocument(ctx, params)
 }
 
-// readDocument fetches and checks a client metadata document.
-func (s *Service) readDocument(ctx context.Context, clientID string) (clientDocument, error) {
+// fetchJSON reads JSON from a URL a stranger named (a metadata document,
+// a JWKS): public addresses only, a few seconds and 64 KiB at most.
+func (s *Service) fetchJSON(ctx context.Context, url string, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, documentTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, clientID, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return clientDocument{}, documentError{"the URL cannot be read"}
+		return documentError{"the URL cannot be read"}
 	}
 	req.Header.Set("Accept", "application/json")
 	res, err := s.documents.Do(req)
 	if err != nil {
 		var refused publicOnly
 		if errors.As(err, &refused) {
-			return clientDocument{}, documentError{"the URL is not on a public address"}
+			return documentError{"the URL is not on a public address"}
 		}
-		return clientDocument{}, documentError{"the URL cannot be reached"}
+		return documentError{"the URL cannot be reached"}
 	}
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK {
-		return clientDocument{}, documentError{fmt.Sprintf("the URL answered %d", res.StatusCode)}
+		return documentError{fmt.Sprintf("the URL answered %d", res.StatusCode)}
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, maxDocument+1))
 	if err != nil {
-		return clientDocument{}, documentError{"the document cannot be read"}
+		return documentError{"the document cannot be read"}
 	}
 	if len(raw) > maxDocument {
-		return clientDocument{}, documentError{"the document is too large"}
+		return documentError{"the document is too large"}
 	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return documentError{"the document is not JSON"}
+	}
+	return nil
+}
+
+// readDocument fetches and checks a client metadata document.
+func (s *Service) readDocument(ctx context.Context, clientID string) (clientDocument, error) {
 	var doc clientDocument
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return clientDocument{}, documentError{"the document is not JSON"}
+	if err := s.fetchJSON(ctx, clientID, &doc); err != nil {
+		return doc, err
 	}
 	switch {
 	case doc.ClientID != clientID:
 		return doc, documentError{"its client_id is not its own URL"}
 	case len(doc.RedirectURIs) == 0 || len(doc.RedirectURIs) > maxRedirectURIs:
 		return doc, documentError{fmt.Sprintf("it needs 1 to %d redirect_uris", maxRedirectURIs)}
-	case doc.TokenEndpointAuthMethod != "" && doc.TokenEndpointAuthMethod != "none":
+	case doc.TokenEndpointAuthMethod != "" && doc.TokenEndpointAuthMethod != authNone &&
+		doc.TokenEndpointAuthMethod != authPrivateKeyJWT:
 		// A client known by its document has no secret here.
-		return doc, documentError{"token_endpoint_auth_method must be none"}
+		return doc, documentError{"token_endpoint_auth_method must be none or private_key_jwt"}
+	}
+	if doc.TokenEndpointAuthMethod == authPrivateKeyJWT {
+		if why := checkClientKeys(doc); why != "" {
+			return doc, documentError{why}
+		}
 	}
 	for _, u := range doc.RedirectURIs {
 		if why := checkRedirectURI(u); why != "" {
