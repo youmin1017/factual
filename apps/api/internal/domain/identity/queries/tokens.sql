@@ -41,13 +41,6 @@ update access_tokens set last_used_at = $2 where id = $1;
 
 -- ---------- OAuth (ADR-186)
 
--- name: CreateOAuthClient :exec
-insert into oauth_clients (id, name, redirect_uris, secret_hash, created_at)
-values ($1, $2, $3, $4, $5);
-
--- name: GetOAuthClient :one
-select * from oauth_clients where id = $1;
-
 -- name: GetOAuthClientByURL :one
 select * from oauth_clients where metadata_url = $1;
 
@@ -90,8 +83,8 @@ delete from access_tokens
  where client_id = $1 and (token_hash = $2 or refresh_hash = $2);
 
 -- Codes past their ten minutes, authorizations whose refresh token ran out,
--- and clients registered (or read from their metadata document) a day ago
--- that were never allowed.
+-- and clients read from their metadata document a day ago that were never
+-- allowed.
 
 -- name: PruneOAuthCodes :exec
 delete from oauth_codes where expires_at < $1;

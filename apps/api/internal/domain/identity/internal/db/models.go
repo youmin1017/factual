@@ -15,10 +15,9 @@ type OauthClient struct {
 	ID           uuid.UUID
 	Name         string
 	RedirectUris []string
-	SecretHash   []byte
 	CreatedAt    time.Time
-	MetadataUrl  pgtype.Text
-	FetchedAt    pgtype.Timestamptz
+	MetadataUrl  string
+	FetchedAt    time.Time
 }
 
 type OidcProvider struct {

@@ -28,7 +28,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"factual/apps/api/internal/domain/identity/internal/db"
 )
@@ -90,9 +89,9 @@ func (s *Service) documentClient(ctx context.Context, clientID string) (db.Oauth
 		return db.OauthClient{}, documentError{why}
 	}
 	now := s.now().UTC()
-	kept, err := s.q.GetOAuthClientByURL(ctx, pgtype.Text{String: clientID, Valid: true})
+	kept, err := s.q.GetOAuthClientByURL(ctx, clientID)
 	switch {
-	case err == nil && kept.FetchedAt.Valid && now.Sub(kept.FetchedAt.Time) < documentTTL:
+	case err == nil && now.Sub(kept.FetchedAt) < documentTTL:
 		return kept, nil
 	case err != nil && !isNoRows(err):
 		return db.OauthClient{}, err
@@ -103,7 +102,7 @@ func (s *Service) documentClient(ctx context.Context, clientID string) (db.Oauth
 	}
 	return s.q.SaveOAuthClientDocument(ctx, db.SaveOAuthClientDocumentParams{
 		ID: uuid.New(), Name: truncate(strings.TrimSpace(doc.ClientName), maxTokenName), RedirectUris: doc.RedirectURIs,
-		MetadataUrl: pgtype.Text{String: clientID, Valid: true}, FetchedAt: pgtype.Timestamptz{Time: now, Valid: true},
+		MetadataUrl: clientID, FetchedAt: now,
 	})
 }
 

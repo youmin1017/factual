@@ -9,7 +9,7 @@ import (
 	neturl "net/url"
 	"slices"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -22,6 +22,56 @@ import (
 // (ADR-187): the SDK's own client connecting with a document served over
 // TLS, and the documents and addresses that are refused.
 
+// clientSite serves client metadata documents over TLS, as claude.ai does.
+type clientSite struct {
+	srv   *httptest.Server
+	mu    sync.Mutex
+	docs  map[string]map[string]any
+	reads map[string]int
+}
+
+func newClientSite(t *testing.T) *clientSite {
+	t.Helper()
+	cs := &clientSite{docs: map[string]map[string]any{}, reads: map[string]int{}}
+	cs.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cs.mu.Lock()
+		doc, ok := cs.docs[r.URL.Path]
+		cs.reads[r.URL.Path]++
+		cs.mu.Unlock()
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(doc)
+	}))
+	t.Cleanup(cs.srv.Close)
+	return cs
+}
+
+func (cs *clientSite) url(path string) string { return cs.srv.URL + path }
+
+// put serves doc at path.
+func (cs *clientSite) put(path string, doc map[string]any) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	cs.docs[path] = doc
+}
+
+// add serves a public client's document at path and returns its client_id.
+func (cs *clientSite) add(path, name string, redirects ...string) string {
+	cs.put(path, map[string]any{
+		"client_id": cs.url(path), "client_name": name, "redirect_uris": redirects, "token_endpoint_auth_method": "none",
+	})
+	return cs.url(path)
+}
+
+func (cs *clientSite) readsOf(path string) int {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return cs.reads[path]
+}
+
 func TestOAuthClientMetadataDocument(t *testing.T) {
 	hs := newHarness(t)
 	base := newOAuthServer(t, hs)
@@ -29,35 +79,21 @@ func TestOAuthClientMetadataDocument(t *testing.T) {
 	newLedgerFixture(t, admin)
 
 	const redirect = "http://localhost:43211/callback"
-	docs := map[string]map[string]any{}
-	var reads atomic.Int32
-	site := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		doc, ok := docs[r.URL.Path]
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		if r.URL.Path == "/claude.json" {
-			reads.Add(1)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(doc)
-	}))
-	defer site.Close()
-	url := func(path string) string { return site.URL + path }
-	docs["/claude.json"] = map[string]any{
+	site := newClientSite(t)
+	url := site.url
+	site.put("/claude.json", map[string]any{
 		"client_id": url("/claude.json"), "client_name": "Claude", "redirect_uris": []string{redirect},
 		// As claude.ai's own document has it: a grant type not offered here.
 		"token_endpoint_auth_method": "none", "response_types": []string{"code"}, "client_uri": "https://claude.ai",
 		"grant_types": []string{"authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer"},
-	}
-	docs["/implicit.json"] = map[string]any{
+	})
+	site.put("/implicit.json", map[string]any{
 		"client_id": url("/implicit.json"), "redirect_uris": []string{redirect}, "grant_types": []string{"implicit"},
-	}
-	docs["/stolen.json"] = map[string]any{"client_id": "https://claude.ai/oauth.json", "redirect_uris": []string{redirect}}
-	docs["/secret.json"] = map[string]any{
+	})
+	site.put("/stolen.json", map[string]any{"client_id": "https://claude.ai/oauth.json", "redirect_uris": []string{redirect}})
+	site.put("/secret.json", map[string]any{
 		"client_id": url("/secret.json"), "redirect_uris": []string{redirect}, "token_endpoint_auth_method": "client_secret_basic",
-	}
+	})
 
 	var meta map[string]any
 	res, err := http.Get(base + "/.well-known/oauth-authorization-server")
@@ -84,7 +120,7 @@ func TestOAuthClientMetadataDocument(t *testing.T) {
 		t.Fatalf("a local address: %s", rec.Body.String())
 	}
 
-	hs.identity.SetDocumentClient(site.Client())
+	hs.identity.SetDocumentClient(site.srv.Client())
 	for _, tc := range []struct{ clientID, want string }{
 		{url("/stolen.json"), "its own URL"},
 		{url("/secret.json"), "must be none"},
@@ -132,11 +168,11 @@ func TestOAuthClientMetadataDocument(t *testing.T) {
 		t.Fatalf("tools %v", names)
 	}
 	// The consent page names the site that vouches for the client.
-	if len(shown) != 1 || shown[0].ClientName != "Claude" || shown[0].VerifiedBy == nil || *shown[0].VerifiedBy != "127.0.0.1" {
+	if len(shown) != 1 || shown[0].ClientName != "Claude" || shown[0].VerifiedBy != "127.0.0.1" {
 		t.Fatalf("consent showed %+v", shown)
 	}
 	// Read once for the consent page's checks within ten minutes.
-	if n := reads.Load(); n != 1 {
+	if n := site.readsOf("/claude.json"); n != 1 {
 		t.Fatalf("document read %d times", n)
 	}
 	var list []api.AccessToken
