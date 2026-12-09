@@ -4,9 +4,9 @@ package identity
 // apps can connect without a token pasted by hand. The instance is its own
 // authorization server for its one protected resource, /api/mcp:
 //
-//   - clients register themselves (RFC 7591 dynamic registration, open as
-//     the MCP specification expects; a registration never allowed is
-//     dropped after a day);
+//   - a client is known by its client ID metadata document, an https URL as
+//     its client_id (oauth_cimd.go, ADR-187); there is no registration and
+//     no client secret (ADR-188);
 //   - the user allows a client on the consent page (/oauth/authorize, a page
 //     of the web app behind the login), which asks CheckOAuthRequest and
 //     answers AuthorizeOAuth: an authorization code, used once within ten
@@ -25,7 +25,6 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -48,12 +47,12 @@ import (
 const (
 	codePrefix    = "fcc_"
 	refreshPrefix = "fcr_"
-	secretPrefix  = "fcs_"
 
 	accessTTL  = time.Hour
 	refreshTTL = 60 * 24 * time.Hour
 	codeTTL    = 10 * time.Minute
-	// A registration no one allowed within a day is dropped.
+	// A client read from its document that no one allowed within a day is
+	// dropped.
 	clientTTL = 24 * time.Hour
 
 	maxRedirectURIs = 10
@@ -83,8 +82,8 @@ func (s *Service) Issuer() string {
 // Resource is the protected resource OAuth tokens are for: the MCP endpoint.
 func (s *Service) Resource() string { return s.issuer + apispec.BaseURL + "/mcp" }
 
-// OAuthError is an error answered as OAuth answers them (RFC 6749 5.2,
-// RFC 7591 3.2.2): {"error": Code, "error_description": Description}.
+// OAuthError is an error answered as OAuth answers them (RFC 6749 5.2):
+// {"error": Code, "error_description": Description}.
 type OAuthError struct {
 	Status      int
 	Code        string
@@ -95,103 +94,6 @@ func (e *OAuthError) Error() string { return e.Code + ": " + e.Description }
 
 func oauthError(status int, code, description string) *OAuthError {
 	return &OAuthError{Status: status, Code: code, Description: description}
-}
-
-// ---------- registration (RFC 7591)
-
-// ClientRegistration is a dynamic registration request.
-type ClientRegistration struct {
-	RedirectURIs            []string `json:"redirect_uris"`
-	ClientName              string   `json:"client_name,omitempty"`
-	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method,omitempty"`
-	GrantTypes              []string `json:"grant_types,omitempty"`
-	ResponseTypes           []string `json:"response_types,omitempty"`
-	Scope                   string   `json:"scope,omitempty"`
-}
-
-// RegisteredClient is the registration's answer.
-type RegisteredClient struct {
-	ClientID                string   `json:"client_id"`
-	ClientSecret            string   `json:"client_secret,omitempty"`
-	ClientIDIssuedAt        int64    `json:"client_id_issued_at"`
-	ClientSecretExpiresAt   *int64   `json:"client_secret_expires_at,omitempty"`
-	ClientName              string   `json:"client_name,omitempty"`
-	RedirectURIs            []string `json:"redirect_uris"`
-	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
-	GrantTypes              []string `json:"grant_types"`
-	ResponseTypes           []string `json:"response_types"`
-	Scope                   string   `json:"scope"`
-}
-
-// RegisterClient registers a client: its redirect URIs (https, or http on
-// this computer: localhost, 127.0.0.1, [::1]), its name, and a secret unless
-// it is a public client (token_endpoint_auth_method none).
-func (s *Service) RegisterClient(ctx context.Context, r ClientRegistration) (RegisteredClient, error) {
-	bad := func(code, description string) (RegisteredClient, error) {
-		return RegisteredClient{}, oauthError(http.StatusBadRequest, code, description)
-	}
-	if len(r.RedirectURIs) == 0 || len(r.RedirectURIs) > maxRedirectURIs {
-		return bad("invalid_redirect_uri", fmt.Sprintf("give 1 to %d redirect_uris", maxRedirectURIs))
-	}
-	for _, u := range r.RedirectURIs {
-		if err := checkRedirectURI(u); err != "" {
-			return bad("invalid_redirect_uri", fmt.Sprintf("%q: %s", u, err))
-		}
-	}
-	method := r.TokenEndpointAuthMethod
-	switch method {
-	case "":
-		// RFC 7591 2: the default is client_secret_basic.
-		method = "client_secret_basic"
-	case "none", "client_secret_basic", "client_secret_post":
-	default:
-		return bad("invalid_client_metadata", "token_endpoint_auth_method is none, client_secret_basic or client_secret_post")
-	}
-	grants := r.GrantTypes
-	if len(grants) == 0 {
-		grants = []string{"authorization_code", "refresh_token"}
-	}
-	// Grant types not offered here are left out of the registration (RFC
-	// 7591 3.2.1 lets the server answer what it accepted); the code flow is
-	// what is needed.
-	if !slices.Contains(grants, "authorization_code") {
-		return bad("invalid_client_metadata", "grant_types must include authorization_code")
-	}
-	grants = slices.DeleteFunc(slices.Clone(grants), func(g string) bool {
-		return g != "authorization_code" && g != "refresh_token"
-	})
-	responses := r.ResponseTypes
-	if len(responses) == 0 {
-		responses = []string{"code"}
-	}
-	for _, rt := range responses {
-		if rt != "code" {
-			return bad("invalid_client_metadata", "response_types is code")
-		}
-	}
-	name := truncate(strings.TrimSpace(r.ClientName), maxTokenName)
-
-	now := s.now().UTC()
-	if err := s.pruneOAuth(ctx, now); err != nil {
-		return RegisteredClient{}, err
-	}
-	id := uuid.New()
-	out := RegisteredClient{
-		ClientID: id.String(), ClientIDIssuedAt: now.Unix(), ClientName: name, RedirectURIs: r.RedirectURIs,
-		TokenEndpointAuthMethod: method, GrantTypes: grants, ResponseTypes: responses,
-		Scope: ScopeRead + " " + ScopeWrite,
-	}
-	var secretHash []byte
-	if method != "none" {
-		out.ClientSecret = secretPrefix + randomToken()
-		secretHash = hashToken(out.ClientSecret)
-		never := int64(0)
-		out.ClientSecretExpiresAt = &never
-	}
-	err := s.q.CreateOAuthClient(ctx, db.CreateOAuthClientParams{
-		ID: id, Name: name, RedirectUris: r.RedirectURIs, SecretHash: secretHash, CreatedAt: now,
-	})
-	return out, err
 }
 
 // checkRedirectURI says what is wrong with a redirect URI, or "".
@@ -223,8 +125,8 @@ func isLoopback(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// redirectMatches says whether the redirect URI asked for is one the client
-// registered: the same text, except that the port of a loopback address may
+// redirectMatches says whether the redirect URI asked for is one of the
+// client's (its document's): the same text, except that the port of a loopback address may
 // differ (RFC 8252 7.3: a native app listens on whatever port it got).
 func redirectMatches(registered []string, asked string) bool {
 	if slices.Contains(registered, asked) {
@@ -304,37 +206,25 @@ func (s *Service) checkAuthRequest(ctx context.Context, r api.OAuthRequest) (aut
 	return ar, nil, nil
 }
 
-// authClient is the client an authorization request names: a registered
-// one by its id, or one known by its metadata document (ADR-187).
+// authClient is the client an authorization request names by its
+// metadata document's URL (ADR-187); any other client_id is unknown, there
+// being no registration (ADR-188).
 func (s *Service) authClient(ctx context.Context, clientID string) (db.OauthClient, error) {
-	if isDocumentClient(clientID) {
-		c, err := s.documentClient(ctx, clientID)
-		var de documentError
-		if errors.As(err, &de) {
-			return c, apperr.New(http.StatusBadRequest, "oauth_client_document", de.Error())
-		}
-		return c, err
+	if !isDocumentClient(clientID) {
+		return db.OauthClient{}, apperr.New(http.StatusBadRequest, "oauth_client_unknown",
+			"the client_id must be the URL of the client's metadata document")
 	}
-	unknown := apperr.New(http.StatusBadRequest, "oauth_client_unknown", "no such client: connect again from the app")
-	id, err := uuid.Parse(clientID)
-	if err != nil {
-		return db.OauthClient{}, unknown
-	}
-	c, err := s.q.GetOAuthClient(ctx, id)
-	if isNoRows(err) {
-		return c, unknown
+	c, err := s.documentClient(ctx, clientID)
+	var de documentError
+	if errors.As(err, &de) {
+		return c, apperr.New(http.StatusBadRequest, "oauth_client_document", de.Error())
 	}
 	return c, err
 }
 
-// verifiedBy is the site that vouches for a client: the host of its
-// metadata document; "" for a registered client, which names itself.
-func verifiedBy(c db.OauthClient) string {
-	if !c.MetadataUrl.Valid {
-		return ""
-	}
-	return redirectHost(c.MetadataUrl.String)
-}
+// verifiedBy is the site that vouches for a client: its metadata
+// document's host.
+func verifiedBy(c db.OauthClient) string { return redirectHost(c.MetadataUrl) }
 
 // isResource says whether a resource parameter (RFC 8707) names the MCP
 // endpoint; none given is fine.
@@ -372,9 +262,7 @@ func (h *Handlers) CheckOAuthRequest(ctx context.Context, req api.CheckOAuthRequ
 	}
 	out := api.OAuthCheck{
 		ClientName: ar.client.Name, RedirectHost: redirectHost(ar.redirect), Write: ar.write,
-	}
-	if by := verifiedBy(ar.client); by != "" {
-		out.VerifiedBy = &by
+		VerifiedBy: verifiedBy(ar.client),
 	}
 	if oerr != nil {
 		r := h.s.errorRedirect(ar, oerr)
@@ -410,8 +298,8 @@ func (h *Handlers) AuthorizeOAuth(ctx context.Context, req api.AuthorizeOAuthReq
 
 // ---------- the token endpoint
 
-// TokenRequest is a token request's form, the client's credentials taken
-// from the form or from Basic authentication.
+// TokenRequest is a token request's form. Clients are public: client_id
+// names one, no secret proves it (PKCE and the refresh token do).
 type TokenRequest struct {
 	GrantType    string
 	Code         string
@@ -419,7 +307,6 @@ type TokenRequest struct {
 	CodeVerifier string
 	RefreshToken string
 	ClientID     string
-	ClientSecret string
 	Resource     string
 }
 
@@ -432,33 +319,15 @@ type TokenResponse struct {
 	Scope        string `json:"scope"`
 }
 
-// oauthClient authenticates a client at the token and revocation endpoints.
-func (s *Service) oauthClient(ctx context.Context, clientID, secret string) (db.OauthClient, error) {
-	invalid := oauthError(http.StatusUnauthorized, "invalid_client", "unknown client or wrong secret")
-	if isDocumentClient(clientID) {
-		// Known since its authorization request read the document; it has
-		// no secret.
-		c, err := s.q.GetOAuthClientByURL(ctx, pgtype.Text{String: clientID, Valid: true})
-		if isNoRows(err) {
-			return c, invalid
-		}
-		return c, err
-	}
-	id, err := uuid.Parse(clientID)
-	if err != nil {
-		return db.OauthClient{}, invalid
-	}
-	c, err := s.q.GetOAuthClient(ctx, id)
+// oauthClient is the client named at the token and revocation endpoints,
+// known since its authorization request read its document (it is not read
+// again here).
+func (s *Service) oauthClient(ctx context.Context, clientID string) (db.OauthClient, error) {
+	c, err := s.q.GetOAuthClientByURL(ctx, clientID)
 	if isNoRows(err) {
-		return db.OauthClient{}, invalid
+		return c, oauthError(http.StatusUnauthorized, "invalid_client", "unknown client")
 	}
-	if err != nil {
-		return db.OauthClient{}, err
-	}
-	if c.SecretHash != nil && subtle.ConstantTimeCompare(c.SecretHash, hashToken(secret)) != 1 {
-		return db.OauthClient{}, invalid
-	}
-	return c, nil
+	return c, err
 }
 
 // Token answers the token endpoint: an authorization code or a refresh
@@ -467,7 +336,7 @@ func (s *Service) Token(ctx context.Context, r TokenRequest) (TokenResponse, err
 	if s.issuer == "" {
 		return TokenResponse{}, oauthError(http.StatusNotFound, "invalid_request", "OAuth is not set up on this server")
 	}
-	client, err := s.oauthClient(ctx, r.ClientID, r.ClientSecret)
+	client, err := s.oauthClient(ctx, r.ClientID)
 	if err != nil {
 		return TokenResponse{}, err
 	}
@@ -517,9 +386,6 @@ func (s *Service) exchangeCode(ctx context.Context, client db.OauthClient, r Tok
 	name := client.Name
 	if name == "" {
 		name = verifiedBy(client)
-	}
-	if name == "" {
-		name = redirectHost(code.RedirectUri)
 	}
 	access, refresh := TokenPrefix+randomToken(), refreshPrefix+randomToken()
 	err = s.q.CreateOAuthGrant(ctx, db.CreateOAuthGrantParams{
@@ -595,8 +461,8 @@ func tokenResponse(access, refresh string, write bool) TokenResponse {
 // Revoke answers the revocation endpoint (RFC 7009): the authorization an
 // access or refresh token of the client belongs to is deleted. An unknown
 // token is no error.
-func (s *Service) Revoke(ctx context.Context, clientID, secret, token string) error {
-	client, err := s.oauthClient(ctx, clientID, secret)
+func (s *Service) Revoke(ctx context.Context, clientID, token string) error {
+	client, err := s.oauthClient(ctx, clientID)
 	if err != nil {
 		return err
 	}
@@ -606,8 +472,8 @@ func (s *Service) Revoke(ctx context.Context, clientID, secret, token string) er
 	return err
 }
 
-// pruneOAuth drops expired codes and authorizations, and registrations
-// never allowed.
+// pruneOAuth drops expired codes and authorizations, and clients never
+// allowed.
 func (s *Service) pruneOAuth(ctx context.Context, now time.Time) error {
 	if err := s.q.PruneOAuthCodes(ctx, now); err != nil {
 		return err

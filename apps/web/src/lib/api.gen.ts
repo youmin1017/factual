@@ -489,8 +489,9 @@ export interface paths {
     /**
      * Read an OAuth authorization request for the consent page
      * @description The consent page (/oauth/authorize, ADR-186) sends the query it was
-     *     opened with. An unknown client or a redirect URI the client did not
-     *     register is refused (400) and nothing is sent back to the client;
+     *     opened with. A client_id that is not a usable metadata document's
+     *     URL, or a redirect URI the document does not list, is refused (400)
+     *     and nothing is sent back to the client;
      *     any other fault is answered with `redirect`, the client's redirect
      *     URI carrying the OAuth error, for the page to go to at once.
      */
@@ -2230,14 +2231,14 @@ export interface components {
       resource?: string
     }
     OAuthCheck: {
-      /** @description The name the client registered with (its own words; the page shows the redirect host beside it). */
+      /** @description The name in the client's metadata document. */
       clientName: string
       /** @description Where the browser is sent back to, e.g. claude.ai or localhost. */
       redirectHost: string
       /** @description Whether the client asks to write (scope write, or no scope at all). */
       write: boolean
-      /** @description For a client known by its metadata document (ADR-187), the site that vouches for it (the document's host, e.g. claude.ai); absent for a registered client, whose name is its own word. */
-      verifiedBy?: string
+      /** @description The site that vouches for the client: its metadata document's host, e.g. claude.ai (ADR-187; there is no registration, ADR-188). */
+      verifiedBy: string
       /** @description Present when the request is faulty but its redirect URI is known; the page goes there with the error at once. */
       redirect?: string
     }

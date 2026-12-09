@@ -15,9 +15,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/modelcontextprotocol/go-sdk/auth"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/modelcontextprotocol/go-sdk/oauthex"
 
 	"factual/apps/api/internal/api"
 )
@@ -88,81 +85,6 @@ func oauthRequest(q url.Values) api.OAuthRequest {
 	}
 }
 
-func TestOAuthWithTheSDKClient(t *testing.T) {
-	hs := newHarness(t)
-	base := newOAuthServer(t, hs)
-	admin := hs.browser().mustLogin(adminName, adminPassword)
-	newLedgerFixture(t, admin)
-
-	// Without a token, /api/mcp points to the resource's metadata.
-	res, err := http.Post(base+"/api/mcp", "application/json", strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = res.Body.Close()
-	if h := res.Header.Get("WWW-Authenticate"); res.StatusCode != http.StatusUnauthorized ||
-		!strings.Contains(h, `resource_metadata="`+base+`/.well-known/oauth-protected-resource/api/mcp"`) {
-		t.Fatalf("challenge %d %q", res.StatusCode, h)
-	}
-
-	const redirect = "http://localhost:43210/callback"
-	var asked []string
-	handler, err := auth.NewAuthorizationCodeHandler(&auth.AuthorizationCodeHandlerConfig{
-		DynamicClientRegistrationConfig: &auth.DynamicClientRegistrationConfig{
-			Metadata: &oauthex.ClientRegistrationMetadata{
-				ClientName: "Claude Code", RedirectURIs: []string{redirect}, TokenEndpointAuthMethod: "none",
-				GrantTypes: []string{"authorization_code", "refresh_token"}, ResponseTypes: []string{"code"},
-			},
-		},
-		RedirectURL: redirect,
-		AuthorizationCodeFetcher: func(_ context.Context, args *auth.AuthorizationArgs) (*auth.AuthorizationResult, error) {
-			asked = append(asked, args.URL)
-			to := consent(t, admin, args.URL, true, false)
-			q := to.Query()
-			if q.Get("error") != "" {
-				return nil, fmt.Errorf("refused: %s", q.Get("error_description"))
-			}
-			return &auth.AuthorizationResult{Code: q.Get("code"), State: q.Get("state"), Iss: q.Get("iss")}, nil
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
-	s, err := client.Connect(context.Background(), &mcp.StreamableClientTransport{
-		Endpoint: base + "/api/mcp", OAuthHandler: handler, MaxRetries: -1,
-	}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = s.Close() }()
-	if len(asked) != 1 {
-		t.Fatalf("authorized %d times", len(asked))
-	}
-	q, _ := url.Parse(asked[0])
-	if q.Query().Get("resource") != base+"/api/mcp" || q.Query().Get("code_challenge_method") != "S256" {
-		t.Fatalf("authorization request %s", asked[0])
-	}
-
-	// Allowed to read only: no writing tool, and the budget answers.
-	if names := toolNames(t, s); slices.Contains(names, "add_transactions") || !slices.Contains(names, "get_month") {
-		t.Fatalf("tools %v", names)
-	}
-	var budgets []api.Budget
-	call(t, s, "list_budgets", nil, &budgets)
-	if len(budgets) != 1 {
-		t.Fatalf("budgets = %+v", budgets)
-	}
-
-	// The authorization is a line on the users page, named and with its host.
-	var list []api.AccessToken
-	decode(t, admin.do(http.MethodGet, "/api/me/tokens", nil), &list)
-	if len(list) != 1 || list[0].Name != "Claude Code" || list[0].Client == nil || *list[0].Client != "localhost" ||
-		list[0].Write || list[0].LastUsedAt == nil {
-		t.Fatalf("tokens = %+v", list)
-	}
-}
-
 // tokenCall posts a form to the token endpoint and decodes the answer.
 func tokenCall(t *testing.T, base string, form url.Values) (int, map[string]any) {
 	t.Helper()
@@ -181,19 +103,6 @@ func tokenCall(t *testing.T, base string, form url.Values) (int, map[string]any)
 	return res.StatusCode, out
 }
 
-func registerClient(t *testing.T, base string, body map[string]any) (int, map[string]any) {
-	t.Helper()
-	raw, _ := json.Marshal(body)
-	res, err := http.Post(base+"/api/oauth/register", "application/json", strings.NewReader(string(raw)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = res.Body.Close() }()
-	out := map[string]any{}
-	_ = json.NewDecoder(res.Body).Decode(&out)
-	return res.StatusCode, out
-}
-
 func TestOAuthEndpoints(t *testing.T) {
 	hs := newHarness(t)
 	base := newOAuthServer(t, hs)
@@ -209,7 +118,8 @@ func TestOAuthEndpoints(t *testing.T) {
 	_ = json.NewDecoder(res.Body).Decode(&meta)
 	_ = res.Body.Close()
 	if meta["issuer"] != base || meta["authorization_endpoint"] != base+"/oauth/authorize" ||
-		meta["token_endpoint"] != base+"/api/oauth/token" || res.Header.Get("Access-Control-Allow-Origin") != "*" {
+		meta["token_endpoint"] != base+"/api/oauth/token" || res.Header.Get("Access-Control-Allow-Origin") != "*" ||
+		meta["registration_endpoint"] != nil || fmt.Sprint(meta["token_endpoint_auth_methods_supported"]) != "[none]" {
 		t.Fatalf("server metadata %v", meta)
 	}
 	res, err = http.Get(base + "/.well-known/oauth-protected-resource/api/mcp")
@@ -222,21 +132,18 @@ func TestOAuthEndpoints(t *testing.T) {
 		t.Fatalf("resource metadata %v", meta)
 	}
 
-	// Registration: redirect URIs are https or http on this computer.
-	for _, bad := range []string{"http://evil.example/cb", "javascript:alert(1)", "https://claude.ai/cb#x"} {
-		if code, out := registerClient(t, base, map[string]any{"redirect_uris": []string{bad}}); code != http.StatusBadRequest || out["error"] != "invalid_redirect_uri" {
-			t.Errorf("%s: %d %v", bad, code, out)
-		}
+	// No registration (ADR-188): clients are known by their document.
+	res, err = http.Post(base+"/api/oauth/register", "application/json", strings.NewReader(`{"redirect_uris":["https://claude.ai/cb"]}`))
+	if err != nil {
+		t.Fatal(err)
 	}
-	code, client := registerClient(t, base, map[string]any{
-		"redirect_uris": []string{"https://claude.ai/api/mcp/auth_callback"}, "client_name": "Claude",
-		"token_endpoint_auth_method": "client_secret_post",
-		"grant_types":                []string{"authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer"},
-	})
-	if code != http.StatusCreated || client["client_secret"] == nil || len(client["grant_types"].([]any)) != 2 {
-		t.Fatalf("registered %d %v", code, client)
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusNotFound && res.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("registration answered %d", res.StatusCode)
 	}
-	clientID, secret := client["client_id"].(string), client["client_secret"].(string)
+	site := newClientSite(t)
+	hs.identity.SetDocumentClient(site.srv.Client())
+	clientID := site.add("/claude.json", "Claude", "https://claude.ai/api/mcp/auth_callback")
 
 	verifier := strings.Repeat("v", 50)
 	sum := sha256.Sum256([]byte(verifier))
@@ -250,7 +157,8 @@ func TestOAuthEndpoints(t *testing.T) {
 	// The consent page's check: who asks, where the browser returns.
 	var check api.OAuthCheck
 	decode(t, admin.do(http.MethodPost, "/api/oauth/authorize/check", oauthRequest(authQuery)), &check)
-	if check.ClientName != "Claude" || check.RedirectHost != "claude.ai" || !check.Write || check.Redirect != nil {
+	if check.ClientName != "Claude" || check.RedirectHost != "claude.ai" || !check.Write || check.Redirect != nil ||
+		check.VerifiedBy != "127.0.0.1" {
 		t.Fatalf("check = %+v", check)
 	}
 	// An unknown client or redirect URI is refused on the page; other faults
@@ -259,7 +167,7 @@ func TestOAuthEndpoints(t *testing.T) {
 	other.RedirectUri = "https://evil.example/cb"
 	wantError(t, admin.do(http.MethodPost, "/api/oauth/authorize/check", other), http.StatusBadRequest, "oauth_redirect_mismatch")
 	other = oauthRequest(authQuery)
-	other.ClientId = "nobody"
+	other.ClientId = uuid.NewString() // a registered client's id once
 	wantError(t, admin.do(http.MethodPost, "/api/oauth/authorize/check", other), http.StatusBadRequest, "oauth_client_unknown")
 	other = oauthRequest(authQuery)
 	plain := "plain"
@@ -288,10 +196,11 @@ func TestOAuthEndpoints(t *testing.T) {
 		"grant_type": {"authorization_code"}, "code": {authCode}, "redirect_uri": {"https://claude.ai/api/mcp/auth_callback"},
 		"code_verifier": {verifier}, "client_id": {clientID}, "resource": {base + "/api/mcp"},
 	}
+	exchange.Set("client_id", site.url("/other.json"))
 	if status, out := tokenCall(t, base, exchange); status != http.StatusUnauthorized || out["error"] != "invalid_client" {
-		t.Fatalf("without the secret: %d %v", status, out)
+		t.Fatalf("an unknown client: %d %v", status, out)
 	}
-	exchange.Set("client_secret", secret)
+	exchange.Set("client_id", clientID)
 	status, tokens := tokenCall(t, base, exchange)
 	if status != http.StatusOK || tokens["scope"] != "read write" || tokens["token_type"] != "Bearer" ||
 		tokens["expires_in"] != float64(3600) {
@@ -321,7 +230,7 @@ func TestOAuthEndpoints(t *testing.T) {
 	}
 
 	// Renewing replaces both tokens; the old ones stop.
-	renew := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {clientID}, "client_secret": {secret}}
+	renew := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {clientID}}
 	status, renewed := tokenCall(t, base, renew)
 	if status != http.StatusOK || renewed["access_token"] == access || renewed["refresh_token"] == refresh {
 		t.Fatalf("renewed: %d %v", status, renewed)
@@ -352,7 +261,7 @@ func TestOAuthEndpoints(t *testing.T) {
 	// Revoked on the users page, the refresh token stops as well.
 	var list []api.AccessToken
 	decode(t, admin.do(http.MethodGet, "/api/me/tokens", nil), &list)
-	if len(list) != 1 || *list[0].Client != "claude.ai" || !list[0].Write {
+	if len(list) != 1 || *list[0].Client != "127.0.0.1" || !list[0].Write {
 		t.Fatalf("tokens = %+v", list)
 	}
 	wantStatus(t, saveTokens(admin, api.AccessTokenBatch{Deletes: []uuid.UUID{list[0].Id}}), http.StatusOK)
@@ -367,7 +276,7 @@ func TestOAuthEndpoints(t *testing.T) {
 	exchange.Set("code_verifier", verifier)
 	_, tokens = tokenCall(t, base, exchange)
 	res, err = http.PostForm(base+"/api/oauth/revoke", url.Values{
-		"token": {tokens["refresh_token"].(string)}, "client_id": {clientID}, "client_secret": {secret},
+		"token": {tokens["refresh_token"].(string)}, "client_id": {clientID},
 	})
 	if err != nil {
 		t.Fatal(err)

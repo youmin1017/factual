@@ -101,8 +101,6 @@ func (s *Service) listTokens(ctx context.Context, q *db.Queries, userID uuid.UUI
 			if r.ClientMetadataUrl.Valid {
 				// The site that vouches for the client (ADR-187).
 				host = redirectHost(r.ClientMetadataUrl.String)
-			} else if len(r.ClientRedirectUris) > 0 {
-				host = redirectHost(r.ClientRedirectUris[0])
 			}
 			t.Client = &host
 		}
