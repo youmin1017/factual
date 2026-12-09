@@ -18,9 +18,10 @@ import (
 // friends sharing expenses. The group has one account in the budget each
 // member records it in (ADR-129), whose balance is their net position in
 // the group; each member's balance is worked out from the group's
-// expenses. A placeholder friend is a member at once; a friend with an
-// account is invited and joins when they accept (M15); a member added by
-// name becomes a placeholder.
+// expenses. A placeholder is a member at once; a friend with an account
+// is invited and joins when they accept (M15); a member added by name
+// becomes a placeholder who is only a group member, not the caller's
+// friend, until they split with them directly (ADR-193).
 
 const maxGroupNameLen = 64
 
@@ -148,6 +149,10 @@ func (h *Handlers) UpdateGroup(ctx context.Context, req api.UpdateGroupRequestOb
 		if err := q.SetGroupArchived(ctx, db.SetGroupArchivedParams{ID: g.Id, Archived: archive}); err != nil {
 			return err
 		}
+		// A placeholder taken out of their last group goes (ADR-193).
+		if err := deleteOrphans(ctx, q, caller); err != nil {
+			return err
+		}
 		if g.BudgetId == nil {
 			return nil
 		}
@@ -190,7 +195,10 @@ func (h *Handlers) DeleteGroup(ctx context.Context, req api.DeleteGroupRequestOb
 				return err
 			}
 		}
-		return q.DeleteGroup(ctx, g.Id)
+		if err := q.DeleteGroup(ctx, g.Id); err != nil {
+			return err
+		}
+		return deleteOrphans(ctx, q, caller)
 	})
 	if isForeignKeyViolation(err) {
 		// A group account in another budget (the default budget changed).
@@ -284,16 +292,22 @@ type wantedMember struct {
 	name string
 }
 
-// resolveMembers checks the members asked for: the caller's friends (or
-// members already in the group), each once, and names of new placeholders.
+// resolveMembers checks the members asked for: the caller's friends,
+// members already in the group or placeholders in another of the caller's
+// groups (the same person, ADR-193), each once, and names of new
+// placeholders.
 func (s *Service) resolveMembers(ctx context.Context, caller uuid.UUID, in []api.GroupMemberInput, current map[uuid.UUID]db.ListGroupMembersRow) ([]wantedMember, error) {
 	friends, err := s.q.ListFriends(ctx, db.ListFriendsParams{UserID: caller})
 	if err != nil {
 		return nil, err
 	}
-	friend := make(map[uuid.UUID]db.ListFriendsRow, len(friends))
+	friend := make(map[uuid.UUID]bool, len(friends))
 	for _, f := range friends {
-		friend[f.ID] = f
+		friend[f.ID] = true
+	}
+	people, err := s.groupPeople(ctx, caller)
+	if err != nil {
+		return nil, err
 	}
 	seen := map[uuid.UUID]bool{caller: true}
 	out := make([]wantedMember, 0, len(in))
@@ -309,8 +323,8 @@ func (s *Service) resolveMembers(ctx context.Context, caller uuid.UUID, in []api
 				out = append(out, wantedMember{id: id})
 				continue
 			}
-			if _, ok := friend[id]; !ok {
-				return nil, apperr.BadRequest("not_friend", "a group's members are your friends")
+			if p, ok := people[id]; !friend[id] && (!ok || !p.Placeholder) {
+				return nil, apperr.BadRequest("not_friend", "a group's members are your friends or people in your groups")
 			}
 			out = append(out, wantedMember{id: id})
 		case m.DisplayName != nil:
@@ -326,8 +340,9 @@ func (s *Service) resolveMembers(ctx context.Context, caller uuid.UUID, in []api
 	return out, nil
 }
 
-// addMembers adds the members, creating placeholder friends for new names
-// (their friend account waits for a direct expense, ensureFriendAccount).
+// addMembers adds the members, creating placeholders for new names: group
+// members, not friends (ADR-193; a friendship and its account come when
+// the caller makes them one).
 func addMembers(ctx context.Context, q *db.Queries, caller, groupID uuid.UUID, wanted []wantedMember) error {
 	for _, w := range wanted {
 		id := w.id
@@ -337,9 +352,6 @@ func addMembers(ctx context.Context, q *db.Queries, caller, groupID uuid.UUID, w
 				DisplayName: w.name, CreatedBy: uuid.NullUUID{UUID: caller, Valid: true},
 			})
 			if err != nil {
-				return err
-			}
-			if err := q.CreateFriendship(ctx, db.CreateFriendshipParams{UserID: caller, FriendID: id}); err != nil {
 				return err
 			}
 		}
@@ -368,12 +380,26 @@ func (s *Service) groups(ctx context.Context, userID uuid.UUID, id *uuid.UUID) (
 	if err != nil {
 		return nil, err
 	}
+	invites, err := s.claimLinks(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	targets, err := s.placeholderTargets(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 	byGroup := map[uuid.UUID][]api.GroupMember{}
 	for _, m := range members {
-		byGroup[m.GroupID] = append(byGroup[m.GroupID], api.GroupMember{
+		gm := api.GroupMember{
 			UserId: m.UserID, DisplayName: m.DisplayName, Placeholder: m.Placeholder, Role: api.GroupRole(m.Role), Pending: m.Pending,
 			Paid: m.Paid, Share: m.Share, Balance: m.Paid - m.Share,
-		})
+		}
+		// The caller's own placeholders: theirs to rename, invite and set
+		// to who they are (ADR-193), friends or not.
+		if m.Placeholder && m.CreatedBy.Valid && m.CreatedBy.UUID == userID {
+			gm.Mine, gm.Invite, gm.Becomes = true, invites[m.UserID], targets[m.UserID]
+		}
+		byGroup[m.GroupID] = append(byGroup[m.GroupID], gm)
 	}
 	out := make([]api.Group, 0, len(rows))
 	for _, r := range rows {
@@ -421,4 +447,37 @@ func groupName(s string) (string, error) {
 		return "", apperr.BadRequest("invalid_name", "a name is 1 to 64 characters")
 	}
 	return name, nil
+}
+
+// groupPeople are the people in the user's groups besides them (ADR-193),
+// by id: whom they may add to another group and, when a placeholder,
+// befriend as the same person rather than a copy. Invited members who have
+// not answered are left out.
+func (s *Service) groupPeople(ctx context.Context, userID uuid.UUID) (map[uuid.UUID]db.ListGroupMembersRow, error) {
+	rows, err := s.q.ListGroups(ctx, db.ListGroupsParams{UserID: userID})
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, len(rows))
+	for i, r := range rows {
+		ids[i] = r.ID
+	}
+	members, err := s.q.ListGroupMembers(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	return peopleOf(userID, members), nil
+}
+
+// peopleOf are the members of some groups besides the user, once each.
+func peopleOf(userID uuid.UUID, members []db.ListGroupMembersRow) map[uuid.UUID]db.ListGroupMembersRow {
+	out := map[uuid.UUID]db.ListGroupMembersRow{}
+	for _, m := range members {
+		if m.UserID != userID && !m.Pending {
+			if _, ok := out[m.UserID]; !ok {
+				out[m.UserID] = m
+			}
+		}
+	}
+	return out
 }

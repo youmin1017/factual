@@ -16,10 +16,11 @@ import (
 	"factual/apps/api/internal/shared/reqctx"
 )
 
-// Friends (M12, ADR-104, ADR-106): users the caller splits with. A friend
-// added by name is a placeholder member (ADR-016), a user without a
-// password that only the caller sees; their friend account in the caller's
-// default budget holds what they owe (ADR-036).
+// Friends (M12, ADR-104, ADR-106): users the caller splits with directly. A
+// friend added by name is a placeholder member (ADR-016), a user without a
+// password that only the caller and the members of the groups they are in
+// see (ADR-193); their friend account in the caller's default budget holds
+// what they owe (ADR-036).
 
 const maxFriendNameLen = 64
 
@@ -43,7 +44,7 @@ func (h *Handlers) ListFriends(ctx context.Context, _ api.ListFriendsRequestObje
 	}
 	out := make(api.ListFriends200JSONResponse, 0, len(rows))
 	for _, r := range rows {
-		f := friendResponse(r, invites, shares)
+		f := friendResponse(caller, r, invites, shares)
 		f.Becomes = targets[r.ID]
 		out = append(out, f)
 	}
@@ -165,24 +166,28 @@ func (h *Handlers) DeleteFriend(ctx context.Context, req api.DeleteFriendRequest
 				return err
 			}
 		}
+		if err := q.RevokeShareLinksOf(ctx, db.RevokeShareLinksOfParams{CreatedBy: caller, FriendID: uuid.NullUUID{UUID: f.Id, Valid: true}}); err != nil {
+			return err
+		}
 		if err := q.DeleteFriendship(ctx, db.DeleteFriendshipParams{UserID: caller, FriendID: f.Id}); err != nil {
 			return err
 		}
-		if f.Placeholder {
-			if err := q.DeleteClaimLinks(ctx, uuid.NullUUID{UUID: f.Id, Valid: true}); err != nil {
-				return err
-			}
-		}
-		return q.DeletePlaceholder(ctx, db.DeletePlaceholderParams{ID: f.Id, CreatedBy: uuid.NullUUID{UUID: caller, Valid: true}})
+		// A placeholder still in a group stays a member there (ADR-193).
+		return deleteOrphans(ctx, q, caller)
 	})
-	if isForeignKeyViolation(err) {
-		// A group still has them as a member (M13).
-		return nil, apperr.New(http.StatusConflict, "friend_in_group", "this friend is still a member of a group")
-	}
 	if err != nil {
 		return nil, err
 	}
 	return api.DeleteFriend204Response{}, nil
+}
+
+// deleteOrphans deletes the user's placeholders nothing refers to any more
+// (ADR-193): no one's friend, in no group, expense or account.
+func deleteOrphans(ctx context.Context, q *db.Queries, userID uuid.UUID) error {
+	if err := q.DeleteOrphanPlaceholderLinks(ctx, userID); err != nil {
+		return err
+	}
+	return q.DeleteOrphanPlaceholders(ctx, userID)
 }
 
 // friend is one of the user's friends, or 404.
@@ -206,7 +211,7 @@ func (s *Service) friend(ctx context.Context, userID, friendID uuid.UUID) (api.F
 	if err != nil {
 		return api.Friend{}, err
 	}
-	f := friendResponse(rows[0], invites, shares)
+	f := friendResponse(userID, rows[0], invites, shares)
 	f.Becomes = targets[friendID]
 	return f, nil
 }
@@ -256,13 +261,14 @@ func nameTaken() error {
 	return apperr.New(http.StatusConflict, "name_taken", "an account of that name already exists")
 }
 
-func friendResponse(r db.ListFriendsRow, invites map[uuid.UUID]*api.ClaimInvite, shares shareLinks) api.Friend {
+func friendResponse(caller uuid.UUID, r db.ListFriendsRow, invites map[uuid.UUID]*api.ClaimInvite, shares shareLinks) api.Friend {
 	f := api.Friend{
 		Id: r.ID, DisplayName: r.DisplayName, Placeholder: r.Placeholder, BudgetId: idPtr(r.BudgetID),
 		AccountId: idPtr(r.AccountID), Balance: r.Balance, ExpenseCount: r.ExpenseCount, Share: shares.friends[r.ID],
 		IAllow: r.IAllow, AllowsMe: r.AllowsMe,
+		Mine: r.Placeholder && r.CreatedBy.Valid && r.CreatedBy.UUID == caller,
 	}
-	if r.Placeholder {
+	if f.Mine {
 		f.Invite = invites[r.ID]
 	}
 	return f

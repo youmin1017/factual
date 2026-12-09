@@ -245,8 +245,11 @@ paths:
 schemas:
   Friend:
     type: object
-    required: [id, displayName, placeholder, budgetId, accountId, balance, expenseCount, invite, share, iAllow, allowsMe, becomes]
+    required: [id, displayName, placeholder, mine, budgetId, accountId, balance, expenseCount, invite, share, iAllow, allowsMe, becomes]
     properties:
+      mine:
+        type: boolean
+        description: A placeholder the caller added, whom only they rename, invite or set to who they are (ADR-193); false for one befriended from a group of theirs.
       becomes:
         allOf:
           - $ref: '#/schemas/PlaceholderTarget'
@@ -342,7 +345,7 @@ schemas:
       friendId:
         type: string
         format: uuid
-        description: The caller's placeholder.
+        description: The caller's placeholder, friend or group member (ADR-193).
       username:
         type: string
         nullable: true

@@ -124,8 +124,9 @@ const messages: Record<string, string> = {
   shared_transaction:
     '這筆是分帳產生的交易：只能核對、換類別、改備註和收付款對象，其他的請到分帳頁修改',
   not_recorder: '只有記這筆分帳的人能修改',
-  friend_in_group: '這位朋友還在群組裡',
-  not_friend: '群組成員要是你的朋友',
+  not_friend: '群組成員要是你的朋友，或你群組裡的人',
+  not_creator: '這位是別人新增的，由他改名字、邀請或設定',
+  placeholder_shared: '還有別人和他直接分帳；請改用邀請連結讓他註冊',
   registered_member: '有帳號的朋友之後才能加入群組（和註冊使用者分帳完成後）',
   duplicate_member: '成員重複了，或把自己也加進去了',
   invalid_member: '成員要選朋友或輸入名字',

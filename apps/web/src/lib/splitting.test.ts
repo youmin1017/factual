@@ -21,6 +21,7 @@ import {
   editHint,
   editPatch,
   editText,
+  groupsOf,
   heldWith,
   insertIndex,
   inviteHint,
@@ -30,9 +31,14 @@ import {
   isBlankNewParty,
   keepOrder,
   lockedReason,
+  memberBalance,
+  memberKindPatch,
+  memberLineId,
+  memberLineLocked,
   memberOptions,
   membersText,
   mergesOf,
+  mine,
   newPartyRow,
   partiesFromCells,
   partyBalanceHint,
@@ -48,6 +54,7 @@ import {
   requestText,
   rowFromFriend,
   rowFromGroup,
+  rowIdOf,
   savedBecomes,
   shareLine,
   shareText,
@@ -57,6 +64,7 @@ import {
   uninviteLine,
   unshareLine,
   validateParty,
+  visibleLines,
 } from './splitting.ts'
 import type { Friend, Group } from './split.ts'
 import type { PartyKind, PartyRow } from './splitting.ts'
@@ -78,12 +86,16 @@ const friend = (
   iAllow: false,
   allowsMe: false,
   becomes: null,
+  mine: true,
   ...extra,
 })
 const member = (userId: string, displayName: string, extra = {}) => ({
   userId,
   displayName,
   placeholder: true,
+  mine: false,
+  invite: null,
+  becomes: null,
   role: 'member' as const,
   pending: false,
   paid: 0,
@@ -178,7 +190,7 @@ assert.deepEqual(
   memberOptions(rows, rows[0], { members: [], added: [] }, '華').map(
     (o) => o.label,
   ),
-  ['小華', '新增朋友「華」'],
+  ['小華', '新增成員「華」'],
 )
 assert.deepEqual(
   memberOptions(rows, rows[0], { members: [], added: [] }, '小華').map(
@@ -212,7 +224,8 @@ assert.deepEqual(
   ),
   { members: ['hua'], added: [] },
 )
-// Applying sets the members and adds the new friend line after the others.
+// Applying sets the members and adds the new person (a member, not a
+// friend, ADR-193) after the others.
 const applied = applyMemberPick(rows, 'trip', withMei)
 assert.notEqual(typeof applied, 'string')
 const lines = applied as Array<PartyRow>
@@ -222,6 +235,7 @@ assert.deepEqual(
   ['trip', 'ming', 'hua', 'joe', 'mei'],
 )
 assert.equal(lines[4].name, '小美')
+assert.equal(lines[4].kind, 'person')
 assert.equal(
   typeof applyMemberPick(rows, 'trip', { members: [], added: [] }),
   'string',
@@ -243,10 +257,11 @@ assert.equal(
   'members',
 )
 
-// Deleting: not while expenses or a group keep them.
+// Deleting: not while expenses keep them; a friend in a group stays a
+// member there (ADR-193).
 assert.match(deleteBlocked(rows[0], rows) ?? '', /封存/)
 assert.match(deleteBlocked(rows[1], rows) ?? '', /分帳/)
-assert.match(deleteBlocked(rows[2], rows) ?? '', /花蓮/)
+assert.equal(deleteBlocked(rows[2], rows), null)
 assert.equal(deleteBlocked(rows[3], rows), null)
 
 // What :w sends: changes only, a new friend and the group naming them.
@@ -258,7 +273,7 @@ const edited: Array<PartyRow> = [
   { ...newPartyRow('new', 'friend'), name: '阿華' },
 ]
 assert.deepEqual(toBatch(edited, 'me'), {
-  friends: [{ id: 'new', displayName: '阿華' }],
+  friends: [{ id: 'new', displayName: '阿華', friend: true }],
   groups: [
     {
       id: 'trip',
@@ -777,6 +792,167 @@ assert.deepEqual(savedBecomes(waitingHua), { username: 'ming' })
   assert.ok(!isBlankNewParty({ ...blank, name: '日本旅行' }))
   assert.ok(!isBlankNewParty({ ...blank, members: ['ming'] }))
   assert.ok(!isBlankNewParty({ ...blank, budgetId: 'b2' }))
+}
+
+// People start in groups (ADR-193): members who are not friends are rows of
+// their own, shown only under their unfolded groups; a member line's 類型
+// turns a member into a friend and back, the same person.
+{
+  const office: Group = {
+    ...trip,
+    id: 'office',
+    name: '公司',
+    members: [
+      member('me', '我', { role: 'admin' }),
+      member('ming', '小明'),
+      member('allen', 'Allen', { mine: true, balance: -300 }),
+      member('cora', 'Cora'),
+      member('kim', 'Kim', { placeholder: false }),
+    ],
+  }
+  const team: Group = {
+    ...trip,
+    id: 'team',
+    name: '專案',
+    members: [
+      member('me', '我', { role: 'admin' }),
+      member('allen', 'Allen', { mine: true }),
+    ],
+  }
+  const all = partyRows([office, team], [friend('ming', '小明')], 'me')
+  // Allen is one person in both groups, not a friend; nor are Cora (someone
+  // else's) and Kim (registered).
+  assert.deepEqual(
+    all.map((r) => [r.kind, r.id]),
+    [
+      ['group', 'office'],
+      ['group', 'team'],
+      ['friend', 'ming'],
+      ['person', 'allen'],
+      ['person', 'cora'],
+      ['person', 'kim'],
+    ],
+  )
+  assert.ok(all.every((r) => partyStatus(r, 'me') === 'clean'))
+  const allen = all[3]
+  const cora = all[4]
+  const kim = all[5]
+  assert.ok(mine(allen) && !mine(cora) && mine(all[2]))
+  assert.deepEqual(
+    groupsOf(all, 'allen').map((g) => g.id),
+    ['office', 'team'],
+  )
+
+  // Folded, the people are not lines; unfolded, each member is, under its
+  // group, with an id of its own that stands for the person.
+  assert.deepEqual(
+    visibleLines(all, new Set()).map((l) => l.id),
+    ['office', 'team', 'ming'],
+  )
+  const shown = visibleLines(all, new Set(['office']))
+  assert.deepEqual(
+    shown.map((l) => l.id),
+    [
+      'office',
+      'office/ming',
+      'office/allen',
+      'office/cora',
+      'office/kim',
+      'team',
+      'ming',
+    ],
+  )
+  assert.deepEqual(shown[2].ref, { group: 'office', user: 'allen' })
+  assert.equal(shown[2].kind, 'person')
+  assert.equal(shown[1].kind, 'friend')
+  assert.equal(memberLineId('office', 'allen'), 'office/allen')
+  assert.equal(rowIdOf('office/allen'), 'allen')
+  assert.equal(rowIdOf('allen'), 'allen')
+  assert.equal(memberBalance(all, { group: 'office', user: 'allen' }), -300)
+
+  // The picker offers the people of the groups (not registered ones who
+  // are not friends), so a second Allen is not made.
+  assert.deepEqual(
+    memberOptions(all, all[1], { members: ['allen'], added: [] }, '').map(
+      (o) => o.value,
+    ),
+    ['ming', 'cora'],
+  )
+  assert.deepEqual(
+    memberOptions(all, all[1], { members: [], added: [] }, 'Allen').map(
+      (o) => o.value,
+    ),
+    ['allen'],
+  )
+  assert.equal(
+    memberOptions(all, all[1], { members: [], added: [] }, 'All')[0].hint,
+    '在「公司」、「專案」',
+  )
+
+  // 成員 ⇄ 朋友: Allen becomes a friend; a registered member is asked by
+  // their username; a friend with direct expenses stays one.
+  assert.deepEqual(memberKindPatch(allen, '朋友'), { kind: 'friend' })
+  assert.deepEqual(memberKindPatch(allen, '成員'), {})
+  assert.match(memberKindPatch(kim, '朋友') as string, /@帳號/)
+  assert.match(
+    memberKindPatch(
+      rowFromFriend(friend('ming', '小明', { expenseCount: 1 })),
+      '成員',
+    ) as string,
+    /直接的分帳/,
+  )
+  // Only the one who added a person renames, invites or sets them.
+  assert.equal(memberLineLocked(allen, 'name'), null)
+  assert.match(memberLineLocked(cora, 'name') ?? '', /別人新增/)
+  assert.match(inviteLine(cora, () => 'l') as string, /別人新增/)
+  assert.deepEqual(
+    inviteLine(allen, () => 'l'),
+    {
+      invite: { id: 'l', action: 'new' },
+    },
+  )
+  assert.match(memberLineLocked(allen, 'budget') ?? '', /成員列/)
+  assert.match(deleteBlocked(allen, all) ?? '', /成員欄移除/)
+
+  // What :w sends: Allen made a friend, Ming only a member, Cora befriended
+  // (someone else's, under her own name), a new person by name.
+  const changed = all.map((r) =>
+    r.id === 'allen' || r.id === 'cora'
+      ? { ...r, kind: 'friend' as const }
+      : r.id === 'ming'
+        ? { ...r, kind: 'person' as const }
+        : r,
+  )
+  changed.push({ ...newPartyRow('dan', 'person'), name: 'Dan' })
+  changed[0] = { ...changed[0], members: [...changed[0].members, 'dan'] }
+  assert.deepEqual(toBatch(changed, 'me').friends, [
+    { id: 'ming', displayName: '小明', friend: false },
+    { id: 'allen', displayName: 'Allen', friend: true },
+    { id: 'cora', displayName: 'Cora', friend: true },
+    { id: 'dan', displayName: 'Dan', friend: false },
+  ])
+  assert.deepEqual(toBatch(changed, 'me').deleteFriends, [])
+  assert.deepEqual(toBatch(changed, 'me').budgets, [])
+  // Ming, a member now, is still shown under the group and not among the
+  // friends.
+  assert.deepEqual(
+    visibleLines(changed, new Set()).map((l) => l.id),
+    ['office', 'team', 'allen', 'cora'],
+  )
+  // An invite for a person is sent like a friend's.
+  const invitedAllen = all.map((r) =>
+    r.id === 'allen'
+      ? { ...r, invite: { id: 'l', action: 'new' as const } }
+      : r,
+  )
+  assert.deepEqual(toBatch(invitedAllen, 'me').invites, [
+    { id: 'l', friendId: 'allen' },
+  ])
+  assert.deepEqual(toBatch(invitedAllen, 'me').friends, [])
+  // Two people of the caller's of one name are told apart; someone else's
+  // of the same name is not the caller's to rename.
+  assert.equal(validateParty({ ...allen, name: '小明' }, all)?.field, 'name')
+  assert.equal(validateParty({ ...cora, name: '小明' }, all), null)
 }
 
 console.log('splitting: ok')

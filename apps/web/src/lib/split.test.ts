@@ -467,6 +467,7 @@ console.log('split: ok')
     id: 'ming',
     displayName: '小明',
     placeholder: false,
+    mine: false,
     budgetId: 'b',
     accountId: 'a',
     balance: 0,

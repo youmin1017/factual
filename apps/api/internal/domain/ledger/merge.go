@@ -46,12 +46,15 @@ type mergeSetting struct {
 	target uuid.UUID
 }
 
-// planMerges checks the batch's settings: the caller's own placeholders
-// (not deleted by the batch), set to a registered user by exact username or
+// planMerges checks the batch's settings: the caller's own placeholders,
+// friends or only group members (ADR-193; not deleted by the batch, and not
+// befriended by someone else, whose direct expenses with them would move
+// without their consent), set to a registered user by exact username or
 // to another placeholder of theirs, never while a live expense names both.
-// A placeholder set (or being set) has no claim link made.
+// A placeholder set (or being set) has no claim link made. own says whether
+// a user is a placeholder of the caller's, and whether it is theirs.
 func (s *Service) planMerges(ctx context.Context, caller uuid.UUID, b *api.SplittingBatch,
-	friends map[uuid.UUID]db.ListFriendsRow, deletedFriend map[uuid.UUID]bool, probs *problems,
+	ownPlaceholder func(uuid.UUID) (found, mine bool), probs *problems,
 ) ([]mergeSetting, error) {
 	saved, err := s.q.ListPlaceholderTargets(ctx, uuid.NullUUID{UUID: caller, Valid: true})
 	if err != nil {
@@ -69,12 +72,8 @@ func (s *Service) planMerges(ctx context.Context, caller uuid.UUID, b *api.Split
 		}
 	}
 	own := func(id uuid.UUID) bool {
-		f, ok := friends[id]
-		if !ok || !f.Placeholder || deletedFriend[id] {
-			return false
-		}
-		p, err := s.q.GetPlaceholder(ctx, id)
-		return err == nil && p.CreatedBy.Valid && p.CreatedBy.UUID == caller
+		found, mine := ownPlaceholder(id)
+		return found && mine
 	}
 	var out []mergeSetting
 	seen := map[uuid.UUID]bool{}
@@ -86,17 +85,24 @@ func (s *Service) planMerges(ctx context.Context, caller uuid.UUID, b *api.Split
 			continue
 		}
 		seen[id] = true
-		f, ok := friends[id]
+		found, mine := ownPlaceholder(id)
 		switch {
-		case !ok || deletedFriend[id]:
-			probs.add(id, "becomes", "not_found", "friend not found")
-			continue
-		case !f.Placeholder:
+		case !found:
 			probs.add(id, "becomes", "not_placeholder", "the friend already has an account")
 			continue
-		case !own(id):
+		case !mine:
 			probs.add(id, "becomes", "forbidden", "only who added the friend says who they are")
 			continue
+		}
+		if m.Username != nil || m.PlaceholderId != nil {
+			others, err := s.q.CountOtherFriendships(ctx, db.CountOtherFriendshipsParams{ID: id, Creator: caller})
+			if err != nil {
+				return nil, err
+			}
+			if others > 0 {
+				probs.add(id, "becomes", "placeholder_shared", "others split with them directly; send them a link to join instead")
+				continue
+			}
 		}
 		if m.Username == nil && m.PlaceholderId == nil {
 			if _, set := current[id]; set {
@@ -223,7 +229,11 @@ func (m *merger) apply(ctx context.Context, caller uuid.UUID, settings []mergeSe
 		if err != nil {
 			return err
 		}
-		if !t.Placeholder {
+		direct, err := m.direct(ctx, caller, st.placeholder)
+		if err != nil {
+			return err
+		}
+		if !t.Placeholder && direct {
 			if err := m.befriend(ctx, caller, st.target, p.DisplayName); err != nil {
 				return err
 			}
@@ -233,6 +243,18 @@ func (m *merger) apply(ctx context.Context, caller uuid.UUID, settings []mergeSe
 		}
 	}
 	return nil
+}
+
+// direct reports whether the creator splits with the placeholder directly
+// (they are friends): only then do their direct expenses wait for the
+// creator and the target to be friends. A placeholder only in groups
+// (ADR-193) has nothing direct to move.
+func (m *merger) direct(ctx context.Context, creator, placeholder uuid.UUID) (bool, error) {
+	_, err := m.q.GetFriendship(ctx, db.GetFriendshipParams{UserID: creator, FriendID: placeholder})
+	if isNoRows(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // befriend makes the caller and the target friends for a setting: nothing
@@ -385,7 +407,11 @@ func (m *merger) advance(ctx context.Context, id uuid.UUID) error {
 	if !t.Placeholder {
 		m.sync[target] = true
 	}
-	friends := t.Placeholder
+	direct, err := m.direct(ctx, creator, id)
+	if err != nil {
+		return err
+	}
+	friends := t.Placeholder || !direct
 	if !friends {
 		f, err := m.q.GetFriendship(ctx, db.GetFriendshipParams{UserID: creator, FriendID: target})
 		if err != nil && !isNoRows(err) {
@@ -614,11 +640,18 @@ func (s *Service) placeholderTargets(ctx context.Context, userID uuid.UUID) (map
 			WaitingGroups: []string{},
 		}
 		if !r.Placeholder {
+			// Only a placeholder the user splits with directly waits for the
+			// two to be friends (ADR-193).
+			_, err := s.q.GetFriendship(ctx, db.GetFriendshipParams{UserID: userID, FriendID: r.ID})
+			if err != nil && !isNoRows(err) {
+				return nil, err
+			}
+			direct := err == nil
 			f, err := s.q.GetFriendship(ctx, db.GetFriendshipParams{UserID: userID, FriendID: r.TargetID})
 			if err != nil && !isNoRows(err) {
 				return nil, err
 			}
-			t.WaitingFriend = err != nil || f.Status != db.FriendshipStatusAccepted
+			t.WaitingFriend = direct && (err != nil || f.Status != db.FriendshipStatusAccepted)
 			groups, err := s.q.ListMemberGroups(ctx, r.ID)
 			if err != nil {
 				return nil, err

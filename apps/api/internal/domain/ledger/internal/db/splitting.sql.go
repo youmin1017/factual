@@ -34,6 +34,27 @@ func (q *Queries) AcceptFriendship(ctx context.Context, arg AcceptFriendshipPara
 	return result.RowsAffected(), nil
 }
 
+const countOtherFriendships = `-- name: CountOtherFriendships :one
+select count(*)::integer
+  from friendships f
+ where (f.user_a = $1::uuid or f.user_b = $1::uuid)
+   and f.user_a <> $2::uuid and f.user_b <> $2::uuid
+`
+
+type CountOtherFriendshipsParams struct {
+	ID      uuid.UUID
+	Creator uuid.UUID
+}
+
+// How many users besides its creator have the placeholder as a friend
+// (ADR-193: group members befriend the same person).
+func (q *Queries) CountOtherFriendships(ctx context.Context, arg CountOtherFriendshipsParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countOtherFriendships, arg.ID, arg.Creator)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const createClaimLink = `-- name: CreateClaimLink :exec
 insert into links (id, token_hash, token_sealed, purpose, user_id, note, created_by, expires_at, created_at)
 values ($1, $2, $3, 'claim', $4, '',
@@ -238,6 +259,27 @@ func (q *Queries) DeleteClaimLinks(ctx context.Context, userID uuid.NullUUID) er
 	return err
 }
 
+const deleteEmptyFriendAccounts = `-- name: DeleteEmptyFriendAccounts :exec
+delete from accounts a
+ where a.friend_user_id = $1::uuid and a.kind = 'friend'
+   and a.budget_id in (select m.budget_id from budget_members m where m.user_id = $2::uuid)
+   and not exists (select 1 from entries e where e.account_id = a.id)
+   and not exists (select 1 from schedule_entries e where e.account_id = a.id)
+   and not exists (select 1 from goals g where g.linked_account_id = a.id)
+`
+
+type DeleteEmptyFriendAccountsParams struct {
+	FriendID uuid.UUID
+	UserID   uuid.UUID
+}
+
+// The user's friend accounts for someone who stays only a group member
+// (ADR-193), in every budget of theirs, unless something is kept in them.
+func (q *Queries) DeleteEmptyFriendAccounts(ctx context.Context, arg DeleteEmptyFriendAccountsParams) error {
+	_, err := q.db.Exec(ctx, deleteEmptyFriendAccounts, arg.FriendID, arg.UserID)
+	return err
+}
+
 const deleteExpensePayers = `-- name: DeleteExpensePayers :exec
 delete from shared_expense_payers where expense_id = $1
 `
@@ -297,6 +339,44 @@ type DeleteOpeningParams struct {
 
 func (q *Queries) DeleteOpening(ctx context.Context, arg DeleteOpeningParams) error {
 	_, err := q.db.Exec(ctx, deleteOpening, arg.BudgetID, arg.ID)
+	return err
+}
+
+const deleteOrphanPlaceholderLinks = `-- name: DeleteOrphanPlaceholderLinks :exec
+delete from links l
+ using users u
+ where l.user_id = u.id and l.purpose = 'claim'
+   and u.created_by = $1::uuid and u.username is null
+   and not exists (select 1 from friendships f where f.user_a = u.id or f.user_b = u.id)
+   and not exists (select 1 from group_members gm where gm.user_id = u.id)
+   and not exists (select 1 from shared_expense_payers p where p.user_id = u.id)
+   and not exists (select 1 from shared_expense_shares s where s.user_id = u.id)
+   and not exists (select 1 from accounts a where a.friend_user_id = u.id)
+`
+
+// The claim links of the user's placeholders that nothing refers to any
+// more (ADR-193), before they go.
+func (q *Queries) DeleteOrphanPlaceholderLinks(ctx context.Context, createdBy uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteOrphanPlaceholderLinks, createdBy)
+	return err
+}
+
+const deleteOrphanPlaceholders = `-- name: DeleteOrphanPlaceholders :exec
+delete from users u
+ where u.created_by = $1::uuid and u.username is null
+   and not exists (select 1 from friendships f where f.user_a = u.id or f.user_b = u.id)
+   and not exists (select 1 from group_members gm where gm.user_id = u.id)
+   and not exists (select 1 from shared_expense_payers p where p.user_id = u.id)
+   and not exists (select 1 from shared_expense_shares s where s.user_id = u.id)
+   and not exists (select 1 from accounts a where a.friend_user_id = u.id)
+   and not exists (select 1 from links l where l.user_id = u.id)
+`
+
+// The user's placeholders that are no one's friend, in no group and in no
+// expense or account any more (ADR-193): a person exists while they are in
+// one of those.
+func (q *Queries) DeleteOrphanPlaceholders(ctx context.Context, createdBy uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteOrphanPlaceholders, createdBy)
 	return err
 }
 
@@ -1026,7 +1106,7 @@ func (q *Queries) ListFriendRequests(ctx context.Context, userID uuid.UUID) ([]L
 }
 
 const listFriends = `-- name: ListFriends :many
-select f.id, f.display_name, (f.username is null)::boolean as placeholder,
+select f.id, f.display_name, (f.username is null)::boolean as placeholder, f.created_by,
        b.id as budget_id, a.id as account_id,
        -- ADR-128: whether the caller lets the friend change what the caller
        -- recorded, and whether the friend lets the caller.
@@ -1061,6 +1141,7 @@ type ListFriendsRow struct {
 	ID           uuid.UUID
 	DisplayName  string
 	Placeholder  bool
+	CreatedBy    uuid.NullUUID
 	BudgetID     uuid.NullUUID
 	AccountID    uuid.NullUUID
 	IAllow       bool
@@ -1082,6 +1163,7 @@ func (q *Queries) ListFriends(ctx context.Context, arg ListFriendsParams) ([]Lis
 			&i.ID,
 			&i.DisplayName,
 			&i.Placeholder,
+			&i.CreatedBy,
 			&i.BudgetID,
 			&i.AccountID,
 			&i.IAllow,

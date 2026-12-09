@@ -57,7 +57,7 @@ func TestGroupsAndTheirExpenses(t *testing.T) {
 	ming := createFriend(t, admin, "小明")
 
 	// A group of me, a friend and a new name, which becomes a placeholder
-	// friend without a friend account yet.
+	// who is only a member of the group, not a friend (ADR-193).
 	rec := admin.do(http.MethodPost, "/api/groups", api.GroupInput{
 		Name:    " 花蓮 ",
 		Members: []api.GroupMemberInput{{UserId: &ming.Id}, {DisplayName: ptr("小華")}},
@@ -75,7 +75,7 @@ func TestGroupsAndTheirExpenses(t *testing.T) {
 	}
 	var friends []api.Friend
 	decode(t, admin.do(http.MethodGet, "/api/friends", nil), &friends)
-	if len(friends) != 2 || friends[0].DisplayName != "小明" || friends[1].AccountId != nil {
+	if len(friends) != 1 || friends[0].DisplayName != "小明" || !hua.Mine {
 		t.Fatalf("friends = %+v", friends)
 	}
 	for _, a := range listAccounts(t, admin, f.budget) {
@@ -136,7 +136,6 @@ func TestGroupsAndTheirExpenses(t *testing.T) {
 	wantError(t, admin.do(http.MethodPut, "/api/groups/"+g.Id.String(), api.GroupInput{Name: "花蓮", Members: keep[:1]}),
 		http.StatusConflict, "member_in_use")
 	wantError(t, admin.do(http.MethodDelete, "/api/groups/"+g.Id.String(), nil), http.StatusConflict, "group_in_use")
-	wantError(t, admin.do(http.MethodDelete, "/api/friends/"+ming.Id.String(), nil), http.StatusConflict, "friend_in_group")
 
 	// Problems are reported per expense and nothing is saved.
 	direct := api.SharedExpenseInput{

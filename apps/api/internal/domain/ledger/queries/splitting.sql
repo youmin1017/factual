@@ -12,7 +12,7 @@ select b.id, b.currency, m.role
  where u.id = $1;
 
 -- name: ListFriends :many
-select f.id, f.display_name, (f.username is null)::boolean as placeholder,
+select f.id, f.display_name, (f.username is null)::boolean as placeholder, f.created_by,
        b.id as budget_id, a.id as account_id,
        -- ADR-128: whether the caller lets the friend change what the caller
        -- recorded, and whether the friend lets the caller.
@@ -70,6 +70,50 @@ delete from shared_expenses se
 
 -- name: DeleteFriendAccount :exec
 delete from accounts where budget_id = sqlc.arg(budget_id) and friend_user_id = sqlc.arg(friend_user_id);
+
+-- name: DeleteEmptyFriendAccounts :exec
+-- The user's friend accounts for someone who stays only a group member
+-- (ADR-193), in every budget of theirs, unless something is kept in them.
+delete from accounts a
+ where a.friend_user_id = sqlc.arg(friend_id)::uuid and a.kind = 'friend'
+   and a.budget_id in (select m.budget_id from budget_members m where m.user_id = sqlc.arg(user_id)::uuid)
+   and not exists (select 1 from entries e where e.account_id = a.id)
+   and not exists (select 1 from schedule_entries e where e.account_id = a.id)
+   and not exists (select 1 from goals g where g.linked_account_id = a.id);
+
+-- name: DeleteOrphanPlaceholderLinks :exec
+-- The claim links of the user's placeholders that nothing refers to any
+-- more (ADR-193), before they go.
+delete from links l
+ using users u
+ where l.user_id = u.id and l.purpose = 'claim'
+   and u.created_by = sqlc.arg(created_by)::uuid and u.username is null
+   and not exists (select 1 from friendships f where f.user_a = u.id or f.user_b = u.id)
+   and not exists (select 1 from group_members gm where gm.user_id = u.id)
+   and not exists (select 1 from shared_expense_payers p where p.user_id = u.id)
+   and not exists (select 1 from shared_expense_shares s where s.user_id = u.id)
+   and not exists (select 1 from accounts a where a.friend_user_id = u.id);
+
+-- name: DeleteOrphanPlaceholders :exec
+-- The user's placeholders that are no one's friend, in no group and in no
+-- expense or account any more (ADR-193): a person exists while they are in
+-- one of those.
+delete from users u
+ where u.created_by = sqlc.arg(created_by)::uuid and u.username is null
+   and not exists (select 1 from friendships f where f.user_a = u.id or f.user_b = u.id)
+   and not exists (select 1 from group_members gm where gm.user_id = u.id)
+   and not exists (select 1 from shared_expense_payers p where p.user_id = u.id)
+   and not exists (select 1 from shared_expense_shares s where s.user_id = u.id)
+   and not exists (select 1 from accounts a where a.friend_user_id = u.id)
+   and not exists (select 1 from links l where l.user_id = u.id);
+
+-- name: CountOtherFriendships :one
+-- How many users besides its creator have the placeholder as a friend
+-- (ADR-193: group members befriend the same person).
+select count(*)::integer
+  from friendships f
+ where (f.user_a = sqlc.arg(id)::uuid or f.user_b = sqlc.arg(id)::uuid)
+   and f.user_a <> sqlc.arg(creator)::uuid and f.user_b <> sqlc.arg(creator)::uuid;
 
 -- name: DeleteFriendship :exec
 delete from friendships
