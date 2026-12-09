@@ -153,10 +153,10 @@ func (s *Service) readDocument(ctx context.Context, clientID string) (clientDocu
 			return doc, documentError{fmt.Sprintf("redirect URI %q: %s", u, why)}
 		}
 	}
-	for _, g := range doc.GrantTypes {
-		if g != "authorization_code" && g != "refresh_token" {
-			return doc, documentError{"grant_types are authorization_code and refresh_token"}
-		}
+	// Grant types this server does not offer (claude.ai's list has
+	// jwt-bearer) are simply not used; the code flow is what is needed.
+	if len(doc.GrantTypes) > 0 && !slices.Contains(doc.GrantTypes, "authorization_code") {
+		return doc, documentError{"grant_types must include authorization_code"}
 	}
 	if len(doc.ResponseTypes) > 0 && !slices.Contains(doc.ResponseTypes, "code") {
 		return doc, documentError{"response_types must include code"}

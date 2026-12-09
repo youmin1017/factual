@@ -151,11 +151,15 @@ func (s *Service) RegisterClient(ctx context.Context, r ClientRegistration) (Reg
 	if len(grants) == 0 {
 		grants = []string{"authorization_code", "refresh_token"}
 	}
-	for _, g := range grants {
-		if g != "authorization_code" && g != "refresh_token" {
-			return bad("invalid_client_metadata", "grant_types are authorization_code and refresh_token")
-		}
+	// Grant types not offered here are left out of the registration (RFC
+	// 7591 3.2.1 lets the server answer what it accepted); the code flow is
+	// what is needed.
+	if !slices.Contains(grants, "authorization_code") {
+		return bad("invalid_client_metadata", "grant_types must include authorization_code")
 	}
+	grants = slices.DeleteFunc(slices.Clone(grants), func(g string) bool {
+		return g != "authorization_code" && g != "refresh_token"
+	})
 	responses := r.ResponseTypes
 	if len(responses) == 0 {
 		responses = []string{"code"}

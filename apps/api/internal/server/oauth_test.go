@@ -231,8 +231,9 @@ func TestOAuthEndpoints(t *testing.T) {
 	code, client := registerClient(t, base, map[string]any{
 		"redirect_uris": []string{"https://claude.ai/api/mcp/auth_callback"}, "client_name": "Claude",
 		"token_endpoint_auth_method": "client_secret_post",
+		"grant_types":                []string{"authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer"},
 	})
-	if code != http.StatusCreated || client["client_secret"] == nil {
+	if code != http.StatusCreated || client["client_secret"] == nil || len(client["grant_types"].([]any)) != 2 {
 		t.Fatalf("registered %d %v", code, client)
 	}
 	clientID, secret := client["client_id"].(string), client["client_secret"].(string)
