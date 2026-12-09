@@ -48,9 +48,9 @@ App 用 `X-Forwarded-For` 中最後一個不是內網位址的項目當作用戶
 
 在身分提供者登記的回呼網址是 `<FACTUAL_PUBLIC_URL>/api/auth/oidc/callback`。提供者本身在網頁的「第三方登入」頁設定，不需要重新啟動：任何 OpenID Connect 服務（Google、Authentik、Keycloak…）之外，也支援只有 OAuth2 的 GitHub（含 GitHub Enterprise Server）和 Discord。伺服器要連得到提供者（OIDC 的 discovery、換 token；GitHub、Discord 還有它們的使用者 API）。
 
-### 連到 Claude（MCP）
+### 連到 AI 工具（MCP）
 
-本站在 `<FACTUAL_PUBLIC_URL>/api/mcp` 提供 MCP 伺服器（streamable HTTP），讓 Claude 讀取預算：每月的資金池和預算（含可動用）、帳戶、類別、明細、排程、信用卡帳單、貸款、目標和分帳。允許記帳的連線還能新增、修改、刪除交易，分配和移動預算，新增、修改、刪除排程（也能跳過或提前入帳某一期），以及記分帳。
+本站在 `<FACTUAL_PUBLIC_URL>/api/mcp` 提供 MCP 伺服器（streamable HTTP），讓 Claude 和其他支援 MCP 的 AI 工具讀取預算：每月的資金池和預算（含可動用）、帳戶、類別、明細、排程、信用卡帳單、貸款、目標和分帳。允許記帳的連線還能新增、修改、刪除交易，分配和移動預算，新增、修改、刪除排程（也能跳過或提前入帳某一期），以及記分帳。
 
 **claude.ai、Claude 桌面和手機 App**：在 Claude 的「連接器」新增自訂連接器，網址填 `https://money.example.com/api/mcp`，不用填 client ID 或 secret。「OAuth 用戶端」選「Claude 的 OAuth 用戶端（CIMD）」：Claude 用 claude.ai 上的說明文件證明自己是 Claude，授權頁會顯示「已由 claude.ai 確認身分」。本站不提供自動註冊（DCR），選它會連不上。之後 Claude 把瀏覽器帶到本站的授權頁 `/oauth/authorize`：先登入，再按「允許」（可以取消勾選「允許記帳」，只讓它讀取）。這要靠 OAuth，所以：
 
@@ -59,13 +59,15 @@ App 用 `X-Forwarded-For` 中最後一個不是內網位址的項目當作用戶
 - 站台必須能從網際網路連到：claude.ai 是從 Anthropic 的伺服器連過來，只在內網的站台只能用下面的 Claude Code。
 - 本站要能連到 claude.ai（去讀 Claude 的說明文件）；只會連往公開網址，不會被騙去讀內網。
 
-**Claude Code**：一樣可以直接 `claude mcp add --transport http factual https://money.example.com/api/mcp`，第一次使用時會開瀏覽器授權（Claude Code 也有自己在 claude.ai 上的說明文件）。也可以在「設定 → Claude 連線」建立權杖（`fct_` 開頭，只會顯示一次，並自動複製連線指令），例如：
+**Claude Code**：一樣可以直接 `claude mcp add --transport http factual https://money.example.com/api/mcp`，第一次使用時會開瀏覽器授權（Claude Code 也有自己在 claude.ai 上的說明文件）。也可以在「設定 → MCP 連線」建立權杖（`fct_` 開頭，只會顯示一次，並自動複製連線指令），例如：
 
 ```
 claude mcp add --transport http factual https://money.example.com/api/mcp --header "Authorization: Bearer fct_…"
 ```
 
-權杖和授權都代表建立它的人，只在 `/api/mcp` 有效，看得到的和他在網頁上看得到的一樣；新權杖預設「可以記帳」，在「Claude 連線」頁那一行按 `x`（標準模式點「可以記帳」）可改成「只能讀取」。用 OAuth 連進來的也列在同一頁，同樣可以改成只能讀取或撤銷。停用的使用者，權杖和授權也一起失效。反向代理要把 `Authorization` 標頭原樣轉給 App（Caddy 和上面的 nginx 設定都會）。
+**其他 MCP 工具**（Cursor、VS Code 等）：在「設定 → MCP 連線」建立權杖，在工具的 MCP 設定裡填上網址 `https://money.example.com/api/mcp`，並加上標頭 `Authorization: Bearer fct_…`。只支援 OAuth 的工具要支援 CIMD 才能連（本站不提供自動註冊）。
+
+權杖和授權都代表建立它的人，只在 `/api/mcp` 有效，看得到的和他在網頁上看得到的一樣；新權杖預設「可以記帳」，在「MCP 連線」頁那一行按 `x`（標準模式點「可以記帳」）可改成「只能讀取」。用 OAuth 連進來的也列在同一頁，同樣可以改成只能讀取或撤銷。停用的使用者，權杖和授權也一起失效。反向代理要把 `Authorization` 標頭原樣轉給 App（Caddy 和上面的 nginx 設定都會）。
 
 ## 環境變數
 
