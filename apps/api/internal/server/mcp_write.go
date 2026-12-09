@@ -118,6 +118,8 @@ func addWriteTools(srv *mcp.Server, m *mcpCaller) {
 	mcp.AddTool(srv, writes("add_shared_expense", "Add a shared expense",
 		"Record an expense shared with a friend or a group, as the splitting pages do: who paid it all, and who share it equally or in exact shares. The caller's part is recorded in their budget (the account they paid from, the category of their share) and the others' balances follow.", false),
 		answer(m.addSharedExpense))
+
+	addScheduleTools(srv, m)
 }
 
 // ---------- finding things by name
