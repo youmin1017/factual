@@ -46,6 +46,7 @@ import {
   categoryMode,
   evalAmount,
   findCategory,
+  fitPath,
   foreignAccount,
   formatDate,
   fullDate,
@@ -83,6 +84,7 @@ import {
   installmentPreview,
   scheduleFromRow,
 } from '#/lib/schedules'
+import { textWidth } from '#/lib/text-width'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from './cell-editor'
 import { KeyHelp, registerKeys, registerStandard } from './key-help'
@@ -126,6 +128,8 @@ const widths: Record<Column, number> = {
   cleared: 52,
 }
 const BALANCE = 124
+/** A cell's padding on both sides (px-2). */
+const CELL_PADDING = 16
 const labels: Record<Column, string> = {
   date: '日期',
   account: '帳戶',
@@ -1629,9 +1633,8 @@ export function RegisterGrid({
           ? ctx.categories.get(p.lastCategoryId)?.path
           : undefined,
       }))
-      return edit
-        ? rankCell([...named, ...transfers], edit, own, (s) => s.value)
-        : []
+      // Offered as soon as the cell is edited, the most used first.
+      return rankCell([...named, ...transfers], edit, own, (s) => s.value)
     }
     if (column === 'category') {
       const usable = [...ctx.categories.values()].filter(
@@ -3834,6 +3837,15 @@ function RowView({
         : row.categoryId
           ? ctx.categories.get(row.categoryId)?.path
           : undefined
+  // A long path is cut from the front, keeping the parts that tell it
+  // apart, and shown whole in a tooltip.
+  const categoryShown =
+    category && !row.splits && row.locked !== 'foreign'
+      ? fitPath(
+          category,
+          (t) => textWidth(t, 14) <= layout.widths.category - CELL_PADDING,
+        )
+      : category
   // Standard mode shows the text pointer where a click edits (ADR-155).
   const cell = cn(
     'flex items-center overflow-hidden px-2 whitespace-nowrap',
@@ -3926,13 +3938,15 @@ function RowView({
               isCardPayment(row, ctx) && 'text-kraft',
               problem?.field === 'category' && 'text-destructive',
             )}
-            title={row.splits ? category : undefined}
+            title={
+              row.splits || categoryShown !== category ? category : undefined
+            }
           >
             {(row.splits || row.locked === 'foreign') && (
               <SplitIcon className="mr-1.5 size-3.5 shrink-0 text-kraft" />
             )}
             <span className="truncate">
-              {category ??
+              {categoryShown ??
                 (row.locked === 'opening'
                   ? '期初餘額'
                   : isCardPayment(row, ctx)

@@ -7,6 +7,7 @@ import {
   categoryMode,
   evalAmount,
   findCategory,
+  fitPath,
   foreignAccount,
   formatDate,
   fullDate,
@@ -933,6 +934,18 @@ assert.equal(fullDate('2027-01-07'), '2027/01/07')
   } as unknown as Parameters<typeof installmentPeriod>[0]
   assert.deepEqual(installmentPeriod(planned, plans), { n: 5, of: 12 })
   assert.equal(installmentPeriod(newRow('x', '2026-12-01', card), plans), null)
+}
+
+// ---------- category paths cut from the front
+{
+  const within = (n: number) => (text: string) => text.length <= n
+  const path = 'Daily/Transportation/Parking'
+  assert.equal(fitPath(path, within(40)), path)
+  assert.equal(fitPath(path, within(25)), '…/Transportation/Parking')
+  assert.equal(fitPath(path, within(12)), '…/Parking')
+  // The last part is kept even when it does not fit; the cell cuts it.
+  assert.equal(fitPath(path, within(3)), '…/Parking')
+  assert.equal(fitPath('Parking', within(3)), 'Parking')
 }
 
 console.log('register: ok')

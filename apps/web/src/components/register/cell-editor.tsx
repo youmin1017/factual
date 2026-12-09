@@ -2,7 +2,8 @@ import { useLayoutEffect, useRef } from 'react'
 import { zhTW } from 'react-day-picker/locale'
 import { Calendar } from '#/components/ui/calendar'
 import { caretAfterGrouping, groupAmountText } from '#/lib/money'
-import { isoDate } from '#/lib/register'
+import { fitPath, isoDate } from '#/lib/register'
+import { textWidth } from '#/lib/text-width'
 import { cn } from '#/lib/utils'
 
 export interface Suggestion {
@@ -69,6 +70,16 @@ export function CellEditor({
 }) {
   const day = calendar ? fromIso(calendar.value) : undefined
   const thisYear = new Date().getFullYear()
+  const listWidth = Math.max(width, 240)
+  // An option's room beside its padding and the gap before the hint.
+  const optionRoom = listWidth - 30
+  // A hint takes what its label leaves, at most half when the label needs
+  // more, so the label is never cut for it.
+  const hintRoomOf = (o: Suggestion) =>
+    Math.max(
+      Math.floor(optionRoom / 2),
+      Math.floor(optionRoom - textWidth(o.label, 14)) - (o.icon ? 24 : 0),
+    )
   return (
     <>
       <TextField
@@ -110,7 +121,7 @@ export function CellEditor({
       {options.length > 0 && (
         <div
           className="mt-1 min-w-full overflow-hidden rounded-md border bg-popover text-sm shadow-md"
-          style={{ width: Math.max(width, 240) }}
+          style={{ width: listWidth }}
         >
           <ul role="listbox" className="max-h-64 overflow-auto py-1">
             {options.map((o, i) => (
@@ -140,8 +151,13 @@ export function CellEditor({
                   <span className="truncate">{o.label}</span>
                 </span>
                 {o.hint && (
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    {o.hint}
+                  <span
+                    className="shrink-0 truncate text-xs text-muted-foreground"
+                    style={{ maxWidth: hintRoomOf(o) }}
+                    title={o.hint}
+                  >
+                    {/* A category path keeps its last parts (`…/外食`). */}
+                    {fitPath(o.hint, (t) => textWidth(t, 12) <= hintRoomOf(o))}
                   </span>
                 )}
               </li>

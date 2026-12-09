@@ -1325,6 +1325,22 @@ export function amountCellText(
   return ''
 }
 
+/**
+ * A category path that fits where `fits` says, cut from the front a
+ * segment at a time so that its last parts, which tell it apart, stay:
+ * `Daily/Transportation/Parking` becomes `…/Transportation/Parking`, then
+ * `…/Parking`. A last part too long by itself is left for the cell to cut.
+ */
+export function fitPath(path: string, fits: (text: string) => boolean): string {
+  if (fits(path)) return path
+  const parts = path.split('/')
+  for (let i = 1; i < parts.length; i++) {
+    const cut = `…/${parts.slice(i).join('/')}`
+    if (fits(cut) || i === parts.length - 1) return cut
+  }
+  return path
+}
+
 // ---------- completion
 
 /**
