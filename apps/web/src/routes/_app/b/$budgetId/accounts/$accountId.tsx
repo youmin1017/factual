@@ -250,10 +250,14 @@ function RegisterPage() {
           ctx={ctx}
           transactions={register.data}
           upcoming={upcoming.data}
-          payees={payees.data.map((p) => ({
-            name: p.name,
-            lastCategoryId: p.lastCategoryId,
-          }))}
+          // The most used first: the payee cell lists them in this order
+          // before anything is typed.
+          payees={payees.data
+            .toSorted((a, b) => b.transactionCount - a.transactionCount)
+            .map((p) => ({
+              name: p.name,
+              lastCategoryId: p.lastCategoryId,
+            }))}
           keymap={keymap}
           reload={reload}
           stamp={stamp}
