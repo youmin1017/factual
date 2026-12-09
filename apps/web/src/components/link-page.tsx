@@ -1,10 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRouter } from '@tanstack/react-router'
 import { CircleAlertIcon } from 'lucide-react'
-import { Logo } from '#/components/logo'
-import { ThemeToggle } from '#/components/theme'
+import { AuthShell } from '#/components/auth-shell'
 import { Alert, AlertTitle } from '#/components/ui/alert'
-import { Wordmark } from '#/components/wordmark'
 import { $api } from '#/lib/api'
 import { apiErrorMessage } from '#/lib/apiError'
 import { meQueryOptions } from '#/lib/auth'
@@ -52,51 +50,33 @@ export function LinkPage({
   // Someone logged in who follows a link becomes the user it makes.
   const me = useQuery(meQueryOptions).data
   return (
-    <main className="relative flex min-h-dvh flex-col md:flex-row">
-      <div className="ledger-paper flex flex-col justify-center px-10 pt-16 pb-8 [--ledger-margin:1.5rem] sm:px-20 sm:[--ledger-margin:4rem] md:flex-1 md:py-16">
-        <h1 className="flex items-center gap-4 text-5xl leading-[4rem] sm:text-6xl">
-          <Logo className="size-12 sm:size-14" />
-          <Wordmark blink />
-        </h1>
-        <p className="leading-8 text-muted-foreground">
-          多人記帳與分帳：預算、信用卡、存錢目標和朋友間的帳。
-        </p>
-      </div>
-
-      <div className="flex shrink-0 items-center border-t border-rule bg-card px-10 py-12 sm:px-20 md:w-[28rem] md:border-t-0 md:border-l md:px-12">
-        <div className="mx-auto w-full max-w-sm">
-          <h2 className="text-xl font-semibold">{title}</h2>
-          {link.isPending ? (
-            <p className="mt-4 text-sm text-muted-foreground">讀取連結中…</p>
-          ) : link.isError ? (
+    <AuthShell blink>
+      <h2 className="text-xl font-semibold">{title}</h2>
+      {link.isPending ? (
+        <p className="mt-4 text-sm text-muted-foreground">讀取連結中…</p>
+      ) : link.isError ? (
+        <Alert variant="destructive" role="alert" className="mt-4">
+          <CircleAlertIcon />
+          <AlertTitle>{apiErrorMessage(link.error)}</AlertTitle>
+        </Alert>
+      ) : (
+        <>
+          <div className="mt-1 text-sm text-muted-foreground">{intro}</div>
+          {me && (
+            <p className="mt-2 text-sm text-muted-foreground">
+              你現在以 {me.displayName} 登入；完成後會換成這個帳號。
+            </p>
+          )}
+          {error && (
             <Alert variant="destructive" role="alert" className="mt-4">
               <CircleAlertIcon />
-              <AlertTitle>{apiErrorMessage(link.error)}</AlertTitle>
+              <AlertTitle>{error}</AlertTitle>
             </Alert>
-          ) : (
-            <>
-              <div className="mt-1 text-sm text-muted-foreground">{intro}</div>
-              {me && (
-                <p className="mt-2 text-sm text-muted-foreground">
-                  你現在以 {me.displayName} 登入；完成後會換成這個帳號。
-                </p>
-              )}
-              {error && (
-                <Alert variant="destructive" role="alert" className="mt-4">
-                  <CircleAlertIcon />
-                  <AlertTitle>{error}</AlertTitle>
-                </Alert>
-              )}
-              {children(link.data)}
-            </>
           )}
-        </div>
-      </div>
-
-      <div className="absolute top-3 right-3">
-        <ThemeToggle />
-      </div>
-    </main>
+          {children(link.data)}
+        </>
+      )}
+    </AuthShell>
   )
 }
 
