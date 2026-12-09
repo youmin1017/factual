@@ -3194,7 +3194,9 @@ function PartyLine({
                 <MemberChip
                   key={id}
                   name={memberName(rows, row, id)}
-                  locked={memberLocked(row, id, rows)}
+                  // The lock only while the group is folded: unfolded, each
+                  // member has a line of their own (ADR-193).
+                  locked={fold?.open ? null : memberLocked(row, id, rows)}
                   comma={i < row.members.length - 1}
                 />
               ))
