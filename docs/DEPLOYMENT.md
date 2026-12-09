@@ -59,13 +59,13 @@ App 用 `X-Forwarded-For` 中最後一個不是內網位址的項目當作用戶
 - 站台必須能從網際網路連到：claude.ai 是從 Anthropic 的伺服器連過來，只在內網的站台只能用下面的 Claude Code。
 - 本站要能連到 claude.ai（去讀 Claude 的說明文件）；只會連往公開網址，不會被騙去讀內網。
 
-**Claude Code**：一樣可以直接 `claude mcp add --transport http factual https://money.example.com/api/mcp`，第一次使用時會開瀏覽器授權（Claude Code 也有自己在 claude.ai 上的說明文件）。也可以在「設定 → 使用者」自己那一列底下的「存取權杖」建立權杖（`fct_` 開頭，只會顯示一次，並自動複製連線指令），例如：
+**Claude Code**：一樣可以直接 `claude mcp add --transport http factual https://money.example.com/api/mcp`，第一次使用時會開瀏覽器授權（Claude Code 也有自己在 claude.ai 上的說明文件）。也可以在「設定 → Claude 連線」建立權杖（`fct_` 開頭，只會顯示一次，並自動複製連線指令），例如：
 
 ```
 claude mcp add --transport http factual https://money.example.com/api/mcp --header "Authorization: Bearer fct_…"
 ```
 
-權杖和授權都代表建立它的人，只在 `/api/mcp` 有效，看得到的和他在網頁上看得到的一樣；新權杖預設「可以記帳」，在權杖那一行按 `x`（標準模式點「可以記帳」）可改成「只能讀取」。用 OAuth 連進來的會以「連線」列在同一個地方，同樣可以改成只能讀取或撤銷。停用的使用者，權杖和授權也一起失效。反向代理要把 `Authorization` 標頭原樣轉給 App（Caddy 和上面的 nginx 設定都會）。
+權杖和授權都代表建立它的人，只在 `/api/mcp` 有效，看得到的和他在網頁上看得到的一樣；新權杖預設「可以記帳」，在「Claude 連線」頁那一行按 `x`（標準模式點「可以記帳」）可改成「只能讀取」。用 OAuth 連進來的也列在同一頁，同樣可以改成只能讀取或撤銷。停用的使用者，權杖和授權也一起失效。反向代理要把 `Authorization` 標頭原樣轉給 App（Caddy 和上面的 nginx 設定都會）。
 
 ## 環境變數
 

@@ -745,6 +745,7 @@ function SettingsNav({
         <SidebarMenu>
           {!manage && <NavItem to="/settings/users">我的帳號</NavItem>}
           <NavItem to="/settings/editor">編輯器</NavItem>
+          <NavItem to="/settings/connector">Claude 連線</NavItem>
         </SidebarMenu>
       </SidebarGroup>
       {admin && (
