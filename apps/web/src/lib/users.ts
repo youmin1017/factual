@@ -563,15 +563,19 @@ export type AccessToken = Schemas['AccessToken']
 export type AccessTokenBatch = Schemas['AccessTokenBatch']
 
 /**
- * A personal access token for the Claude connector, as a line under the
- * caller's own line: its name is typed, `dd` revokes it at :w (a new one
- * simply goes). The token itself is shown once, after the save that made
- * it, and never goes into a draft.
+ * A personal access token for the Claude connector, or an OAuth
+ * authorization (ADR-186), as a line under the caller's own line: its name
+ * is typed, `x` lets it write or only read (ADR-185), `dd` revokes it at :w
+ * (a new one simply goes). A new token itself is shown once, after the
+ * save that made it, and never goes into a draft; an authorization is only
+ * made by connecting from the client.
  */
 export interface TokenLine {
   /** The token's id (chosen here for a new one). */
   id: string
   name: string
+  /** May record transactions, allocate and add shared expenses. */
+  write: boolean
   /** The saved token; null for one not saved yet. */
   base: AccessToken | null
   /** A saved token marked to be revoked. */
@@ -582,18 +586,30 @@ export function tokenLines(saved: Array<AccessToken>): Array<TokenLine> {
   return saved.map((t) => ({
     id: t.id,
     name: t.name,
+    write: t.write,
     base: t,
     deleted: false,
   }))
 }
 
+/** A new token: allowed to write, which is what it is usually made for. */
 export function newTokenLine(id: string): TokenLine {
-  return { id, name: '', base: null, deleted: false }
+  return { id, name: '', write: true, base: null, deleted: false }
+}
+
+/** Whether the line is an OAuth authorization rather than a personal token. */
+export function isOAuthLine(line: TokenLine): boolean {
+  return line.base?.client != null
 }
 
 /** Whether :w has something to send for the line. */
 export function tokenChanged(line: TokenLine): boolean {
-  return !line.base || line.deleted || line.name.trim() !== line.base.name
+  return (
+    !line.base ||
+    line.deleted ||
+    line.name.trim() !== line.base.name ||
+    line.write !== line.base.write
+  )
 }
 
 /** Why the line cannot be saved, or null. */
@@ -610,7 +626,7 @@ export function tokenBatch(lines: Array<TokenLine>): AccessTokenBatch {
   return {
     upserts: lines
       .filter((l) => !l.deleted && tokenChanged(l))
-      .map((l) => ({ id: l.id, name: l.name.trim() })),
+      .map((l) => ({ id: l.id, name: l.name.trim(), write: l.write })),
     deletes: lines.filter((l) => l.deleted && l.base).map((l) => l.id),
   }
 }
@@ -622,7 +638,15 @@ export function mcpCommand(origin: string, token: string): string {
 
 /** When a saved token was made and last used, in words. */
 export function tokenUsedText(t: AccessToken): string {
-  return `${dateText(t.createdAt)} 建立・${t.lastUsedAt ? `上次使用 ${dateText(t.lastUsedAt)}` : '還沒用過'}`
+  const made = t.client
+    ? `${dateText(t.createdAt)} 從 ${t.client} 連線`
+    : `${dateText(t.createdAt)} 建立`
+  return `${made}・${t.lastUsedAt ? `上次使用 ${dateText(t.lastUsedAt)}` : '還沒用過'}`
+}
+
+/** What a token may do, in words. */
+export function tokenAccessText(write: boolean): string {
+  return write ? '可以記帳' : '只能讀取'
 }
 
 /** Why the passwords typed cannot be sent, and which field; null when fine or none typed. */

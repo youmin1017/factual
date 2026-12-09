@@ -25,8 +25,8 @@ func (q *Queries) AccessTokenIDExists(ctx context.Context, id uuid.UUID) (bool, 
 }
 
 const createAccessToken = `-- name: CreateAccessToken :exec
-insert into access_tokens (id, user_id, name, token_hash, created_at)
-values ($1, $2, $3, $4, $5)
+insert into access_tokens (id, user_id, name, token_hash, created_at, can_write)
+values ($1, $2, $3, $4, $5, $6)
 `
 
 type CreateAccessTokenParams struct {
@@ -35,6 +35,7 @@ type CreateAccessTokenParams struct {
 	Name      string
 	TokenHash []byte
 	CreatedAt time.Time
+	CanWrite  bool
 }
 
 func (q *Queries) CreateAccessToken(ctx context.Context, arg CreateAccessTokenParams) error {
@@ -44,6 +45,96 @@ func (q *Queries) CreateAccessToken(ctx context.Context, arg CreateAccessTokenPa
 		arg.Name,
 		arg.TokenHash,
 		arg.CreatedAt,
+		arg.CanWrite,
+	)
+	return err
+}
+
+const createOAuthClient = `-- name: CreateOAuthClient :exec
+
+insert into oauth_clients (id, name, redirect_uris, secret_hash, created_at)
+values ($1, $2, $3, $4, $5)
+`
+
+type CreateOAuthClientParams struct {
+	ID           uuid.UUID
+	Name         string
+	RedirectUris []string
+	SecretHash   []byte
+	CreatedAt    time.Time
+}
+
+// ---------- OAuth (ADR-186)
+func (q *Queries) CreateOAuthClient(ctx context.Context, arg CreateOAuthClientParams) error {
+	_, err := q.db.Exec(ctx, createOAuthClient,
+		arg.ID,
+		arg.Name,
+		arg.RedirectUris,
+		arg.SecretHash,
+		arg.CreatedAt,
+	)
+	return err
+}
+
+const createOAuthCode = `-- name: CreateOAuthCode :exec
+insert into oauth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, can_write, expires_at)
+values ($1, $2, $3, $4, $5, $6, $7)
+`
+
+type CreateOAuthCodeParams struct {
+	CodeHash      []byte
+	ClientID      uuid.UUID
+	UserID        uuid.UUID
+	RedirectUri   string
+	CodeChallenge string
+	CanWrite      bool
+	ExpiresAt     time.Time
+}
+
+func (q *Queries) CreateOAuthCode(ctx context.Context, arg CreateOAuthCodeParams) error {
+	_, err := q.db.Exec(ctx, createOAuthCode,
+		arg.CodeHash,
+		arg.ClientID,
+		arg.UserID,
+		arg.RedirectUri,
+		arg.CodeChallenge,
+		arg.CanWrite,
+		arg.ExpiresAt,
+	)
+	return err
+}
+
+const createOAuthGrant = `-- name: CreateOAuthGrant :exec
+insert into access_tokens (id, user_id, name, token_hash, created_at, can_write,
+                           client_id, expires_at, refresh_hash, refresh_expires_at)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+`
+
+type CreateOAuthGrantParams struct {
+	ID               uuid.UUID
+	UserID           uuid.UUID
+	Name             string
+	TokenHash        []byte
+	CreatedAt        time.Time
+	CanWrite         bool
+	ClientID         pgtype.UUID
+	ExpiresAt        pgtype.Timestamptz
+	RefreshHash      []byte
+	RefreshExpiresAt pgtype.Timestamptz
+}
+
+func (q *Queries) CreateOAuthGrant(ctx context.Context, arg CreateOAuthGrantParams) error {
+	_, err := q.db.Exec(ctx, createOAuthGrant,
+		arg.ID,
+		arg.UserID,
+		arg.Name,
+		arg.TokenHash,
+		arg.CreatedAt,
+		arg.CanWrite,
+		arg.ClientID,
+		arg.ExpiresAt,
+		arg.RefreshHash,
+		arg.RefreshExpiresAt,
 	)
 	return err
 }
@@ -69,6 +160,8 @@ const getAccessTokenByHash = `-- name: GetAccessTokenByHash :one
 select t.id,
        t.user_id,
        t.last_used_at,
+       t.can_write,
+       t.expires_at,
        coalesce(u.username, '')::text       as username,
        u.display_name,
        u.role,
@@ -83,6 +176,8 @@ type GetAccessTokenByHashRow struct {
 	ID               uuid.UUID
 	UserID           uuid.UUID
 	LastUsedAt       pgtype.Timestamptz
+	CanWrite         bool
+	ExpiresAt        pgtype.Timestamptz
 	Username         string
 	DisplayName      string
 	Role             string
@@ -97,6 +192,8 @@ func (q *Queries) GetAccessTokenByHash(ctx context.Context, tokenHash []byte) (G
 		&i.ID,
 		&i.UserID,
 		&i.LastUsedAt,
+		&i.CanWrite,
+		&i.ExpiresAt,
 		&i.Username,
 		&i.DisplayName,
 		&i.Role,
@@ -106,18 +203,77 @@ func (q *Queries) GetAccessTokenByHash(ctx context.Context, tokenHash []byte) (G
 	return i, err
 }
 
+const getOAuthClient = `-- name: GetOAuthClient :one
+select id, name, redirect_uris, secret_hash, created_at
+  from oauth_clients
+ where id = $1
+`
+
+func (q *Queries) GetOAuthClient(ctx context.Context, id uuid.UUID) (OauthClient, error) {
+	row := q.db.QueryRow(ctx, getOAuthClient, id)
+	var i OauthClient
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.RedirectUris,
+		&i.SecretHash,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getOAuthGrantByRefresh = `-- name: GetOAuthGrantByRefresh :one
+select t.id, t.user_id, t.client_id, t.can_write, t.refresh_expires_at,
+       coalesce(u.username, '')::text       as username,
+       (u.disabled_at is not null)::boolean as disabled
+  from access_tokens t
+  join users u on u.id = t.user_id
+ where t.refresh_hash = $1
+`
+
+type GetOAuthGrantByRefreshRow struct {
+	ID               uuid.UUID
+	UserID           uuid.UUID
+	ClientID         pgtype.UUID
+	CanWrite         bool
+	RefreshExpiresAt pgtype.Timestamptz
+	Username         string
+	Disabled         bool
+}
+
+func (q *Queries) GetOAuthGrantByRefresh(ctx context.Context, refreshHash []byte) (GetOAuthGrantByRefreshRow, error) {
+	row := q.db.QueryRow(ctx, getOAuthGrantByRefresh, refreshHash)
+	var i GetOAuthGrantByRefreshRow
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.ClientID,
+		&i.CanWrite,
+		&i.RefreshExpiresAt,
+		&i.Username,
+		&i.Disabled,
+	)
+	return i, err
+}
+
 const listAccessTokens = `-- name: ListAccessTokens :many
-select id, name, created_at, last_used_at
-  from access_tokens
- where user_id = $1
- order by created_at desc, id
+select t.id, t.name, t.created_at, t.last_used_at, t.can_write, t.client_id,
+       c.redirect_uris as client_redirect_uris
+  from access_tokens t
+  left join oauth_clients c on c.id = t.client_id
+ where t.user_id = $1
+   and (t.refresh_expires_at is null or t.refresh_expires_at > now())
+ order by t.created_at desc, t.id
 `
 
 type ListAccessTokensRow struct {
-	ID         uuid.UUID
-	Name       string
-	CreatedAt  time.Time
-	LastUsedAt pgtype.Timestamptz
+	ID                 uuid.UUID
+	Name               string
+	CreatedAt          time.Time
+	LastUsedAt         pgtype.Timestamptz
+	CanWrite           bool
+	ClientID           pgtype.UUID
+	ClientRedirectUris []string
 }
 
 func (q *Queries) ListAccessTokens(ctx context.Context, userID uuid.UUID) ([]ListAccessTokensRow, error) {
@@ -134,6 +290,9 @@ func (q *Queries) ListAccessTokens(ctx context.Context, userID uuid.UUID) ([]Lis
 			&i.Name,
 			&i.CreatedAt,
 			&i.LastUsedAt,
+			&i.CanWrite,
+			&i.ClientID,
+			&i.ClientRedirectUris,
 		); err != nil {
 			return nil, err
 		}
@@ -145,22 +304,113 @@ func (q *Queries) ListAccessTokens(ctx context.Context, userID uuid.UUID) ([]Lis
 	return items, nil
 }
 
-const renameAccessToken = `-- name: RenameAccessToken :execrows
-update access_tokens set name = $3 where id = $1 and user_id = $2
+const pruneOAuthClients = `-- name: PruneOAuthClients :exec
+delete from oauth_clients c
+ where c.created_at < $1
+   and not exists (select 1 from access_tokens t where t.client_id = c.id)
+   and not exists (select 1 from oauth_codes o where o.client_id = c.id)
 `
 
-type RenameAccessTokenParams struct {
-	ID     uuid.UUID
-	UserID uuid.UUID
-	Name   string
+func (q *Queries) PruneOAuthClients(ctx context.Context, createdAt time.Time) error {
+	_, err := q.db.Exec(ctx, pruneOAuthClients, createdAt)
+	return err
 }
 
-func (q *Queries) RenameAccessToken(ctx context.Context, arg RenameAccessTokenParams) (int64, error) {
-	result, err := q.db.Exec(ctx, renameAccessToken, arg.ID, arg.UserID, arg.Name)
+const pruneOAuthCodes = `-- name: PruneOAuthCodes :exec
+
+delete from oauth_codes where expires_at < $1
+`
+
+// Codes past their ten minutes, authorizations whose refresh token ran out,
+// and clients registered a day ago that were never allowed.
+func (q *Queries) PruneOAuthCodes(ctx context.Context, expiresAt time.Time) error {
+	_, err := q.db.Exec(ctx, pruneOAuthCodes, expiresAt)
+	return err
+}
+
+const pruneOAuthGrants = `-- name: PruneOAuthGrants :exec
+delete from access_tokens where refresh_expires_at < $1
+`
+
+func (q *Queries) PruneOAuthGrants(ctx context.Context, refreshExpiresAt pgtype.Timestamptz) error {
+	_, err := q.db.Exec(ctx, pruneOAuthGrants, refreshExpiresAt)
+	return err
+}
+
+const renewOAuthGrant = `-- name: RenewOAuthGrant :execrows
+update access_tokens
+   set token_hash = $3, expires_at = $4, refresh_hash = $5, refresh_expires_at = $6
+ where id = $1 and refresh_hash = $2
+`
+
+type RenewOAuthGrantParams struct {
+	ID               uuid.UUID
+	RefreshHash      []byte
+	TokenHash        []byte
+	ExpiresAt        pgtype.Timestamptz
+	RefreshHash_2    []byte
+	RefreshExpiresAt pgtype.Timestamptz
+}
+
+func (q *Queries) RenewOAuthGrant(ctx context.Context, arg RenewOAuthGrantParams) (int64, error) {
+	result, err := q.db.Exec(ctx, renewOAuthGrant,
+		arg.ID,
+		arg.RefreshHash,
+		arg.TokenHash,
+		arg.ExpiresAt,
+		arg.RefreshHash_2,
+		arg.RefreshExpiresAt,
+	)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const revokeOAuthToken = `-- name: RevokeOAuthToken :execrows
+delete from access_tokens
+ where client_id = $1 and (token_hash = $2 or refresh_hash = $2)
+`
+
+type RevokeOAuthTokenParams struct {
+	ClientID  pgtype.UUID
+	TokenHash []byte
+}
+
+func (q *Queries) RevokeOAuthToken(ctx context.Context, arg RevokeOAuthTokenParams) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeOAuthToken, arg.ClientID, arg.TokenHash)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const takeOAuthCode = `-- name: TakeOAuthCode :one
+delete from oauth_codes where code_hash = $1
+returning client_id, user_id, redirect_uri, code_challenge, can_write, expires_at
+`
+
+type TakeOAuthCodeRow struct {
+	ClientID      uuid.UUID
+	UserID        uuid.UUID
+	RedirectUri   string
+	CodeChallenge string
+	CanWrite      bool
+	ExpiresAt     time.Time
+}
+
+func (q *Queries) TakeOAuthCode(ctx context.Context, codeHash []byte) (TakeOAuthCodeRow, error) {
+	row := q.db.QueryRow(ctx, takeOAuthCode, codeHash)
+	var i TakeOAuthCodeRow
+	err := row.Scan(
+		&i.ClientID,
+		&i.UserID,
+		&i.RedirectUri,
+		&i.CodeChallenge,
+		&i.CanWrite,
+		&i.ExpiresAt,
+	)
+	return i, err
 }
 
 const touchAccessToken = `-- name: TouchAccessToken :exec
@@ -175,4 +425,28 @@ type TouchAccessTokenParams struct {
 func (q *Queries) TouchAccessToken(ctx context.Context, arg TouchAccessTokenParams) error {
 	_, err := q.db.Exec(ctx, touchAccessToken, arg.ID, arg.LastUsedAt)
 	return err
+}
+
+const updateAccessToken = `-- name: UpdateAccessToken :execrows
+update access_tokens set name = $3, can_write = $4 where id = $1 and user_id = $2
+`
+
+type UpdateAccessTokenParams struct {
+	ID       uuid.UUID
+	UserID   uuid.UUID
+	Name     string
+	CanWrite bool
+}
+
+func (q *Queries) UpdateAccessToken(ctx context.Context, arg UpdateAccessTokenParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateAccessToken,
+		arg.ID,
+		arg.UserID,
+		arg.Name,
+		arg.CanWrite,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

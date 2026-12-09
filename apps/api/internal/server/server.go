@@ -133,8 +133,10 @@ func New(d Deps) (*echo.Echo, error) {
 
 	api.RegisterHandlersWithBaseURL(g, api.NewStrictHandler(s, nil), apispec.BaseURL)
 	// The Claude connector, outside the spec: its own bearer tokens, and
-	// tools that call the routes above in-process (ADR-184).
+	// tools that call the routes above in-process (ADR-184, ADR-185), with
+	// OAuth for clients that connect without a token (ADR-186).
 	s.mountMCP(e)
+	s.mountOAuth(e)
 	if d.Web != nil {
 		if err := serveWeb(e, d.Web); err != nil {
 			return nil, err

@@ -5,6 +5,7 @@ import {
   approveCommand,
   deleteBlocked,
   groupOf,
+  isOAuthLine,
   linkUrl,
   lockedReason,
   loginText,
@@ -21,10 +22,12 @@ import {
   settingCommand,
   settingsText,
   toBatch,
+  tokenAccessText,
   tokenBatch,
   tokenChanged,
   tokenLines,
   tokenProblem,
+  tokenUsedText,
   unlinkProblem,
   userPatch,
   userRows,
@@ -369,26 +372,47 @@ const users = [
       name: 'Claude Code',
       createdAt: '2026-12-01T00:00:00Z',
       lastUsedAt: null,
+      write: false,
+      client: null,
     },
     {
       id: 't2',
       name: '手機',
       createdAt: '2026-12-02T00:00:00Z',
       lastUsedAt: '2026-12-03T00:00:00Z',
+      write: true,
+      client: null,
+    },
+    {
+      id: 't4',
+      name: 'Claude',
+      createdAt: '2026-12-04T00:00:00Z',
+      lastUsedAt: '2026-12-05T00:00:00Z',
+      write: true,
+      client: 'claude.ai',
     },
   ])
   const lines = ownLines(new Set(['tokens']), true, [], saved)
   assert.deepEqual(
     lines.map((l) => (l.kind === 'token' ? l.token.id : l.kind)),
-    ['group', 'group', 'group', 't1', 't2'],
+    ['group', 'group', 'group', 't1', 't2', 't4'],
   )
   assert.equal(tokenChanged(saved[0]), false)
+  assert.equal(isOAuthLine(saved[0]), false)
+  assert.equal(isOAuthLine(saved[2]), true)
+  assert.equal(
+    tokenUsedText(saved[2].base!),
+    '2026/12/4 從 claude.ai 連線・上次使用 2026/12/5',
+  )
+  assert.equal(tokenAccessText(saved[0].write), '只能讀取')
   const fresh = newTokenLine('t3')
+  assert.equal(fresh.write, true, 'a new token may write')
   assert.equal(tokenProblem(fresh), '請替權杖取個名稱，例如 Claude Code')
   assert.equal(tokenProblem({ ...fresh, name: 'x'.repeat(201) }) !== null, true)
   const edited = [
     { ...saved[0], name: ' 筆電 ' },
     { ...saved[1], deleted: true },
+    { ...saved[2], write: false },
     { ...fresh, name: 'Claude Code' },
   ]
   assert.equal(
@@ -398,8 +422,9 @@ const users = [
   )
   assert.deepEqual(tokenBatch(edited), {
     upserts: [
-      { id: 't1', name: '筆電' },
-      { id: 't3', name: 'Claude Code' },
+      { id: 't1', name: '筆電', write: false },
+      { id: 't4', name: 'Claude', write: false },
+      { id: 't3', name: 'Claude Code', write: true },
     ],
     deletes: ['t2'],
   })

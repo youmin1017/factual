@@ -29,10 +29,10 @@ func saveTokens(b *browser, batch api.AccessTokenBatch) *httptest.ResponseRecord
 }
 
 // newToken makes a token for the browser's user and returns it.
-func newToken(t *testing.T, b *browser, name string) (uuid.UUID, string) {
+func newToken(t *testing.T, b *browser, name string, write bool) (uuid.UUID, string) {
 	t.Helper()
 	id := uuid.New()
-	rec := saveTokens(b, api.AccessTokenBatch{Upserts: []api.AccessTokenInput{{Id: id, Name: name}}})
+	rec := saveTokens(b, api.AccessTokenBatch{Upserts: []api.AccessTokenInput{{Id: id, Name: name, Write: write}}})
 	wantStatus(t, rec, http.StatusOK)
 	var saved api.AccessTokensSaved
 	decode(t, rec, &saved)
@@ -40,6 +40,14 @@ func newToken(t *testing.T, b *browser, name string) (uuid.UUID, string) {
 		t.Fatalf("created = %+v", saved.Created)
 	}
 	return id, saved.Created[0].Token
+}
+
+// newTestServer serves the harness on a real port for MCP clients.
+func newTestServer(t *testing.T, hs *harness) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(hs.h)
+	t.Cleanup(srv.Close)
+	return srv
 }
 
 type bearer struct {
@@ -94,7 +102,7 @@ func TestAccessTokens(t *testing.T) {
 	hs.addUser("ming", "ming-password")
 	ming := hs.browser().mustLogin("ming", "ming-password")
 
-	id, token := newToken(t, admin, "  Claude Code ")
+	id, token := newToken(t, admin, "  Claude Code ", false)
 	var list []api.AccessToken
 	decode(t, admin.do(http.MethodGet, "/api/me/tokens", nil), &list)
 	if len(list) != 1 || list[0].Name != "Claude Code" || list[0].LastUsedAt != nil {
@@ -167,7 +175,7 @@ func TestMCPConnector(t *testing.T) {
 		}
 	}
 
-	tokenID, token := newToken(t, admin, "Claude Code")
+	tokenID, token := newToken(t, admin, "Claude Code", false)
 	s, err := connect(t, srv, token)
 	if err != nil {
 		t.Fatal(err)
@@ -250,7 +258,7 @@ func TestMCPConnector(t *testing.T) {
 	// Another user's token reads only their own budgets: x-budget is checked.
 	hs.addUser("ming", "ming-password")
 	ming := hs.browser().mustLogin("ming", "ming-password")
-	_, mingToken := newToken(t, ming, "ming")
+	_, mingToken := newToken(t, ming, "ming", false)
 	ms, err := connect(t, srv, mingToken)
 	if err != nil {
 		t.Fatal(err)

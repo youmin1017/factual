@@ -67,6 +67,9 @@ const config = defineConfig({
   server: {
     proxy: {
       '/api': { target: apiTarget },
+      // OAuth metadata for the Claude connector (ADR-186).
+      '/.well-known/oauth-protected-resource': { target: apiTarget },
+      '/.well-known/oauth-authorization-server': { target: apiTarget },
     },
   },
   plugins: [

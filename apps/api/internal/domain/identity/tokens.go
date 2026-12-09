@@ -4,7 +4,9 @@ package identity
 // Claude connector at /api/mcp. Like sessions, only a token's SHA-256 is
 // kept; the token itself is returned once, when it is made. A token stands
 // for its user as a session does, but only at /api/mcp (the server checks
-// it there and nowhere else), and only while the user may log in.
+// it there and nowhere else), and only while the user may log in. A token
+// may write or only read (ADR-185); an OAuth authorization (ADR-186,
+// oauth.go) is a token row as well, with its client and an expiry.
 
 import (
 	"context"
@@ -31,36 +33,47 @@ var ErrNoToken = errors.New("no valid access token")
 
 const maxTokenName = 200
 
+// TokenCaller is who a bearer token stands for, and what it may do.
+type TokenCaller struct {
+	Principal reqctx.Principal
+	// Write: the token may change the budget, not only read it.
+	Write bool
+}
+
 // AuthenticateToken resolves a bearer token to its user, recording when it
-// was last used (at most once a minute).
-func (s *Service) AuthenticateToken(ctx context.Context, token string) (reqctx.Principal, error) {
+// was last used (at most once a minute). An OAuth access token past its
+// hour is no token (the client renews it).
+func (s *Service) AuthenticateToken(ctx context.Context, token string) (TokenCaller, error) {
 	if !strings.HasPrefix(token, TokenPrefix) {
-		return reqctx.Principal{}, ErrNoToken
+		return TokenCaller{}, ErrNoToken
 	}
 	row, err := s.q.GetAccessTokenByHash(ctx, hashToken(token))
 	if isNoRows(err) {
-		return reqctx.Principal{}, ErrNoToken
+		return TokenCaller{}, ErrNoToken
 	}
 	if err != nil {
-		return reqctx.Principal{}, err
-	}
-	// A disabled user's tokens stop working with their sessions; a
-	// placeholder never has any (it cannot log in to make one).
-	if row.Disabled || row.Username == "" {
-		return reqctx.Principal{}, ErrNoToken
+		return TokenCaller{}, err
 	}
 	now := s.now().UTC()
+	// A disabled user's tokens stop working with their sessions; a
+	// placeholder never has any (it cannot log in to make one).
+	if row.Disabled || row.Username == "" || (row.ExpiresAt.Valid && !now.Before(row.ExpiresAt.Time)) {
+		return TokenCaller{}, ErrNoToken
+	}
 	if !row.LastUsedAt.Valid || now.Sub(row.LastUsedAt.Time) > touchInterval {
 		err := s.q.TouchAccessToken(ctx, db.TouchAccessTokenParams{
 			ID: row.ID, LastUsedAt: pgtype.Timestamptz{Time: now, Valid: true},
 		})
 		if err != nil {
-			return reqctx.Principal{}, err
+			return TokenCaller{}, err
 		}
 	}
-	return reqctx.Principal{
-		UserID: row.UserID, Username: row.Username, DisplayName: row.DisplayName, Role: roles.Role(row.Role),
-		Settings: roles.Settings{MembersCanInvite: row.MembersCanInvite},
+	return TokenCaller{
+		Principal: reqctx.Principal{
+			UserID: row.UserID, Username: row.Username, DisplayName: row.DisplayName, Role: roles.Role(row.Role),
+			Settings: roles.Settings{MembersCanInvite: row.MembersCanInvite},
+		},
+		Write: row.CanWrite,
 	}, nil
 }
 
@@ -79,17 +92,26 @@ func (s *Service) listTokens(ctx context.Context, q *db.Queries, userID uuid.UUI
 	}
 	out := make([]api.AccessToken, 0, len(rows))
 	for _, r := range rows {
-		t := api.AccessToken{Id: r.ID, Name: r.Name, CreatedAt: r.CreatedAt}
+		t := api.AccessToken{Id: r.ID, Name: r.Name, CreatedAt: r.CreatedAt, Write: r.CanWrite}
 		if r.LastUsedAt.Valid {
 			t.LastUsedAt = &r.LastUsedAt.Time
+		}
+		if r.ClientID.Valid {
+			host := "OAuth"
+			if len(r.ClientRedirectUris) > 0 {
+				host = redirectHost(r.ClientRedirectUris[0])
+			}
+			t.Client = &host
 		}
 		out = append(out, t)
 	}
 	return out, nil
 }
 
-// SaveMyTokens makes, renames and revokes the caller's tokens (:w on the
-// users page), all or nothing, with problems per token (ADR-044).
+// SaveMyTokens makes, changes (name, write) and revokes the caller's
+// tokens and OAuth authorizations (:w on the users page), all or nothing,
+// with problems per token (ADR-044). Authorizations are only made by the
+// consent page.
 func (h *Handlers) SaveMyTokens(ctx context.Context, req api.SaveMyTokensRequestObject) (api.SaveMyTokensResponseObject, error) {
 	me := reqctx.Caller(ctx).UserID
 	b := req.Body
@@ -121,9 +143,10 @@ func (h *Handlers) SaveMyTokens(ctx context.Context, req api.SaveMyTokensRequest
 		}
 	}
 	type plan struct {
-		id   uuid.UUID
-		name string
-		made bool
+		id    uuid.UUID
+		name  string
+		write bool
+		made  bool
 	}
 	var plans []plan
 	for _, u := range b.Upserts {
@@ -150,7 +173,7 @@ func (h *Handlers) SaveMyTokens(ctx context.Context, req api.SaveMyTokensRequest
 				continue
 			}
 		}
-		plans = append(plans, plan{id: u.Id, name: name, made: !mine[u.Id]})
+		plans = append(plans, plan{id: u.Id, name: name, write: u.Write, made: !mine[u.Id]})
 	}
 	if len(probs) > 0 {
 		return api.SaveMyTokens422JSONResponse{Errors: probs}, nil
@@ -167,7 +190,10 @@ func (h *Handlers) SaveMyTokens(ctx context.Context, req api.SaveMyTokensRequest
 		now := h.s.now().UTC()
 		for i, p := range plans {
 			if !p.made {
-				if _, err := q.RenameAccessToken(ctx, db.RenameAccessTokenParams{ID: p.id, UserID: me, Name: p.name}); err != nil {
+				_, err := q.UpdateAccessToken(ctx, db.UpdateAccessTokenParams{
+					ID: p.id, UserID: me, Name: p.name, CanWrite: p.write,
+				})
+				if err != nil {
 					return err
 				}
 				continue
@@ -176,7 +202,7 @@ func (h *Handlers) SaveMyTokens(ctx context.Context, req api.SaveMyTokensRequest
 			// Made in the order sent, so the list keeps that order.
 			err := q.CreateAccessToken(ctx, db.CreateAccessTokenParams{
 				ID: p.id, UserID: me, Name: p.name, TokenHash: hashToken(token),
-				CreatedAt: now.Add(time.Duration(i) * time.Microsecond),
+				CreatedAt: now.Add(time.Duration(i) * time.Microsecond), CanWrite: p.write,
 			})
 			if err != nil {
 				return err

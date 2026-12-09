@@ -1,20 +1,24 @@
 package server
 
 // The Claude connector (ADR-184): an MCP server at /api/mcp (streamable HTTP,
-// stateless, the official Go SDK) whose tools read the budget for Claude.
-// A caller is a personal access token (Authorization: Bearer fct_…), valid
-// here and nowhere else. Every tool answers from the REST API's own
-// operations, called in-process through echo with the token's user as the
-// caller, so x-auth, x-budget and the request validation run exactly as for
-// the pages; a tool never queries the database itself. Amounts are minor
-// units as the API gives them; tools that return ids add the names of the
-// accounts and categories they point at, and the month adds 可動用.
+// stateless, the official Go SDK) whose tools read the budget for Claude
+// and, for a token that may write, change it (ADR-185, mcp_write.go).
+// A caller is an access token (Authorization: Bearer fct_…): a personal one
+// or one an OAuth client was given (ADR-186, oauth.go), valid here and
+// nowhere else. Every tool answers from the REST API's own operations,
+// called in-process through echo with the token's user as the caller, so
+// x-auth, x-budget and the request validation run exactly as for the pages;
+// a tool never queries the database itself. Amounts are minor units as the
+// API gives them; tools that return ids add the names of the accounts and
+// categories they point at, and the month adds 可動用.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -33,16 +37,23 @@ import (
 )
 
 // mcpVersion is the connector's version as MCP clients see it.
-const mcpVersion = "1.0.0"
+const mcpVersion = "1.1.0"
 
-const mcpInstructions = `Factual is a self-hosted envelope budget: income goes to a pool (資金池), allocations move it into envelopes (預算, one per expense category or pooled parent), and an envelope's balance carries over from month to month. 可動用 (available) is an envelope's balance less what its schedules and goals hold. Amounts are integers in the budget's minor units (minorUnits from list_budgets; TWD has 0, so 1200 is NT$1,200); negative activity is spending. Every budget tool takes budgetId and defaults to the caller's default budget. These tools only read; nothing is changed through them.`
+const mcpInstructions = `Factual is a self-hosted envelope budget: income goes to a pool (資金池), allocations move it into envelopes (預算, one per expense category or pooled parent), and an envelope's balance carries over from month to month. 可動用 (available) is an envelope's balance less what its schedules and goals hold. Amounts are integers in the budget's minor units (minorUnits from list_budgets; TWD has 0, so 1200 is NT$1,200); negative activity is spending. Every budget tool takes budgetId and defaults to the caller's default budget.`
+
+const mcpReadOnly = ` This token only reads; nothing can be changed through it (its owner can allow writing on the users page).`
+
+const mcpWriting = ` Writing tools change the budget at once, as the pages' own save does, and cannot be undone from here: before recording, allocating or deleting, say what will be done and, when anything was guessed (an account, a category, an amount), ask first. Names of accounts, categories (paths as 飲食/外食), payees, friends and groups are matched as list_accounts, list_categories and get_splitting give them.`
+
+type writeKey struct{}
 
 // mountMCP serves the connector at /api/mcp on e. Its tools call e itself.
 func (s *server) mountMCP(e *echo.Echo) {
 	cache := mcp.NewSchemaCache()
 	handler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		p, _ := reqctx.PrincipalFrom(r.Context())
-		return newMCPServer(&mcpCaller{e: e, p: p}, cache)
+		write, _ := r.Context().Value(writeKey{}).(bool)
+		return newMCPServer(&mcpCaller{e: e, p: p}, cache, write)
 	}, &mcp.StreamableHTTPOptions{
 		Stateless:    true,
 		JSONResponse: true,
@@ -56,26 +67,32 @@ func (s *server) mountMCP(e *echo.Echo) {
 }
 
 // bearerToken admits a request carrying a valid access token, with its user
-// as the caller, and answers 401 otherwise (with the header MCP clients read).
+// as the caller, and answers 401 otherwise, with the header that points
+// MCP clients to OAuth (oauth.go).
 func (s *server) bearerToken(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		req := c.Request()
-		token, ok := strings.CutPrefix(req.Header.Get(echo.HeaderAuthorization), "Bearer ")
-		var p reqctx.Principal
+		header := req.Header.Get(echo.HeaderAuthorization)
+		token, ok := "", false
+		if len(header) > 7 && strings.EqualFold(header[:7], "Bearer ") {
+			token, ok = strings.TrimSpace(header[7:]), true
+		}
+		var caller identity.TokenCaller
 		err := identity.ErrNoToken
 		if ok && s.deps.Identity != nil {
-			p, err = s.deps.Identity.AuthenticateToken(req.Context(), strings.TrimSpace(token))
+			caller, err = s.deps.Identity.AuthenticateToken(req.Context(), token)
 		}
 		if errors.Is(err, identity.ErrNoToken) {
-			c.Response().Header().Set("WWW-Authenticate", `Bearer realm="factual"`)
+			c.Response().Header().Set("WWW-Authenticate", s.challenge(ok))
 			return c.JSON(http.StatusUnauthorized, api.Error{
-				Code: "unauthorized", Message: "an access token is required (Authorization: Bearer fct_…)",
+				Code: "unauthorized", Message: "an access token is required (Authorization: Bearer fct_…, or connect with OAuth)",
 			})
 		}
 		if err != nil {
 			return err
 		}
-		ctx := reqctx.WithPrincipal(req.Context(), p)
+		ctx := reqctx.WithPrincipal(req.Context(), caller.Principal)
+		ctx = context.WithValue(ctx, writeKey{}, caller.Write)
 		ctx = reqctx.WithClient(ctx, reqctx.Client{IP: c.RealIP(), UserAgent: req.UserAgent()})
 		c.SetRequest(req.WithContext(ctx))
 		return next(c)
@@ -97,26 +114,63 @@ func (t toolError) Error() string { return t.message }
 // get answers GET BaseURL+path (with query) into out, through every
 // middleware the pages' requests pass.
 func (m *mcpCaller) get(ctx context.Context, path string, query url.Values, out any) error {
+	return m.call(ctx, http.MethodGet, path, query, nil, out)
+}
+
+// call sends one request to the REST API in-process as the caller: the
+// body as JSON, the answer (200, or nothing for 204) into out. A refusal is
+// a toolError with the API's message, or every problem of a batch (422).
+func (m *mcpCaller) call(ctx context.Context, method, path string, query url.Values, body, out any) error {
 	target := apispec.BaseURL + path
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}
-	req, err := http.NewRequestWithContext(reqctx.WithPrincipal(ctx, m.p), http.MethodGet, target, nil)
+	var payload io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		payload = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(reqctx.WithPrincipal(ctx, m.p), method, target, payload)
 	if err != nil {
 		return err
 	}
 	req.RequestURI = target // for the request log
 	req.Header.Set(echo.HeaderAccept, echo.MIMEApplicationJSON)
+	if body != nil {
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	}
 	rec := httptest.NewRecorder()
 	m.e.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		var e api.Error
-		if json.Unmarshal(rec.Body.Bytes(), &e) == nil && e.Message != "" {
-			return toolError{fmt.Sprintf("%s (%s)", e.Message, e.Code)}
+	switch rec.Code {
+	case http.StatusNoContent:
+		return nil
+	case http.StatusOK:
+		if out == nil {
+			return nil
 		}
-		return toolError{fmt.Sprintf("the API answered %d", rec.Code)}
+		return json.Unmarshal(rec.Body.Bytes(), out)
+	case http.StatusUnprocessableEntity:
+		var b api.BatchErrors
+		if json.Unmarshal(rec.Body.Bytes(), &b) == nil && len(b.Errors) > 0 {
+			lines := make([]string, 0, len(b.Errors))
+			for _, p := range b.Errors {
+				line := p.Message + " (" + p.Code
+				if p.Field != "" {
+					line += ", " + p.Field
+				}
+				lines = append(lines, line+")")
+			}
+			return toolError{"nothing was saved: " + strings.Join(lines, "; ")}
+		}
 	}
-	return json.Unmarshal(rec.Body.Bytes(), out)
+	var e api.Error
+	if json.Unmarshal(rec.Body.Bytes(), &e) == nil && e.Message != "" {
+		return toolError{fmt.Sprintf("%s (%s)", e.Message, e.Code)}
+	}
+	return toolError{fmt.Sprintf("the API answered %d", rec.Code)}
 }
 
 // budget resolves a tool's budgetId: the one given, else the caller's default.
@@ -223,10 +277,14 @@ type expensesIn struct {
 
 type noIn struct{}
 
-func newMCPServer(m *mcpCaller, cache *mcp.SchemaCache) *mcp.Server {
+func newMCPServer(m *mcpCaller, cache *mcp.SchemaCache, write bool) *mcp.Server {
+	instructions := mcpInstructions + mcpReadOnly
+	if write {
+		instructions = mcpInstructions + mcpWriting
+	}
 	srv := mcp.NewServer(
 		&mcp.Implementation{Name: "factual", Title: "Factual", Version: mcpVersion},
-		&mcp.ServerOptions{Instructions: mcpInstructions, SchemaCache: cache},
+		&mcp.ServerOptions{Instructions: instructions, SchemaCache: cache},
 	)
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: new(false)}
 	tool := func(name, title, description string) *mcp.Tool {
@@ -328,6 +386,9 @@ func newMCPServer(m *mcpCaller, cache *mcp.SchemaCache) *mcp.Server {
 		"The shared expenses with one friend or in one group, newest first: who paid, how it was divided and the caller's side."),
 		answer(m.expenses))
 
+	if write {
+		addWriteTools(srv, m)
+	}
 	return srv
 }
 

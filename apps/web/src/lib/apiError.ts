@@ -33,6 +33,9 @@ const messages: Record<string, string> = {
   encryption_key_missing:
     '伺服器尚未設定 FACTUAL_ENCRYPTION_KEY，無法儲存用戶端密鑰',
   link_invalid: '連結無效、已經用過或過期了，請向對方要一條新的',
+  oauth_off: '這個伺服器沒有開啟 OAuth 連線',
+  oauth_client_unknown: '找不到這個應用程式的登記，請回到 Claude 重新連線',
+  oauth_redirect_mismatch: '授權後要回去的網址和應用程式登記的不一樣，已拒絕',
   own_role: '不能改自己的角色',
   own_access: '不能停用自己',
   last_admin: '至少要留一位啟用中的管理員',

@@ -75,6 +75,10 @@ paths:
     $ref: './auth.yaml#/paths/tokens'
   /me/tokens/batch:
     $ref: './auth.yaml#/paths/tokensBatch'
+  /oauth/authorize/check:
+    $ref: './auth.yaml#/paths/oauthCheck'
+  /oauth/authorize:
+    $ref: './auth.yaml#/paths/oauthAuthorize'
 
   /budgets:
     $ref: './budgets.yaml#/paths/budgets'

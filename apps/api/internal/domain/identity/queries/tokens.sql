@@ -1,15 +1,18 @@
 -- name: ListAccessTokens :many
-select id, name, created_at, last_used_at
-  from access_tokens
- where user_id = $1
- order by created_at desc, id;
+select t.id, t.name, t.created_at, t.last_used_at, t.can_write, t.client_id,
+       c.redirect_uris as client_redirect_uris
+  from access_tokens t
+  left join oauth_clients c on c.id = t.client_id
+ where t.user_id = $1
+   and (t.refresh_expires_at is null or t.refresh_expires_at > now())
+ order by t.created_at desc, t.id;
 
 -- name: CreateAccessToken :exec
-insert into access_tokens (id, user_id, name, token_hash, created_at)
-values ($1, $2, $3, $4, $5);
+insert into access_tokens (id, user_id, name, token_hash, created_at, can_write)
+values ($1, $2, $3, $4, $5, $6);
 
--- name: RenameAccessToken :execrows
-update access_tokens set name = $3 where id = $1 and user_id = $2;
+-- name: UpdateAccessToken :execrows
+update access_tokens set name = $3, can_write = $4 where id = $1 and user_id = $2;
 
 -- name: DeleteAccessToken :execrows
 delete from access_tokens where id = $1 and user_id = $2;
@@ -21,6 +24,8 @@ select exists (select 1 from access_tokens where id = $1)::boolean;
 select t.id,
        t.user_id,
        t.last_used_at,
+       t.can_write,
+       t.expires_at,
        coalesce(u.username, '')::text       as username,
        u.display_name,
        u.role,
@@ -32,3 +37,59 @@ select t.id,
 
 -- name: TouchAccessToken :exec
 update access_tokens set last_used_at = $2 where id = $1;
+
+-- ---------- OAuth (ADR-186)
+
+-- name: CreateOAuthClient :exec
+insert into oauth_clients (id, name, redirect_uris, secret_hash, created_at)
+values ($1, $2, $3, $4, $5);
+
+-- name: GetOAuthClient :one
+select id, name, redirect_uris, secret_hash, created_at
+  from oauth_clients
+ where id = $1;
+
+-- name: CreateOAuthCode :exec
+insert into oauth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, can_write, expires_at)
+values ($1, $2, $3, $4, $5, $6, $7);
+
+-- name: TakeOAuthCode :one
+delete from oauth_codes where code_hash = $1
+returning client_id, user_id, redirect_uri, code_challenge, can_write, expires_at;
+
+-- name: CreateOAuthGrant :exec
+insert into access_tokens (id, user_id, name, token_hash, created_at, can_write,
+                           client_id, expires_at, refresh_hash, refresh_expires_at)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10);
+
+-- name: GetOAuthGrantByRefresh :one
+select t.id, t.user_id, t.client_id, t.can_write, t.refresh_expires_at,
+       coalesce(u.username, '')::text       as username,
+       (u.disabled_at is not null)::boolean as disabled
+  from access_tokens t
+  join users u on u.id = t.user_id
+ where t.refresh_hash = $1;
+
+-- name: RenewOAuthGrant :execrows
+update access_tokens
+   set token_hash = $3, expires_at = $4, refresh_hash = $5, refresh_expires_at = $6
+ where id = $1 and refresh_hash = $2;
+
+-- name: RevokeOAuthToken :execrows
+delete from access_tokens
+ where client_id = $1 and (token_hash = $2 or refresh_hash = $2);
+
+-- Codes past their ten minutes, authorizations whose refresh token ran out,
+-- and clients registered a day ago that were never allowed.
+
+-- name: PruneOAuthCodes :exec
+delete from oauth_codes where expires_at < $1;
+
+-- name: PruneOAuthGrants :exec
+delete from access_tokens where refresh_expires_at < $1;
+
+-- name: PruneOAuthClients :exec
+delete from oauth_clients c
+ where c.created_at < $1
+   and not exists (select 1 from access_tokens t where t.client_id = c.id)
+   and not exists (select 1 from oauth_codes o where o.client_id = c.id);

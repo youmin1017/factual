@@ -74,6 +74,9 @@ func run() error {
 		slog.Warn("FACTUAL_ENCRYPTION_KEY is not set: OIDC login is unavailable")
 	}
 	identitySvc := identity.New(pool, cfg.Auth, identity.NewOIDC(pool, box, cfg.PublicURL))
+	// OAuth for the Claude connector (ADR-186): the instance is its own
+	// authorization server at its public origin.
+	identitySvc.SetIssuer(cfg.PublicURL)
 
 	created, err := identitySvc.EnsureBootstrapAdmin(startCtx)
 	if err != nil {

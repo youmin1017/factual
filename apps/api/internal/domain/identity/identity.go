@@ -22,6 +22,8 @@ type Service struct {
 	cfg  config.Auth
 	now  func() time.Time
 	oidc *OIDC
+	// issuer turns OAuth on (SetIssuer, oauth.go); "" keeps it off.
+	issuer string
 }
 
 // New builds the service on the app database. oidc may be nil: OIDC login is
