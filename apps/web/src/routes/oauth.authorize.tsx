@@ -124,7 +124,9 @@ function ConsentPage() {
                   想用你的帳號{' '}
                   <span className="font-medium">
                     {me?.displayName}
-                    {me?.username ? `（@${me.username}）` : ''}
+                    {me?.username && me.username !== me.displayName
+                      ? `（@${me.username}）`
+                      : ''}
                   </span>{' '}
                   讀取你的帳本：預算、帳戶、交易、排程、目標和分帳。
                 </p>
