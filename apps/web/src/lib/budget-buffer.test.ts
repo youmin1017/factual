@@ -5,6 +5,7 @@ import {
   changeCount,
   createCategory,
   emptyBuffer,
+  lineStatuses,
   moveCategory,
   overlay,
   rebaseBuffer,
@@ -264,6 +265,59 @@ assert.deepEqual(batchOf(b, saved).deleteCategories, [])
     labels: ['車'],
   })
   assert.deepEqual(l.categories.find((c) => c.id === 'copy')?.labels, ['車'])
+}
+
+// Lines with changes waiting are marked: + new, ~ changed (the category, its
+// base or an allocation); saving or taking a change back clears the mark.
+{
+  const known = [
+    category('food', '餐飲', null, 0),
+    category('gas', '加油', null, 1),
+  ]
+  let l = emptyBuffer(known)
+  assert.equal(lineStatuses(l, known).size, 0, 'nothing changed')
+  l = createCategory(l, 'new', { parentId: null, name: '新', kind: 'expense' })
+  assert.equal(lineStatuses(l, known).get('new'), 'new')
+  assert.equal(lineStatuses(l, known).has('food'), false, 'others untouched')
+  l = setAllocations(
+    l,
+    '2026-01',
+    [{ categoryId: 'new', amount: 100 }],
+    () => 0,
+  )
+  assert.equal(lineStatuses(l, known).get('new'), 'new', 'still new')
+  l = setAllocations(
+    l,
+    '2026-01',
+    [{ categoryId: 'food', amount: 500 }],
+    () => 0,
+  )
+  assert.equal(lineStatuses(l, known).get('food'), 'changed', 'allocation')
+  l = setAllocations(l, '2026-01', [{ categoryId: 'food', amount: 0 }], () => 0)
+  assert.equal(lineStatuses(l, known).has('food'), false, 'taken back')
+  l = setBase(l, 'gas', 300)
+  assert.equal(lineStatuses(l, known).get('gas'), 'changed', 'base')
+  l = updateCategory(l, 'gas', { name: '油錢' })
+  assert.equal(lineStatuses(l, known).get('gas'), 'changed', 'renamed')
+  // A new line renumbers its siblings: they are not marked; a line moved
+  // past its neighbours is.
+  const three = [
+    category('a', 'A', null, 0),
+    category('b', 'B', null, 5),
+    category('c', 'C', null, 9),
+  ]
+  let m = createCategory(emptyBuffer(three), 'n', {
+    parentId: null,
+    name: 'N',
+    kind: 'expense',
+    index: 1,
+  })
+  assert.deepEqual([...lineStatuses(m, three)], [['n', 'new']])
+  m = moveCategory(emptyBuffer(three), 'a', null, 2)
+  assert.deepEqual([...lineStatuses(m, three).keys()], ['a'])
+  // After :w the saved categories are what the buffer has: no marks.
+  const fresh = l.categories
+  assert.equal(lineStatuses(emptyBuffer(fresh), fresh).size, 0, 'saved')
 }
 
 console.log('budget-buffer: ok')

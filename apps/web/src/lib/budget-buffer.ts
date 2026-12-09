@@ -337,6 +337,84 @@ export function changeCount(
 }
 
 /**
+ * The saved categories that moved: to another parent, or among their
+ * siblings so that both neighbours (saved ones, in order) differ. Siblings
+ * renumbered around a line added or moved keep a neighbour, and are not
+ * marked though their order numbers changed.
+ */
+function movedCategories(
+  now: Array<Category>,
+  saved: Array<Category>,
+): Set<string> {
+  const known = new Set(saved.map((c) => c.id))
+  const neighbours = (list: Array<Category>) => {
+    const out = new Map<
+      string,
+      { parent: string | null; prev: string; next: string }
+    >()
+    const groups = new Map<string, Array<Category>>()
+    for (const c of list) {
+      if (!known.has(c.id) || c.isSystem) continue
+      const key = `${c.kind}|${c.parentId ?? ''}`
+      groups.set(key, [...(groups.get(key) ?? []), c])
+    }
+    for (const group of groups.values()) {
+      const sorted = group.toSorted((a, b) => a.sortOrder - b.sortOrder)
+      sorted.forEach((c, i) =>
+        out.set(c.id, {
+          parent: c.parentId ?? null,
+          prev: sorted[i - 1]?.id ?? '',
+          next: sorted[i + 1]?.id ?? '',
+        }),
+      )
+    }
+    return out
+  }
+  const before = neighbours(saved)
+  const after = neighbours(now)
+  const out = new Set<string>()
+  for (const [id, a] of after) {
+    const b = before.get(id)
+    if (!b) continue
+    if (a.parent !== b.parent || (a.prev !== b.prev && a.next !== b.next))
+      out.add(id)
+  }
+  return out
+}
+
+/** A line with changes waiting for :w: a new category, or one changed. */
+export type LineStatus = 'new' | 'changed'
+
+/**
+ * Which categories have changes waiting for :w, shown beside their lines as
+ * the other grids show theirs (+ new, ~ changed): the category itself, its
+ * base, or an allocation of it in any month. Deleted ones are not lines.
+ */
+export function lineStatuses(
+  buffer: BudgetBuffer,
+  saved: Array<Category>,
+): Map<string, LineStatus> {
+  const byId = new Map(saved.map((c) => [c.id, c]))
+  const out = new Map<string, LineStatus>()
+  const moved = movedCategories(buffer.categories, saved)
+  for (const c of buffer.categories) {
+    if (c.isSystem) continue
+    const s = byId.get(c.id)
+    if (!s) out.set(c.id, 'new')
+    else if (
+      categoryChanged({ ...c, sortOrder: s.sortOrder }, s) ||
+      moved.has(c.id) ||
+      (c.budgetBase ?? null) !== (s.budgetBase ?? null)
+    )
+      out.set(c.id, 'changed')
+  }
+  for (const a of Object.values(buffer.allocations))
+    if (a.to !== a.from && !out.has(a.categoryId))
+      out.set(a.categoryId, 'changed')
+  return out
+}
+
+/**
  * The buffer after `sent` was saved while the page went on to `now` (each
  * change saved as it is made, ADR-155): the changes made since, over what
  * the server now has (`fresh`). An allocation saved counts from what was
