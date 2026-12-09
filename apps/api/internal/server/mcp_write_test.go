@@ -225,3 +225,102 @@ func friendBalance(t *testing.T, b *browser, id uuid.UUID) int64 {
 	t.Fatalf("friend %s not listed", id)
 	return 0
 }
+
+func TestMCPSchedules(t *testing.T) {
+	hs := newHarness(t)
+	srv := newTestServer(t, hs)
+	admin := hs.browser().mustLogin(adminName, adminPassword)
+	f := newLedgerFixture(t, admin)
+	_, token := newToken(t, admin, "Claude Code", true)
+	s, err := connect(t, srv, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if names := toolNames(t, s); !slices.Contains(names, "save_schedule") || !slices.Contains(names, "post_occurrence") {
+		t.Fatalf("tools %v", names)
+	}
+
+	type saved struct {
+		Posted   int         `json:"postedNow"`
+		Schedule scheduleOut `json:"schedule"`
+	}
+	// A new monthly bill, by names; nothing is due yet.
+	var got saved
+	call(t, s, "save_schedule", map[string]any{
+		"rule": "FREQ=MONTHLY;BYMONTHDAY=25", "start": "2026-12-01", "account": "台新",
+		"payee": "房東", "category": "飲食", "amount": -15000, "note": "房租",
+	}, &got)
+	sc := got.Schedule
+	if got.Posted != 0 || sc.Account != "台新" || sc.Category != "飲食" || sc.Amount != -15000 ||
+		sc.Next != "2026-12-25" || sc.BudgetMode != "full" || sc.HolidayShift != "none" {
+		t.Fatalf("made %+v", got)
+	}
+
+	// Refused: a rule the page could not read, no category on a budget
+	// account, an unknown account.
+	for _, tc := range []struct {
+		args map[string]any
+		want string
+	}{
+		{map[string]any{"rule": "FREQ=HOURLY", "account": "台新", "amount": -1, "category": "飲食"}, "FREQ"},
+		{map[string]any{"rule": "FREQ=MONTHLY;BYHOUR=9", "account": "台新", "amount": -1, "category": "飲食"}, "BYHOUR"},
+		{map[string]any{"rule": "FREQ=MONTHLY;BYMONTHDAY=5", "account": "台新", "amount": -1}, "category"},
+		{map[string]any{"rule": "FREQ=MONTHLY;BYMONTHDAY=5", "account": "郵局", "amount": -1, "category": "飲食"}, "list_accounts"},
+		{map[string]any{"account": "台新", "amount": -1}, "rule"},
+	} {
+		if text, isErr := callText(t, s, "save_schedule", tc.args); !isErr || !strings.Contains(text, tc.want) {
+			t.Errorf("%v: %q", tc.args, text)
+		}
+	}
+
+	// Changing it keeps what is left out; a transfer drops payee and category.
+	call(t, s, "save_schedule", map[string]any{
+		"id": sc.ID.String(), "amount": -16000, "holidayShift": "next", "rule": "FREQ=MONTHLY;BYMONTHDAY=-1",
+	}, &got)
+	if got.Schedule.Amount != -16000 || got.Schedule.Payee != "房東" || got.Schedule.Note != "房租" ||
+		got.Schedule.Rule != "FREQ=MONTHLY;BYMONTHDAY=-1" || got.Schedule.HolidayShift != "next" {
+		t.Fatalf("changed %+v", got.Schedule)
+	}
+	var transfer saved
+	call(t, s, "save_schedule", map[string]any{
+		"rule": "FREQ=MONTHLY;BYMONTHDAY=10", "start": "2026-12-01", "account": "台新", "transferTo": "玉山卡", "amount": -3000,
+	}, &transfer)
+	if transfer.Schedule.TransferTo != "玉山卡" || transfer.Schedule.Category != "" {
+		t.Fatalf("transfer %+v", transfer.Schedule)
+	}
+
+	// Skipping one, and posting the next one now.
+	var skipped map[string]any
+	call(t, s, "skip_occurrence", map[string]any{"id": transfer.Schedule.ID.String(), "occurrence": "2026-12-10"}, &skipped)
+	var list struct {
+		Schedules []scheduleOut `json:"schedules"`
+	}
+	call(t, s, "list_schedules", nil, &list)
+	i := slices.IndexFunc(list.Schedules, func(x scheduleOut) bool { return x.ID == transfer.Schedule.ID })
+	if i < 0 || !slices.Contains(list.Schedules[i].Skips, "2026-12-10") || list.Schedules[i].Next != "2027-01-10" {
+		t.Fatalf("after skipping %+v", list.Schedules)
+	}
+	before := balanceOf(t, admin, f.budget, f.card.Id)
+	var posted struct {
+		TransactionID string `json:"transactionId"`
+	}
+	call(t, s, "post_occurrence", map[string]any{"id": transfer.Schedule.ID.String(), "occurrence": "2027-01-10"}, &posted)
+	if posted.TransactionID == "" || balanceOf(t, admin, f.budget, f.card.Id) != before+3000 {
+		t.Fatalf("posted %+v", posted)
+	}
+
+	// Deleting: unknown ids are refused, then both go.
+	if text, isErr := callText(t, s, "delete_schedules", map[string]any{"ids": []string{uuid.NewString()}}); !isErr {
+		t.Fatalf("deleting an unknown schedule: %q", text)
+	}
+	var deleted struct {
+		Deleted int `json:"deleted"`
+	}
+	call(t, s, "delete_schedules", map[string]any{"ids": []string{sc.ID.String(), transfer.Schedule.ID.String()}}, &deleted)
+	list.Schedules = nil
+	call(t, s, "list_schedules", nil, &list)
+	if deleted.Deleted != 2 || len(list.Schedules) != 0 {
+		t.Fatalf("after deleting %+v", list.Schedules)
+	}
+}

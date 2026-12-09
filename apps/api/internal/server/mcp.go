@@ -43,7 +43,7 @@ const mcpInstructions = `Factual is a self-hosted envelope budget: income goes t
 
 const mcpReadOnly = ` This token only reads; nothing can be changed through it (its owner can allow writing on the Claude 連線 settings page).`
 
-const mcpWriting = ` Writing tools change the budget at once, as the pages' own save does, and cannot be undone from here: before recording, allocating or deleting, say what will be done and, when anything was guessed (an account, a category, an amount), ask first. Names of accounts, categories (paths as 飲食/外食), payees, friends and groups are matched as list_accounts, list_categories and get_splitting give them.`
+const mcpWriting = ` Writing tools change the budget at once, as the pages' own save does, and cannot be undone from here: before recording, allocating or deleting, say what will be done and, when anything was guessed (an account, a category, an amount), ask first. Names of accounts, categories (paths as 飲食/外食), payees, friends and groups are matched as list_accounts, list_categories and get_splitting give them. A schedule's rule is an RRULE; a new schedule whose start is in the past posts what is due at once.`
 
 type writeKey struct{}
 
@@ -322,15 +322,8 @@ func newMCPServer(m *mcpCaller, cache *mcp.SchemaCache, write bool) *mcp.Server 
 		answer(m.register))
 
 	mcp.AddTool(srv, tool("list_schedules", "Schedules",
-		"A budget's schedules (recurring transactions and bills): rule, next date, amount, accounts and categories."),
-		answer(func(ctx context.Context, in budgetIn) (any, error) {
-			b, err := m.budget(ctx, in.BudgetID)
-			if err != nil {
-				return nil, err
-			}
-			var out json.RawMessage
-			return out, m.get(ctx, "/budgets/"+b.Id.String()+"/schedules", nil, &out)
-		}))
+		"A budget's schedules (recurring transactions and bills): id, rule (an RRULE), start, next date, account, payee, category or transfer, amount, whether it is paused or kept by an account's settings, and skipped occurrences."),
+		answer(m.schedules))
 
 	mcp.AddTool(srv, tool("list_upcoming", "Upcoming transactions",
 		"What the schedules will post from today until a date (30 days by default), with account and category names."),

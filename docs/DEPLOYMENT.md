@@ -50,7 +50,7 @@ App 用 `X-Forwarded-For` 中最後一個不是內網位址的項目當作用戶
 
 ### 連到 Claude（MCP）
 
-本站在 `<FACTUAL_PUBLIC_URL>/api/mcp` 提供 MCP 伺服器（streamable HTTP），讓 Claude 讀取預算：每月的資金池和預算（含可動用）、帳戶、類別、明細、排程、信用卡帳單、貸款、目標和分帳。允許記帳的連線還能新增、修改、刪除交易，分配和移動預算，以及記分帳。
+本站在 `<FACTUAL_PUBLIC_URL>/api/mcp` 提供 MCP 伺服器（streamable HTTP），讓 Claude 讀取預算：每月的資金池和預算（含可動用）、帳戶、類別、明細、排程、信用卡帳單、貸款、目標和分帳。允許記帳的連線還能新增、修改、刪除交易，分配和移動預算，新增、修改、刪除排程（也能跳過或提前入帳某一期），以及記分帳。
 
 **claude.ai、Claude 桌面和手機 App**：在 Claude 的「連接器」新增自訂連接器，網址填 `https://money.example.com/api/mcp`，不用填 client ID 或 secret。「OAuth 用戶端」選「Claude 的 OAuth 用戶端（CIMD）」：Claude 用 claude.ai 上的說明文件證明自己是 Claude，授權頁會顯示「已由 claude.ai 確認身分」。本站不提供自動註冊（DCR），選它會連不上。之後 Claude 把瀏覽器帶到本站的授權頁 `/oauth/authorize`：先登入，再按「允許」（可以取消勾選「允許記帳」，只讓它讀取）。這要靠 OAuth，所以：
 

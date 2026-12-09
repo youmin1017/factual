@@ -55,7 +55,8 @@ function ConnectorPage() {
           title="Claude 連線"
           hint={
             <>
-              讓 Claude 讀取你的帳本，也可以幫你記帳、分配預算和記分帳（MCP）。
+              讓 Claude
+              讀取你的帳本，也可以幫你記帳、分配預算、管理排程和記分帳（MCP）。
               claude.ai 和 Claude App
               連線時會帶你到授權頁，允許後就出現在下面；Claude Code
               可以直接連線授權，也可以用這裡建立的權杖。
