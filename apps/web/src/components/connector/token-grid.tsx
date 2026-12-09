@@ -40,7 +40,7 @@ import { useKeyFeed } from '../register/use-key-feed'
 import type { AccessToken, TokenColumn, TokenLine } from '#/lib/connector'
 import type { Key, Keymap } from '#/lib/keymap'
 
-// The Claude 連線 page's grid (ADR-190): the caller's tokens and OAuth
+// The MCP 連線 page's grid (ADR-190): the caller's tokens and OAuth
 // connections, edited as every list is (ADR-116): `o` makes a token, `i`
 // renames, `x` lets it write or only read, `dd` revokes at :w; standard
 // mode (ADR-155) ticks, clicks and saves as it goes. Saved through
@@ -341,8 +341,8 @@ export function TokenGrid({
     setCursor((c) => ({ ...c, row: clamp(c.row, next.length) }))
     if (mark.size === 0) return say(`已取消新增 ${gone.size} 個`)
     tell(
-      `${mark.size} 個會在 :w 時撤銷，用它連線的 Claude 就不能再讀寫；再 dd 取消`,
-      `已撤銷 ${mark.size} 個，用它連線的 Claude 就不能再讀寫`,
+      `${mark.size} 個會在 :w 時撤銷，用它連線的工具就不能再讀寫；再 dd 取消`,
+      `已撤銷 ${mark.size} 個，用它連線的工具就不能再讀寫`,
     )
   }
 
@@ -372,7 +372,7 @@ export function TokenGrid({
     if (!token)
       return say(
         isOAuthLine(line)
-          ? '連線是從 Claude 授權的，沒有權杖可以複製'
+          ? '連線是用 OAuth 授權的，沒有權杖可以複製'
           : '權杖只在建立時顯示一次；需要的話新增一個',
         'error',
       )
@@ -412,8 +412,8 @@ export function TokenGrid({
     if (c === 'kind')
       return say(
         line && isOAuthLine(line)
-          ? '這是從 Claude 授權的連線'
-          : '權杖是自己建立、貼到 Claude Code 用的',
+          ? '這是用 OAuth 授權的連線'
+          : '權杖是自己建立、填到 MCP 工具裡用的',
       )
     say('建立和使用的日期是記錄下來的，不能修改')
   }
@@ -1165,8 +1165,8 @@ export function TokenGrid({
 
                 {lines.length === 0 && (
                   <p className="px-4 py-6 text-sm text-muted-foreground">
-                    還沒有權杖或連線。從 claude.ai 連線後會出現在這裡；要給
-                    Claude Code 用的權杖，
+                    還沒有權杖或連線。用 OAuth
+                    連線的工具允許後會出現在這裡；要用權杖連線的，
                     {standard ? (
                       '按「新增權杖」'
                     ) : (

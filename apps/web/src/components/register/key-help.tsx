@@ -867,7 +867,7 @@ export const goalStandard: Array<Entry> = [
   ['右鍵', '標記達成、封存、冷靜期、打開連結'],
 ]
 
-/** The Claude 連線 page (ADR-190): tokens and connections. */
+/** The MCP 連線 page (ADR-190): tokens and connections. */
 export const connectorKeys: Array<KeyGroup> = [
   {
     title: '移動',
@@ -883,7 +883,7 @@ export const connectorKeys: Array<KeyGroup> = [
     entries: [
       [
         'o O',
-        '新增一個給 Claude Code 用的權杖：填名稱，:w 後產生，連線指令自動複製（權杖只顯示這一次）',
+        '新增一個權杖：填名稱，:w 後產生，Claude Code 的連線指令自動複製（權杖只顯示這一次）',
       ],
       ['i c Enter', '改名稱；在「可以記帳」上按 Enter 是切換'],
       ['x', '允許記帳或改成只能讀取（新的權杖預設可以記帳）'],
@@ -906,7 +906,7 @@ export const connectorKeys: Array<KeyGroup> = [
   },
 ]
 
-/** What the Claude 連線 page adds in standard mode. */
+/** What the MCP 連線 page adds in standard mode. */
 export const connectorStandard: Array<Entry> = [
   ['點名稱', '改名稱'],
   ['點「可以記帳」', '切換成只能讀取，再點一次允許記帳'],
@@ -973,7 +973,7 @@ const paneNames: Record<Pane, string> = {
   accounts: '帳戶',
   providers: '第三方登入',
   users: '使用者',
-  connector: 'Claude 連線',
+  connector: 'MCP 連線',
   main: '其他頁面',
 }
 

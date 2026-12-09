@@ -14,7 +14,7 @@ import {
   tokenStatus,
 } from './connector.ts'
 
-// Tokens and connections (ADR-184..190): lines of the Claude 連線 page.
+// Tokens and connections (ADR-184..190): lines of the MCP 連線 page.
 {
   const saved = tokenLines([
     {

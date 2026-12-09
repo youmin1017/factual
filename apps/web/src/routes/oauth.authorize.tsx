@@ -141,7 +141,8 @@ function ConsentPage() {
               允許後會回到{' '}
               <span className="font-mono font-medium">{info.redirectHost}</span>
               <span className="mt-1 block text-xs text-muted-foreground">
-                只有在你剛從 Claude 按下連線時才允許；不認得這個網址就拒絕。
+                允許後，它會透過 MCP
+                以你的身分使用帳本，看得到的和你在網頁上一樣；不認得這個網址就拒絕。
               </span>
             </p>
             <div className="mt-4 flex items-start gap-2">
@@ -182,7 +183,7 @@ function ConsentPage() {
               </Button>
             </div>
             <p className="mt-4 text-xs leading-5 text-muted-foreground">
-              之後可以在「設定 → Claude 連線」改成只能讀取或撤銷。
+              之後可以在「設定 → MCP 連線」改成只能讀取或撤銷。
             </p>
           </>
         )

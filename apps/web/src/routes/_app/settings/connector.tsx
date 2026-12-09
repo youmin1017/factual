@@ -11,7 +11,7 @@ import { useKeymap, useStandardMode } from '#/lib/preferences'
 import type { AccessToken } from '#/lib/connector'
 
 export const Route = createFileRoute('/_app/settings/connector')({
-  staticData: { crumb: 'Claude 連線', section: '設定', wide: true },
+  staticData: { crumb: 'MCP 連線', section: '設定', wide: true },
   component: ConnectorPage,
 })
 
@@ -21,7 +21,7 @@ async function loadTokens(): Promise<Array<AccessToken>> {
   return data
 }
 
-// The Claude connector (ADR-184..190): how to connect Claude to this site,
+// The MCP connector (ADR-184..190): how to connect an AI tool to this site,
 // and the caller's tokens and connections as a grid.
 function ConnectorPage() {
   const { user } = Route.useRouteContext()
@@ -52,14 +52,13 @@ function ConnectorPage() {
     <div className="flex h-full flex-col gap-4">
       <div className="border-b pb-4">
         <PageTitle
-          title="Claude 連線"
+          title="MCP 連線"
           hint={
             <>
-              讓 Claude
-              讀取你的帳本，也可以幫你記帳、分配預算、管理排程和記分帳（MCP）。
-              claude.ai 和 Claude App
-              連線時會帶你到授權頁，允許後就出現在下面；Claude Code
-              可以直接連線授權，也可以用這裡建立的權杖。
+              讓支援 MCP 的 AI
+              工具讀取你的帳本，也可以幫你記帳、分配預算、管理排程和記分帳。 用
+              OAuth 連線的工具（claude.ai、Claude App、Claude
+              Code）會帶你到授權頁，允許後就出現在下面；其他工具用這裡建立的權杖連線。
               {standard
                 ? '點「可以記帳」切換成只能讀取；改完自動儲存。'
                 : 'x 切換能不能記帳、dd 撤銷，:w 儲存。'}
@@ -77,6 +76,14 @@ function ConnectorPage() {
         </span>
         <span className="text-muted-foreground">Claude Code</span>
         <CopyLine text={mcpCommand(origin)} />
+        <span className="text-muted-foreground">其他工具</span>
+        <span>
+          填上網址，再加標頭{' '}
+          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
+            Authorization: Bearer 權杖
+          </code>
+          ；權杖在下面新增
+        </span>
       </div>
       <TokenGrid
         tokens={tokens.data}

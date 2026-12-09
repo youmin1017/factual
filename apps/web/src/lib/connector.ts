@@ -1,6 +1,6 @@
 import type { Schemas } from './api'
 
-// The Claude 連線 page (ADR-190): the caller's personal access tokens and
+// The MCP 連線 page (ADR-190): the caller's personal access tokens and
 // OAuth authorizations for the Claude connector at /api/mcp (ADR-184..188)
 // as one grid. A token's name is typed, `x` (or the 可以記帳 tick) lets it
 // write or only read (ADR-185), `o` makes a new token and `dd` revokes one
