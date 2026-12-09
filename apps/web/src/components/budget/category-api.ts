@@ -8,6 +8,7 @@ import {
   changeCount,
   createCategory,
   emptyBuffer,
+  lineStatuses,
   moveCategory,
   rebaseBuffer,
   removeCategory,
@@ -17,7 +18,7 @@ import {
 } from '#/lib/budget-buffer'
 import { categoryRefs } from '#/lib/register'
 import type { Category } from '#/lib/budget'
-import type { BudgetBuffer } from '#/lib/budget-buffer'
+import type { BudgetBuffer, LineStatus } from '#/lib/budget-buffer'
 
 type Result = string | null
 
@@ -108,6 +109,8 @@ export interface BudgetEdits {
   setBase: (categoryId: string, amount: number) => Promise<Result>
   /** How many changes wait for :w. */
   dirty: number
+  /** The categories with changes waiting, marked beside their lines. */
+  statuses: Map<string, LineStatus>
   /** Whether the buffer was a draft left by an earlier visit. */
   restored: boolean
   /** Saves the buffer (:w); resolves to a message, an error when `ok` is false. */
@@ -278,6 +281,7 @@ export function useBudgetEdits(
     allocate,
     setBase: changeBase,
     dirty: changeCount(current.buffer, saved),
+    statuses: lineStatuses(current.buffer, saved),
     restored,
     save,
     discard,

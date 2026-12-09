@@ -87,6 +87,7 @@ import {
   unpaste,
 } from './category-tree'
 import type { Category } from '#/lib/budget'
+import type { LineStatus } from '#/lib/budget-buffer'
 import type {
   BudgetLine,
   CategoryNode,
@@ -103,8 +104,13 @@ const ROW_HEIGHT = 32
  * The name column, then allocation, spending and balance for each month;
  * standard mode puts a tick box first (ADR-155).
  */
+/**
+ * The gutter (the line's mark: + new, ~ changed, as in the other grids;
+ * standard mode's tick box beside it), the name column, then allocation,
+ * spending and balance for each month.
+ */
 function template(months: number, tick = false): string {
-  return `${tick ? '2rem ' : ''}minmax(8rem, 1fr) repeat(${months * 3}, minmax(4.5rem, 7rem))`
+  return `${tick ? '3.25rem' : '1.75rem'} minmax(8rem, 1fr) repeat(${months * 3}, minmax(4.5rem, 7rem))`
 }
 
 /** Where a click was, and with which keys held. */
@@ -228,6 +234,7 @@ export function BudgetGrid({
   pool,
   setBase,
   dirty,
+  statuses,
   restored,
   onSave,
   onDiscard,
@@ -260,6 +267,8 @@ export function BudgetGrid({
   setBase: (categoryId: string, amount: number) => Promise<string | null>
   /** How many changes wait for :w (ADR-109). */
   dirty: number
+  /** The categories with changes waiting for :w, marked in the gutter. */
+  statuses: Map<string, LineStatus>
   /** Whether the changes waiting are a draft left by an earlier visit. */
   restored: boolean
   /** Saves every change (:w). */
@@ -2769,7 +2778,12 @@ export function BudgetGrid({
       style={{ gridTemplateColumns: columns, height: ROW_HEIGHT }}
       data-cell-editor
     >
-      {standard && <span />}
+      <span
+        aria-hidden
+        className="flex items-center justify-center font-mono text-xs text-kraft"
+      >
+        +
+      </span>
       <span
         role="gridcell"
         className="relative"
@@ -2783,7 +2797,7 @@ export function BudgetGrid({
       </span>
       <span
         className="flex items-center px-3 text-xs text-muted-foreground"
-        style={{ gridColumn: standard ? '3 / -1' : '2 / -1' }}
+        style={{ gridColumn: '3 / -1' }}
       >
         {standard
           ? 'Enter 儲存並新增下一個 · 點別處儲存 · Esc 放棄'
@@ -2915,7 +2929,7 @@ export function BudgetGrid({
                     className="grid border-b border-rule/50"
                     style={{ gridTemplateColumns: columns, height: ROW_HEIGHT }}
                   >
-                    {standard && <span />}
+                    <span />
                     <span />
                     {months.map((m, i) => (
                       <span
@@ -2937,7 +2951,7 @@ export function BudgetGrid({
                   className="grid"
                   style={{ gridTemplateColumns: columns, height: ROW_HEIGHT }}
                 >
-                  {standard && (
+                  {standard ? (
                     <span
                       role="columnheader"
                       className="flex items-center justify-center"
@@ -2965,6 +2979,8 @@ export function BudgetGrid({
                         tabIndex={-1}
                       />
                     </span>
+                  ) : (
+                    <span />
                   )}
                   <span role="columnheader" className="flex items-center px-3">
                     類別
@@ -2998,6 +3014,7 @@ export function BudgetGrid({
                       editing={editing ? target : null}
                       minorUnits={minorUnits}
                       standard={standard}
+                      status={statuses.get(line.id) ?? null}
                       renamable={renamable(line)}
                       ticked={
                         standard &&
@@ -3212,6 +3229,7 @@ function LineView({
   editing,
   minorUnits,
   standard,
+  status,
   renamable,
   ticked,
   onTick,
@@ -3234,6 +3252,8 @@ function LineView({
   minorUnits: number
   /** Standard mode: a click edits the name or an allocation (ADR-155). */
   standard: boolean
+  /** Changes waiting for :w: marked + (new) or ~ (changed) in the gutter. */
+  status: LineStatus | null
   renamable: boolean
   /** Standard mode's tick box: whether it is ticked; null for none. */
   ticked: boolean | null
@@ -3327,27 +3347,33 @@ function LineView({
           className="pointer-events-none absolute inset-0 border-l-2 border-kraft bg-kraft/15"
         />
       )}
-      {standard && (
-        <span
-          role="gridcell"
-          className="relative z-10 flex items-center justify-center"
-        >
-          {ticked !== null && (
-            <Checkbox
-              aria-label={`勾選「${line.name}」`}
-              checked={ticked}
-              onMouseDown={(e) => {
-                e.preventDefault()
-                e.stopPropagation()
-                if (e.button === 0) onTick(e.shiftKey)
-              }}
-              onClick={(e) => e.preventDefault()}
-              onKeyDown={(e) => e.preventDefault()}
-              tabIndex={-1}
-            />
-          )}
-        </span>
-      )}
+      <span
+        role="gridcell"
+        className="relative z-10 flex items-center justify-center gap-1.5 font-mono text-xs text-kraft"
+        title={
+          status === 'new'
+            ? '新的類別，還沒儲存'
+            : status === 'changed'
+              ? '有變更還沒儲存'
+              : undefined
+        }
+      >
+        {standard && ticked !== null && (
+          <Checkbox
+            aria-label={`勾選「${line.name}」`}
+            checked={ticked}
+            onMouseDown={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+              if (e.button === 0) onTick(e.shiftKey)
+            }}
+            onClick={(e) => e.preventDefault()}
+            onKeyDown={(e) => e.preventDefault()}
+            tabIndex={-1}
+          />
+        )}
+        {status === 'new' ? '+' : status === 'changed' ? '~' : null}
+      </span>
       <span
         role="gridcell"
         className={cn(
@@ -3834,11 +3860,11 @@ function SettingRow({
       )}
       style={{ gridTemplateColumns: columns, height: ROW_HEIGHT }}
     >
-      {standard && <span />}
+      <span />
       <div
         className="relative flex min-w-0 items-stretch"
         style={{
-          gridColumn: standard ? '2 / -1' : '1 / -1',
+          gridColumn: '2 / -1',
           paddingLeft: `${0.75 + line.depth * 1.25}rem`,
         }}
       >

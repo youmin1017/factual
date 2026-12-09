@@ -453,6 +453,7 @@ function BudgetPage() {
         pool={pool}
         setBase={edits.setBase}
         dirty={edits.dirty}
+        statuses={edits.statuses}
         restored={edits.restored}
         onSave={edits.save}
         onDiscard={edits.discard}
