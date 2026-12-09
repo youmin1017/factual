@@ -11,7 +11,7 @@ import { useKeymap, useStandardMode } from '#/lib/preferences'
 import type { AccessToken } from '#/lib/connector'
 
 export const Route = createFileRoute('/_app/settings/connector')({
-  staticData: { crumb: 'MCP 連線', section: '設定', wide: true },
+  staticData: { crumb: 'MCP', section: '設定', wide: true },
   component: ConnectorPage,
 })
 
@@ -52,7 +52,7 @@ function ConnectorPage() {
     <div className="flex h-full flex-col gap-4">
       <div className="border-b pb-4">
         <PageTitle
-          title="MCP 連線"
+          title="MCP"
           hint={
             <>
               讓支援 MCP 的 AI

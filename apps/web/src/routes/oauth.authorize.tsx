@@ -183,7 +183,7 @@ function ConsentPage() {
               </Button>
             </div>
             <p className="mt-4 text-xs leading-5 text-muted-foreground">
-              之後可以在「設定 → MCP 連線」改成只能讀取或撤銷。
+              之後可以在「設定 → MCP」改成只能讀取或撤銷。
             </p>
           </>
         )

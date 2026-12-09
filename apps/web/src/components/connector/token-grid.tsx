@@ -40,7 +40,7 @@ import { useKeyFeed } from '../register/use-key-feed'
 import type { AccessToken, TokenColumn, TokenLine } from '#/lib/connector'
 import type { Key, Keymap } from '#/lib/keymap'
 
-// The MCP 連線 page's grid (ADR-190): the caller's tokens and OAuth
+// The MCP page's grid (ADR-190): the caller's tokens and OAuth
 // connections, edited as every list is (ADR-116): `o` makes a token, `i`
 // renames, `x` lets it write or only read, `dd` revokes at :w; standard
 // mode (ADR-155) ticks, clicks and saves as it goes. Saved through
