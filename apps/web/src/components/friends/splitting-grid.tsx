@@ -3022,6 +3022,9 @@ function PartyLine({
   function memberContent(c: PartyColumn, col: number): React.ReactNode {
     const bad = problem?.field === c && 'text-destructive'
     const owed = inGroup ?? 0
+    const group = row.ref && rows.find((r) => r.id === row.ref?.group)
+    const kept =
+      group && row.ref ? memberLocked(group, row.ref.user, rows) : null
     switch (c) {
       case 'name':
         return (
@@ -3030,6 +3033,14 @@ function PartyLine({
               └
             </span>
             <span className="truncate">{row.name}</span>
+            {kept && (
+              <span title={kept} className="ml-1 flex shrink-0 items-center">
+                <LockIcon
+                  aria-label="有分帳，不能移除"
+                  className="size-3 text-muted-foreground"
+                />
+              </span>
+            )}
             {registered(row) && (
               <span className="ml-2 shrink-0 text-xs text-muted-foreground">
                 有帳號
@@ -3194,9 +3205,9 @@ function PartyLine({
                 <MemberChip
                   key={id}
                   name={memberName(rows, row, id)}
-                  // The lock only while the group is folded: unfolded, each
-                  // member has a line of their own (ADR-193).
-                  locked={fold?.open ? null : memberLocked(row, id, rows)}
+                  // Who expenses keep in the group is shown on their own
+                  // line, unfolded (ADR-193); the picker still says it.
+                  locked={null}
                   comma={i < row.members.length - 1}
                 />
               ))
