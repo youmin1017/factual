@@ -11,6 +11,14 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type OauthClient struct {
+	ID           uuid.UUID
+	Name         string
+	RedirectUris []string
+	SecretHash   []byte
+	CreatedAt    time.Time
+}
+
 type OidcProvider struct {
 	ID           uuid.UUID
 	Code         string

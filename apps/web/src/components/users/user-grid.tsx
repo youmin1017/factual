@@ -5,6 +5,7 @@ import {
   KeyRoundIcon,
   LinkIcon,
   MailIcon,
+  PlugIcon,
   PlusIcon,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
@@ -33,6 +34,7 @@ import {
   deleteBlocked,
   groupOf,
   isLink,
+  isOAuthLine,
   linkUrl,
   lockedReason,
   loginText,
@@ -50,6 +52,7 @@ import {
   settingCommand,
   settingsText,
   toBatch,
+  tokenAccessText,
   tokenBatch,
   tokenChanged,
   tokenLines,
@@ -637,6 +640,21 @@ export function UserGrid({
     }
     setTokenEdits(next)
     return next
+  }
+
+  /** `x` on a token: lets it write, or only read (ADR-185). */
+  function toggleWrite(line: TokenLine) {
+    if (line.deleted)
+      return tell('這個權杖將撤銷；再 dd 取消', '這個權杖將撤銷', 'error')
+    const write = !line.write
+    setTokenEdits((ts) =>
+      ts.map((t) => (t.id === line.id ? { ...t, write } : t)),
+    )
+    const name = line.name.trim() || '新權杖'
+    return tell(
+      `${name}：${tokenAccessText(write)}（:w 儲存）`,
+      `${name}：${tokenAccessText(write)}`,
+    )
   }
 
   /** `yy` on a token: copies the Claude Code command while the token is known. */
@@ -1269,7 +1287,7 @@ export function UserGrid({
           [
             madeTokens.length ? `${madeTokens.length} 個新權杖` : '',
             revoked ? `撤銷 ${revoked} 個權杖` : '',
-            tokenSending.length - madeTokens.length - revoked ? '權杖名稱' : '',
+            tokenSending.length - madeTokens.length - revoked ? '權杖設定' : '',
           ]
             .filter(Boolean)
             .join('、'),
@@ -1539,6 +1557,8 @@ export function UserGrid({
       case 'x':
         return done(() => {
           if (visual) setMode('normal')
+          if (!visual && ownLine?.kind === 'token')
+            return toggleWrite(ownLine.token)
           toggleActive(range)
         })
     }
@@ -2003,11 +2023,20 @@ export function UserGrid({
                 改名稱{keys('i', 'Enter')}
               </ContextMenuItem>
               <ContextMenuItem
-                disabled={!secrets.has(l.token.id)}
-                onSelect={act(() => copyToken(l.token))}
+                disabled={l.token.deleted}
+                onSelect={act(() => toggleWrite(l.token))}
               >
-                複製 Claude Code 連線指令{keys('yy')}
+                {l.token.write ? '改成只能讀取' : '允許記帳'}
+                {keys('x')}
               </ContextMenuItem>
+              {!isOAuthLine(l.token) && (
+                <ContextMenuItem
+                  disabled={!secrets.has(l.token.id)}
+                  onSelect={act(() => copyToken(l.token))}
+                >
+                  複製 Claude Code 連線指令{keys('yy')}
+                </ContextMenuItem>
+              )}
               <ContextMenuItem
                 variant={l.token.deleted ? 'default' : 'destructive'}
                 onSelect={act(() => deleteOwn(l))}
@@ -2182,7 +2211,7 @@ export function UserGrid({
             </button>
             {revoking > 0
               ? `${revoking} 個將撤銷${standard ? '' : '（:w 儲存）'}`
-              : '讓 Claude 讀取這裡的預算（MCP 連線用）'}
+              : '讓 Claude 讀取預算、幫你記帳（MCP 連線用）'}
           </span>
         ) : l.group === 'password' ? (
           <span className="text-muted-foreground">
@@ -2215,11 +2244,46 @@ export function UserGrid({
     } else if (l.kind === 'token') {
       const t = l.token
       const secret = secrets.get(t.id)
+      const oauth = isOAuthLine(t)
       label = (
         <span className="flex items-center gap-1.5 text-foreground">
-          <KeyRoundIcon className="size-3.5 text-muted-foreground" />
-          權杖
+          {oauth ? (
+            <PlugIcon className="size-3.5 text-muted-foreground" />
+          ) : (
+            <KeyRoundIcon className="size-3.5 text-muted-foreground" />
+          )}
+          {oauth ? '連線' : '權杖'}
         </span>
+      )
+      // What it may do, a switch for the mouse as `x` is for the keys.
+      const access = (
+        <button
+          type="button"
+          title={t.write ? '按一下改成只能讀取' : '按一下允許記帳'}
+          className={cn(
+            'inline-flex shrink-0 items-center rounded border px-1.5 text-xs hover:bg-accent',
+            t.write
+              ? 'border-kraft/60 text-kraft'
+              : 'border-rule text-muted-foreground',
+          )}
+          onMouseDown={(e) => {
+            e.stopPropagation()
+            e.preventDefault()
+            if (e.button !== 0 || !finishEditing()) return
+            setCursor((c) => ({
+              ...c,
+              row: Math.max(
+                0,
+                rows.findIndex((r) => r.id === me),
+              ),
+            }))
+            setSub(li)
+            gridRef.current?.focus({ preventScroll: true })
+            toggleWrite(t)
+          }}
+        >
+          {tokenAccessText(t.write)}
+        </button>
       )
       value = t.deleted ? (
         <span className="flex min-w-0 items-center gap-2">
@@ -2235,6 +2299,7 @@ export function UserGrid({
           <span className="shrink-0">
             {t.name || <span className="text-muted-foreground/60">名稱</span>}
           </span>
+          {access}
           {secret ? (
             <>
               <code className="min-w-0 truncate font-mono text-xs">

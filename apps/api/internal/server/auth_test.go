@@ -49,6 +49,7 @@ type harness struct {
 	pool     *pgxpool.Pool
 	ledger   *ledger.Service
 	calendar *calendar.Service
+	identity *identity.Service
 }
 
 func newHarness(t *testing.T) *harness {
@@ -80,7 +81,7 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &harness{t: t, h: e, pool: pool, ledger: led, calendar: cal}
+	return &harness{t: t, h: e, pool: pool, ledger: led, calendar: cal, identity: svc}
 }
 
 // addUser inserts a user who can log in with password.

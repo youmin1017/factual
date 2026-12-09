@@ -50,15 +50,21 @@ App 用 `X-Forwarded-For` 中最後一個不是內網位址的項目當作用戶
 
 ### 連到 Claude（MCP）
 
-本站在 `<FACTUAL_PUBLIC_URL>/api/mcp` 提供 MCP 伺服器（streamable HTTP），讓 Claude 讀取預算：每月的資金池和預算（含可動用）、帳戶、類別、明細、排程、信用卡帳單、貸款、目標和分帳。目前只能讀取，不會改到任何資料。
+本站在 `<FACTUAL_PUBLIC_URL>/api/mcp` 提供 MCP 伺服器（streamable HTTP），讓 Claude 讀取預算：每月的資金池和預算（含可動用）、帳戶、類別、明細、排程、信用卡帳單、貸款、目標和分帳。允許記帳的連線還能新增、修改、刪除交易，分配和移動預算，以及記分帳。
 
-每個人在「設定 → 使用者」自己那一列底下的「存取權杖」建立權杖（`fct_` 開頭，只會顯示一次，並自動複製 Claude Code 的連線指令），例如：
+**claude.ai、Claude 桌面和手機 App**：在 Claude 的「連接器」新增自訂連接器，網址填 `https://money.example.com/api/mcp`，不用填 client ID 或 secret。Claude 會自己登記，並把瀏覽器帶到本站的授權頁 `/oauth/authorize`：先登入，再按「允許」（可以取消勾選「也允許記帳」，只讓它讀取）。這要靠 OAuth，所以：
+
+- `FACTUAL_PUBLIC_URL` 必須正是 Claude 連進來的那個 https 網址：授權伺服器的 issuer 和 MCP 的 resource 都由它決定，不一致時 Claude 會拒絕連線。
+- 反向代理要把 `/.well-known/oauth-protected-resource`、`/.well-known/oauth-authorization-server` 和 `/api/oauth/*` 也轉給 App（上面的設定是整個網站都轉，已經涵蓋）。
+- 站台必須能從網際網路連到：claude.ai 是從 Anthropic 的伺服器連過來，只在內網的站台只能用下面的 Claude Code。
+
+**Claude Code**：一樣可以直接 `claude mcp add --transport http factual https://money.example.com/api/mcp`，第一次使用時會開瀏覽器授權。也可以在「設定 → 使用者」自己那一列底下的「存取權杖」建立權杖（`fct_` 開頭，只會顯示一次，並自動複製連線指令），例如：
 
 ```
 claude mcp add --transport http factual https://money.example.com/api/mcp --header "Authorization: Bearer fct_…"
 ```
 
-權杖代表建立它的人，只在 `/api/mcp` 有效，看得到的和他在網頁上看得到的一樣；不用了就在同一個地方撤銷。停用的使用者，權杖也一起失效。反向代理要把 `Authorization` 標頭原樣轉給 App（Caddy 和上面的 nginx 設定都會）。claude.ai 和手機 App 的 connector 要等之後支援 OAuth 才能用。
+權杖和授權都代表建立它的人，只在 `/api/mcp` 有效，看得到的和他在網頁上看得到的一樣；新權杖預設「可以記帳」，在權杖那一行按 `x`（標準模式點「可以記帳」）可改成「只能讀取」。用 OAuth 連進來的會以「連線」列在同一個地方，同樣可以改成只能讀取或撤銷。停用的使用者，權杖和授權也一起失效。反向代理要把 `Authorization` 標頭原樣轉給 App（Caddy 和上面的 nginx 設定都會）。
 
 ## 環境變數
 
@@ -67,7 +73,7 @@ claude mcp add --transport http factual https://money.example.com/api/mcp --head
 | 變數 | 說明 |
 |---|---|
 | `FACTUAL_DATABASE_URL` | PostgreSQL 連線字串（必填；Compose 會用 `POSTGRES_PASSWORD` 組出來） |
-| `FACTUAL_PUBLIC_URL` | 瀏覽器連到本站的網址，例如 `https://money.example.com`。OIDC 回呼網址由它決定；是 https 時 cookie 會加上 Secure |
+| `FACTUAL_PUBLIC_URL` | 瀏覽器連到本站的網址，例如 `https://money.example.com`。OIDC 回呼網址、連到 Claude 的 OAuth issuer 和 MCP 網址都由它決定；是 https 時 cookie 會加上 Secure |
 | `FACTUAL_ENCRYPTION_KEY` | 32 bytes 的 base64 金鑰（`openssl rand -base64 32`），用來加密 IdP 的 client secret、登入流程 cookie，以及邀請和重設密碼連結（讓連結在有效期間能再複製）。沒有設定就無法使用第三方登入，連結也只能在建立當下複製；換掉它，已存的 client secret 就解不開，要重新輸入 |
 | `FACTUAL_BOOTSTRAP_ADMIN_USERNAME`、`FACTUAL_BOOTSTRAP_ADMIN_PASSWORD` | 還沒有任何人能登入時，啟動時建立的第一位管理員（密碼至少 8 個字元） |
 | `FACTUAL_PASSWORD_LOGIN` | 設為 `false` 可關閉密碼登入（確定每個人都能用第三方登入之後再關） |

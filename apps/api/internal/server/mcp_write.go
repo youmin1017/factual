@@ -1,0 +1,727 @@
+package server
+
+// The connector's writing tools (ADR-185), listed only for a token that may
+// write. Each builds the request a page would send and sends it through the
+// REST API in-process (mcpCaller.call): the register's batch for
+// transactions, the month's allocations, a friend's or group's expense
+// batch. The API checks it as it checks the pages' saves; a tool only turns
+// names into ids, and a refusal comes back as the tool's error.
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	openapi_types "github.com/oapi-codegen/runtime/types"
+
+	"factual/apps/api/internal/api"
+)
+
+type splitIn struct {
+	Category string `json:"category" jsonschema:"the category's path (飲食/外食) or name"`
+	Amount   int64  `json:"amount" jsonschema:"this part, in minor units, signed as amount is"`
+	Memo     string `json:"memo,omitempty" jsonschema:"a note for this part"`
+}
+
+type newTransactionIn struct {
+	Account    string    `json:"account" jsonschema:"the account's id or name (list_accounts)"`
+	Date       string    `json:"date,omitempty" jsonschema:"YYYY-MM-DD; today when left out"`
+	Amount     int64     `json:"amount" jsonschema:"the change in the account's balance in minor units: negative for spending or money going out, positive for income or money coming in"`
+	Payee      string    `json:"payee,omitempty" jsonschema:"whom the money went to or came from (made if new); left out for a transfer"`
+	Category   string    `json:"category,omitempty" jsonschema:"the category's path (飲食/外食) or name: an expense category for spending, an income category for income (it goes to the pool). Required on an on-budget account, except for a transfer between two on-budget accounts"`
+	Note       string    `json:"note,omitempty"`
+	TransferTo string    `json:"transferTo,omitempty" jsonschema:"for a transfer: the other account's id or name, which gets the opposite amount"`
+	Cleared    bool      `json:"cleared,omitempty" jsonschema:"already on the bank or card statement"`
+	Splits     []splitIn `json:"splits,omitempty" jsonschema:"instead of category: the amount divided over several categories, the parts summing to amount"`
+}
+
+type addTransactionsIn struct {
+	BudgetID     string             `json:"budgetId,omitempty" jsonschema:"the budget's id from list_budgets; the caller's default budget when left out"`
+	Transactions []newTransactionIn `json:"transactions" jsonschema:"one or more transactions, saved together: all or none"`
+}
+
+type updateTransactionIn struct {
+	BudgetID string  `json:"budgetId,omitempty" jsonschema:"the budget's id from list_budgets; the caller's default budget when left out"`
+	ID       string  `json:"id" jsonschema:"the transaction's id (from get_register)"`
+	Date     *string `json:"date,omitempty" jsonschema:"a new date, YYYY-MM-DD"`
+	Payee    *string `json:"payee,omitempty" jsonschema:"a new payee (empty for none)"`
+	Note     *string `json:"note,omitempty" jsonschema:"a new note"`
+	Category *string `json:"category,omitempty" jsonschema:"a new category, by path or name (only for a transaction in one category)"`
+	Amount   *int64  `json:"amount,omitempty" jsonschema:"a new amount: the change in account's balance (for a transfer the other side follows); not for a transaction divided over several categories"`
+	Account  string  `json:"account,omitempty" jsonschema:"whose balance amount is: needed for a transfer, by id or name"`
+	Cleared  *bool   `json:"cleared,omitempty" jsonschema:"mark it cleared (on the statement) or not"`
+}
+
+type deleteTransactionsIn struct {
+	BudgetID string   `json:"budgetId,omitempty" jsonschema:"the budget's id from list_budgets; the caller's default budget when left out"`
+	IDs      []string `json:"ids" jsonschema:"the transactions' ids (from get_register)"`
+}
+
+type allocationIn struct {
+	Category string `json:"category" jsonschema:"the envelope's category, by path (飲食/外食) or name"`
+	Set      *int64 `json:"set,omitempty" jsonschema:"the month's allocation becomes this (minor units; 0 removes it)"`
+	Add      *int64 `json:"add,omitempty" jsonschema:"added to the month's allocation (negative gives money back to the pool)"`
+}
+
+type allocateIn struct {
+	BudgetID string         `json:"budgetId,omitempty" jsonschema:"the budget's id from list_budgets; the caller's default budget when left out"`
+	Month    string         `json:"month,omitempty" jsonschema:"YYYY-MM; this month when left out"`
+	Changes  []allocationIn `json:"changes" jsonschema:"each envelope's change: set or add. To move money between envelopes, add a negative amount to one and the same positive amount to the other"`
+}
+
+type shareIn struct {
+	Name   string `json:"name" jsonschema:"a member's name, or me"`
+	Amount int64  `json:"amount" jsonschema:"their share in minor units"`
+}
+
+type sharedExpenseIn struct {
+	Friend      string    `json:"friend,omitempty" jsonschema:"the friend's id or name (give this or group)"`
+	Group       string    `json:"group,omitempty" jsonschema:"the group's id or name (give this or friend)"`
+	Date        string    `json:"date,omitempty" jsonschema:"YYYY-MM-DD; today when left out"`
+	Total       int64     `json:"total" jsonschema:"the whole amount paid, positive, in minor units"`
+	Payee       string    `json:"payee,omitempty" jsonschema:"where the money went, e.g. the restaurant (a payee or a description is required)"`
+	Description string    `json:"description,omitempty" jsonschema:"what it was for"`
+	PaidBy      string    `json:"paidBy,omitempty" jsonschema:"who paid all of it: me (the default) or a member's name"`
+	Among       []string  `json:"among,omitempty" jsonschema:"who share it equally, by name (me for the caller); everyone when left out (the friend and the caller, or the group's members)"`
+	Shares      []shareIn `json:"shares,omitempty" jsonschema:"instead of among: each one's exact share, summing to total"`
+	Account     string    `json:"account,omitempty" jsonschema:"the caller's account it was paid from, by id or name; needed when the caller paid"`
+	Category    string    `json:"category,omitempty" jsonschema:"the category of the caller's share, by path or name; needed when the caller has a share"`
+}
+
+func addWriteTools(srv *mcp.Server, m *mcpCaller) {
+	writes := func(name, title, description string, destructive bool) *mcp.Tool {
+		return &mcp.Tool{Name: name, Title: title, Description: description, Annotations: &mcp.ToolAnnotations{
+			DestructiveHint: &destructive, OpenWorldHint: new(false),
+		}}
+	}
+
+	mcp.AddTool(srv, writes("add_transactions", "Record transactions",
+		"Record one or more transactions, as the register does: spending (negative amount) or income (positive) on an account with its payee and category, a transfer between two accounts, or an amount divided over categories. All are saved or none. Returns them as saved, with their ids.", false),
+		answer(m.addTransactions))
+
+	mcp.AddTool(srv, writes("update_transaction", "Change a transaction",
+		"Change a transaction's date, payee, note, category, amount or cleared state; what is left out stays. A transaction made from a shared expense can only change its category and cleared state here (the rest on the splitting pages).", false),
+		answer(m.updateTransaction))
+
+	mcp.AddTool(srv, writes("delete_transactions", "Delete transactions",
+		"Delete transactions by id. All are deleted or none.", true),
+		answer(m.deleteTransactions))
+
+	mcp.AddTool(srv, writes("allocate", "Allocate from the pool",
+		"Give envelopes money from the pool for a month (set or add to their allocation), take it back (a negative add), or move it between envelopes. Returns the envelopes changed and the pool afterwards.", false),
+		answer(m.allocate))
+
+	mcp.AddTool(srv, writes("add_shared_expense", "Add a shared expense",
+		"Record an expense shared with a friend or a group, as the splitting pages do: who paid it all, and who share it equally or in exact shares. The caller's part is recorded in their budget (the account they paid from, the category of their share) and the others' balances follow.", false),
+		answer(m.addSharedExpense))
+}
+
+// ---------- finding things by name
+
+// findCategory resolves a category by id, path (飲食/外食) or name.
+func findCategory(n names, text string) (uuid.UUID, error) {
+	text = strings.Trim(strings.TrimSpace(text), "/")
+	if text == "" {
+		return uuid.Nil, toolError{"a category is needed: call list_categories for their paths"}
+	}
+	var byPath, byName []uuid.UUID
+	for id, c := range n.categories {
+		if id.String() == text {
+			return id, nil
+		}
+		if strings.EqualFold(n.path(&id), text) {
+			byPath = append(byPath, id)
+		}
+		if strings.EqualFold(c.Name, text) {
+			byName = append(byName, id)
+		}
+	}
+	if len(byPath) == 1 {
+		return byPath[0], nil
+	}
+	switch len(byName) {
+	case 1:
+		return byName[0], nil
+	case 0:
+		return uuid.Nil, toolError{fmt.Sprintf("no category is called %q: call list_categories for their paths", text)}
+	}
+	paths := make([]string, 0, len(byName))
+	for _, id := range byName {
+		paths = append(paths, n.path(&id))
+	}
+	slices.Sort(paths)
+	return uuid.Nil, toolError{fmt.Sprintf("%q could be %s: give the path", text, strings.Join(paths, ", "))}
+}
+
+func (n names) findAccount(text string) (api.Account, error) {
+	accounts := make([]api.Account, 0, len(n.accounts))
+	for _, a := range n.accounts {
+		accounts = append(accounts, a)
+	}
+	return findAccount(accounts, text)
+}
+
+func parseDate(text string) (openapi_types.Date, error) {
+	if strings.TrimSpace(text) == "" {
+		return openapi_types.Date{Time: today()}, nil
+	}
+	t, err := time.Parse(time.DateOnly, strings.TrimSpace(text))
+	if err != nil {
+		return openapi_types.Date{}, toolError{fmt.Sprintf("%q is no date: write YYYY-MM-DD", text)}
+	}
+	return openapi_types.Date{Time: t}, nil
+}
+
+func today() time.Time {
+	now := time.Now()
+	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+func cleared(yes bool) api.ClearedState {
+	if yes {
+		return api.Cleared
+	}
+	return api.Uncleared
+}
+
+func parseID(text, what string) (uuid.UUID, error) {
+	id, err := uuid.Parse(strings.TrimSpace(text))
+	if err != nil {
+		return uuid.Nil, toolError{fmt.Sprintf("%q is no %s id", text, what)}
+	}
+	return id, nil
+}
+
+// ---------- transactions
+
+// transactionInput is what the register would send for a new transaction
+// (toInput in the web app's register.ts).
+func transactionInput(n names, t newTransactionIn) (api.TransactionInput, error) {
+	a, err := n.findAccount(t.Account)
+	if err != nil {
+		return api.TransactionInput{}, err
+	}
+	date, err := parseDate(t.Date)
+	if err != nil {
+		return api.TransactionInput{}, err
+	}
+	in := api.TransactionInput{
+		Id: uuid.New(), Date: date, Payee: strings.TrimSpace(t.Payee), Note: strings.TrimSpace(t.Note),
+	}
+	state := cleared(t.Cleared)
+	category := func() (*uuid.UUID, error) {
+		id, err := findCategory(n, t.Category)
+		if err != nil {
+			return nil, err
+		}
+		return &id, nil
+	}
+	switch {
+	case t.TransferTo != "":
+		if len(t.Splits) > 0 {
+			return in, toolError{"a transfer is not divided over categories"}
+		}
+		o, err := n.findAccount(t.TransferTo)
+		if err != nil {
+			return in, err
+		}
+		if o.Id == a.Id {
+			return in, toolError{"a transfer goes to another account"}
+		}
+		in.Payee = ""
+		var mine, theirs *uuid.UUID
+		// Money leaving or entering the budget needs a category on its
+		// budget side; between two accounts on the same side it needs none.
+		if a.OnBudget != o.OnBudget {
+			c, err := category()
+			if err != nil {
+				return in, toolError{"a transfer between an on-budget and an off-budget account needs a category: " + err.Error()}
+			}
+			if a.OnBudget {
+				mine = c
+			} else {
+				theirs = c
+			}
+		}
+		in.Entries = []api.EntryInput{
+			{AccountId: a.Id, CategoryId: mine, Amount: t.Amount, Cleared: state},
+			{AccountId: o.Id, CategoryId: theirs, Amount: -t.Amount, Cleared: api.Uncleared},
+		}
+	case len(t.Splits) > 0:
+		var sum int64
+		for _, sp := range t.Splits {
+			var c *uuid.UUID
+			if a.OnBudget {
+				id, err := findCategory(n, sp.Category)
+				if err != nil {
+					return in, err
+				}
+				c = &id
+			}
+			sum += sp.Amount
+			in.Entries = append(in.Entries, api.EntryInput{
+				AccountId: a.Id, CategoryId: c, Amount: sp.Amount, Memo: strings.TrimSpace(sp.Memo), Cleared: state,
+			})
+		}
+		if sum != t.Amount {
+			return in, toolError{fmt.Sprintf("the splits come to %d, not the amount %d", sum, t.Amount)}
+		}
+	default:
+		var c *uuid.UUID
+		if a.OnBudget {
+			if c, err = category(); err != nil {
+				return in, err
+			}
+		}
+		in.Entries = []api.EntryInput{{AccountId: a.Id, CategoryId: c, Amount: t.Amount, Cleared: state}}
+	}
+	return in, nil
+}
+
+func (m *mcpCaller) addTransactions(ctx context.Context, in addTransactionsIn) (any, error) {
+	if len(in.Transactions) == 0 {
+		return nil, toolError{"give at least one transaction"}
+	}
+	if len(in.Transactions) > 200 {
+		return nil, toolError{"at most 200 transactions at a time"}
+	}
+	b, err := m.budget(ctx, in.BudgetID)
+	if err != nil {
+		return nil, err
+	}
+	n, err := m.names(ctx, b.Id)
+	if err != nil {
+		return nil, err
+	}
+	batch := api.TransactionBatch{Deletes: []uuid.UUID{}}
+	for i, t := range in.Transactions {
+		input, err := transactionInput(n, t)
+		if err != nil {
+			if len(in.Transactions) > 1 {
+				return nil, toolError{fmt.Sprintf("transaction %d: %s", i+1, err.Error())}
+			}
+			return nil, err
+		}
+		batch.Upserts = append(batch.Upserts, input)
+	}
+	if err := m.call(ctx, "POST", "/budgets/"+b.Id.String()+"/transactions/batch", nil, batch, nil); err != nil {
+		return nil, err
+	}
+	out := make([]transactionOut, 0, len(batch.Upserts))
+	for _, t := range batch.Upserts {
+		out = append(out, n.transactionOut(t.Id, t.Date, t.Payee, t.Note, t.Entries))
+	}
+	return map[string]any{"saved": len(out), "minorUnits": b.MinorUnits, "transactions": out}, nil
+}
+
+func (n names) transactionOut(id uuid.UUID, date openapi_types.Date, payee, note string, entries []api.EntryInput) transactionOut {
+	tx := transactionOut{ID: id, Date: date.String(), Payee: payee, Note: note}
+	for _, e := range entries {
+		tx.Entries = append(tx.Entries, entryOut{
+			Account: n.account(e.AccountId), Category: n.path(e.CategoryId), Amount: e.Amount,
+			Cleared: string(e.Cleared), Memo: e.Memo,
+		})
+	}
+	return tx
+}
+
+// transaction finds a saved transaction of the budget by id.
+func (m *mcpCaller) transaction(ctx context.Context, budgetID, id uuid.UUID) (api.Transaction, error) {
+	var txs []api.Transaction
+	if err := m.get(ctx, "/budgets/"+budgetID.String()+"/register", map[string][]string{"scope": {"all"}}, &txs); err != nil {
+		return api.Transaction{}, err
+	}
+	for _, t := range txs {
+		if t.Id == id {
+			return t, nil
+		}
+	}
+	return api.Transaction{}, toolError{"no such transaction in this budget: call get_register for the ids"}
+}
+
+func (m *mcpCaller) updateTransaction(ctx context.Context, in updateTransactionIn) (any, error) {
+	id, err := parseID(in.ID, "transaction")
+	if err != nil {
+		return nil, err
+	}
+	b, err := m.budget(ctx, in.BudgetID)
+	if err != nil {
+		return nil, err
+	}
+	t, err := m.transaction(ctx, b.Id, id)
+	if err != nil {
+		return nil, err
+	}
+	if t.IsOpening || t.AnchorBalance != nil {
+		return nil, toolError{"this is an opening balance or a balance adjustment: change it on the register page"}
+	}
+	n, err := m.names(ctx, b.Id)
+	if err != nil {
+		return nil, err
+	}
+	input := api.TransactionInput{Id: t.Id, Date: t.Date, Note: t.Note}
+	if t.PayeeName != nil {
+		input.Payee = *t.PayeeName
+	}
+	for _, e := range t.Entries {
+		input.Entries = append(input.Entries, api.EntryInput{
+			AccountId: e.AccountId, CategoryId: e.CategoryId, Amount: e.Amount, Memo: e.Memo, Cleared: e.Cleared,
+		})
+	}
+	if in.Date != nil {
+		if input.Date, err = parseDate(*in.Date); err != nil {
+			return nil, err
+		}
+	}
+	if in.Payee != nil {
+		input.Payee = strings.TrimSpace(*in.Payee)
+	}
+	if in.Note != nil {
+		input.Note = strings.TrimSpace(*in.Note)
+	}
+	if in.Category != nil {
+		c, err := findCategory(n, *in.Category)
+		if err != nil {
+			return nil, err
+		}
+		var categorized []int
+		for i, e := range input.Entries {
+			if e.CategoryId != nil {
+				categorized = append(categorized, i)
+			}
+		}
+		if len(categorized) != 1 {
+			return nil, toolError{"the transaction is not in exactly one category: change it on the register page, or delete it and record it again"}
+		}
+		input.Entries[categorized[0]].CategoryId = &c
+	}
+	if in.Amount != nil {
+		switch len(input.Entries) {
+		case 1:
+			input.Entries[0].Amount = *in.Amount
+		case 2:
+			e0, e1 := input.Entries[0], input.Entries[1]
+			if e0.AccountId == e1.AccountId || e0.Amount != -e1.Amount {
+				return nil, toolError{"the transaction is divided over categories: change its parts on the register page"}
+			}
+			if in.Account == "" {
+				return nil, toolError{"for a transfer, say whose balance amount is (account)"}
+			}
+			a, err := n.findAccount(in.Account)
+			if err != nil {
+				return nil, err
+			}
+			switch a.Id {
+			case e0.AccountId:
+				input.Entries[0].Amount, input.Entries[1].Amount = *in.Amount, -*in.Amount
+			case e1.AccountId:
+				input.Entries[1].Amount, input.Entries[0].Amount = *in.Amount, -*in.Amount
+			default:
+				return nil, toolError{"the transfer is not on that account"}
+			}
+		default:
+			return nil, toolError{"the transaction is divided over categories: change its parts on the register page"}
+		}
+	}
+	if in.Cleared != nil {
+		for i, e := range input.Entries {
+			// A reconciled entry stays so either way.
+			if e.Cleared != api.Reconciled {
+				input.Entries[i].Cleared = cleared(*in.Cleared)
+			}
+		}
+	}
+	batch := api.TransactionBatch{Upserts: []api.TransactionInput{input}, Deletes: []uuid.UUID{}}
+	if err := m.call(ctx, "POST", "/budgets/"+b.Id.String()+"/transactions/batch", nil, batch, nil); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"minorUnits": b.MinorUnits, "transaction": n.transactionOut(input.Id, input.Date, input.Payee, input.Note, input.Entries),
+	}, nil
+}
+
+func (m *mcpCaller) deleteTransactions(ctx context.Context, in deleteTransactionsIn) (any, error) {
+	if len(in.IDs) == 0 {
+		return nil, toolError{"give the ids of the transactions to delete"}
+	}
+	b, err := m.budget(ctx, in.BudgetID)
+	if err != nil {
+		return nil, err
+	}
+	// The batch passes over an id it does not know; Claude is told instead.
+	var txs []api.Transaction
+	if err := m.get(ctx, "/budgets/"+b.Id.String()+"/register", map[string][]string{"scope": {"all"}}, &txs); err != nil {
+		return nil, err
+	}
+	batch := api.TransactionBatch{Upserts: []api.TransactionInput{}}
+	for _, text := range in.IDs {
+		id, err := parseID(text, "transaction")
+		if err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(txs, func(t api.Transaction) bool { return t.Id == id }) {
+			return nil, toolError{fmt.Sprintf("no transaction %s in this budget: nothing was deleted", id)}
+		}
+		batch.Deletes = append(batch.Deletes, id)
+	}
+	if err := m.call(ctx, "POST", "/budgets/"+b.Id.String()+"/transactions/batch", nil, batch, nil); err != nil {
+		return nil, err
+	}
+	return map[string]any{"deleted": len(batch.Deletes)}, nil
+}
+
+// ---------- allocations
+
+func (m *mcpCaller) allocate(ctx context.Context, in allocateIn) (any, error) {
+	if len(in.Changes) == 0 {
+		return nil, toolError{"give at least one change"}
+	}
+	b, err := m.budget(ctx, in.BudgetID)
+	if err != nil {
+		return nil, err
+	}
+	month := in.Month
+	if month == "" {
+		month = time.Now().Format("2006-01")
+	}
+	if _, err := time.Parse("2006-01", month); err != nil {
+		return nil, toolError{"month is YYYY-MM, e.g. 2026-12"}
+	}
+	base := "/budgets/" + b.Id.String()
+	var before api.BudgetMonth
+	if err := m.get(ctx, base+"/months/"+month, nil, &before); err != nil {
+		return nil, err
+	}
+	n, err := m.names(ctx, b.Id)
+	if err != nil {
+		return nil, err
+	}
+	allocated := map[uuid.UUID]int64{}
+	for _, e := range before.Envelopes {
+		allocated[e.CategoryId] = e.Allocated
+	}
+	var order []uuid.UUID
+	next := map[uuid.UUID]int64{}
+	for _, c := range in.Changes {
+		id, err := findCategory(n, c.Category)
+		if err != nil {
+			return nil, err
+		}
+		if _, seen := next[id]; !seen {
+			next[id] = allocated[id]
+			order = append(order, id)
+		}
+		switch {
+		case c.Set != nil && c.Add == nil:
+			next[id] = *c.Set
+		case c.Add != nil && c.Set == nil:
+			next[id] += *c.Add
+		default:
+			return nil, toolError{fmt.Sprintf("%s: give set or add (one of them)", c.Category)}
+		}
+	}
+	batch := api.AllocationBatch{}
+	for _, id := range order {
+		batch.Allocations = append(batch.Allocations, api.AllocationInput{CategoryId: id, Amount: next[id]})
+	}
+	if err := m.call(ctx, "PUT", base+"/months/"+month+"/allocations", nil, batch, nil); err != nil {
+		return nil, err
+	}
+	var after api.BudgetMonth
+	if err := m.get(ctx, base+"/months/"+month, nil, &after); err != nil {
+		return nil, err
+	}
+	changed := make([]envelopeOut, 0, len(order))
+	for _, e := range after.Envelopes {
+		if !slices.Contains(order, e.CategoryId) {
+			continue
+		}
+		id := e.CategoryId
+		changed = append(changed, envelopeOut{
+			CategoryID: id, Path: n.path(&id), Carried: e.Carried, Allocated: e.Allocated, Activity: e.Activity,
+			Balance: e.Carried + e.Allocated + e.Activity,
+		})
+	}
+	return map[string]any{
+		"month": month, "minorUnits": b.MinorUnits, "poolBefore": before.Pool, "pool": after.Pool, "envelopes": changed,
+	}, nil
+}
+
+// ---------- shared expenses
+
+// party is a friend or group the caller shares expenses with: the members
+// by name, and the budget the caller's side goes to.
+type party struct {
+	path    string
+	budget  *uuid.UUID
+	members map[uuid.UUID]string
+	me      api.CurrentUser
+}
+
+func (p party) find(name string) (uuid.UUID, error) {
+	name = strings.TrimSpace(name)
+	switch strings.ToLower(name) {
+	case "me", "i", "myself", "我", "自己", strings.ToLower(p.me.Username), strings.ToLower(p.me.DisplayName):
+		return p.me.Id, nil
+	}
+	var found []uuid.UUID
+	for id, n := range p.members {
+		if id.String() == name || strings.EqualFold(n, name) {
+			found = append(found, id)
+		}
+	}
+	if len(found) == 1 {
+		return found[0], nil
+	}
+	if len(found) == 0 {
+		return uuid.Nil, toolError{fmt.Sprintf("%q is not one of them: call get_splitting for the members' names", name)}
+	}
+	return uuid.Nil, toolError{fmt.Sprintf("%d members are called %q: give the id", len(found), name)}
+}
+
+func (m *mcpCaller) party(ctx context.Context, friend, group string) (party, error) {
+	var p party
+	if err := m.get(ctx, "/me", nil, &p.me); err != nil {
+		return p, err
+	}
+	p.members = map[uuid.UUID]string{}
+	switch {
+	case friend != "" && group == "":
+		var friends []api.Friend
+		if err := m.get(ctx, "/friends", nil, &friends); err != nil {
+			return p, err
+		}
+		for _, f := range friends {
+			if f.Id.String() == friend || strings.EqualFold(f.DisplayName, strings.TrimSpace(friend)) {
+				p.path, p.budget = "/friends/"+f.Id.String(), f.BudgetId
+				p.members[f.Id] = f.DisplayName
+				return p, nil
+			}
+		}
+		return p, toolError{"no such friend: call get_splitting for their names"}
+	case group != "" && friend == "":
+		var groups []api.Group
+		if err := m.get(ctx, "/groups", nil, &groups); err != nil {
+			return p, err
+		}
+		for _, g := range groups {
+			if g.Id.String() == group || strings.EqualFold(g.Name, strings.TrimSpace(group)) {
+				p.path, p.budget = "/groups/"+g.Id.String(), g.BudgetId
+				for _, mem := range g.Members {
+					if !mem.Pending && mem.UserId != p.me.Id {
+						p.members[mem.UserId] = mem.DisplayName
+					}
+				}
+				return p, nil
+			}
+		}
+		return p, toolError{"no such group: call get_splitting for their names"}
+	}
+	return p, toolError{"give either friend or group"}
+}
+
+func (m *mcpCaller) addSharedExpense(ctx context.Context, in sharedExpenseIn) (any, error) {
+	if in.Total <= 0 {
+		return nil, toolError{"total is the whole amount, more than 0"}
+	}
+	p, err := m.party(ctx, in.Friend, in.Group)
+	if err != nil {
+		return nil, err
+	}
+	date, err := parseDate(in.Date)
+	if err != nil {
+		return nil, err
+	}
+	payer := p.me.Id
+	if strings.TrimSpace(in.PaidBy) != "" {
+		if payer, err = p.find(in.PaidBy); err != nil {
+			return nil, err
+		}
+	}
+	input := api.SharedExpenseInput{
+		Id: uuid.New(), Kind: api.SharedKindExpense, Date: date, Description: strings.TrimSpace(in.Description), Total: in.Total,
+		Payers: []api.SharedPayer{{UserId: payer, Amount: in.Total}}, SplitMethod: api.Equal,
+	}
+	if payee := strings.TrimSpace(in.Payee); payee != "" {
+		input.Payee = &payee
+	}
+	mine := false
+	switch {
+	case len(in.Shares) > 0 && len(in.Among) > 0:
+		return nil, toolError{"give among or shares, not both"}
+	case len(in.Shares) > 0:
+		input.SplitMethod = api.Exact
+		var sum int64
+		for _, s := range in.Shares {
+			id, err := p.find(s.Name)
+			if err != nil {
+				return nil, err
+			}
+			amount := s.Amount
+			sum += amount
+			mine = mine || (id == p.me.Id && amount != 0)
+			input.Shares = append(input.Shares, api.SharedShareInput{UserId: id, Amount: &amount})
+		}
+		if sum != in.Total {
+			return nil, toolError{fmt.Sprintf("the shares come to %d, not the total %d", sum, in.Total)}
+		}
+	case len(in.Among) > 0:
+		for _, name := range in.Among {
+			id, err := p.find(name)
+			if err != nil {
+				return nil, err
+			}
+			mine = mine || id == p.me.Id
+			input.Shares = append(input.Shares, api.SharedShareInput{UserId: id})
+		}
+	default:
+		mine = true
+		input.Shares = append(input.Shares, api.SharedShareInput{UserId: p.me.Id})
+		ids := make([]uuid.UUID, 0, len(p.members))
+		for id := range p.members {
+			ids = append(ids, id)
+		}
+		slices.SortFunc(ids, func(a, b uuid.UUID) int { return strings.Compare(p.members[a], p.members[b]) })
+		for _, id := range ids {
+			input.Shares = append(input.Shares, api.SharedShareInput{UserId: id})
+		}
+	}
+
+	// The caller's side: the account paid from and the share's category,
+	// in the budget this friend or group is recorded in.
+	if payer == p.me.Id || mine {
+		if p.budget == nil {
+			return nil, toolError{"you have no budget to record your side in yet"}
+		}
+		n, err := m.names(ctx, *p.budget)
+		if err != nil {
+			return nil, err
+		}
+		if payer == p.me.Id {
+			if strings.TrimSpace(in.Account) == "" {
+				return nil, toolError{"you paid: say from which account (account)"}
+			}
+			a, err := n.findAccount(in.Account)
+			if err != nil {
+				return nil, err
+			}
+			input.AccountId = &a.Id
+		}
+		if mine {
+			c, err := findCategory(n, in.Category)
+			if err != nil {
+				return nil, toolError{"your share needs a category: " + err.Error()}
+			}
+			input.CategoryId = &c
+		}
+	}
+	batch := api.SharedExpenseBatch{Upserts: []api.SharedExpenseInput{input}, Deletes: []uuid.UUID{}}
+	if err := m.call(ctx, "POST", p.path+"/expenses/batch", nil, batch, nil); err != nil {
+		return nil, err
+	}
+	return map[string]any{"saved": true, "id": input.Id, "note": "see list_shared_expenses for how it was divided"}, nil
+}

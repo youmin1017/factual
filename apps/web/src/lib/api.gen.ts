@@ -477,6 +477,53 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/oauth/authorize/check': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Read an OAuth authorization request for the consent page
+     * @description The consent page (/oauth/authorize, ADR-186) sends the query it was
+     *     opened with. An unknown client or a redirect URI the client did not
+     *     register is refused (400) and nothing is sent back to the client;
+     *     any other fault is answered with `redirect`, the client's redirect
+     *     URI carrying the OAuth error, for the page to go to at once.
+     */
+    post: operations['checkOAuthRequest']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/oauth/authorize': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Allow or refuse an OAuth client (the consent page's answer)
+     * @description Allowed, an authorization code is made for the caller (used once,
+     *     within ten minutes, with the PKCE verifier); refused, the client is
+     *     told access_denied. Either way the answer is where the browser goes
+     *     next: the client's redirect URI with code or error, state and iss.
+     */
+    post: operations['authorizeOAuth']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/budgets': {
     parameters: {
       query?: never
@@ -2138,6 +2185,10 @@ export interface components {
       id: string
       /** @description What the token is for, e.g. Claude Code. */
       name: string
+      /** @description May record transactions, allocate and add shared expenses through the connector (ADR-185); else it only reads. */
+      write: boolean
+      /** @description For an OAuth authorization (ADR-186), the host the client was sent back to (e.g. claude.ai); null for a personal access token. */
+      client: string | null
       /** Format: date-time */
       createdAt: string
       /** Format: date-time */
@@ -2147,9 +2198,10 @@ export interface components {
       /** Format: uuid */
       id: string
       name: string
+      write: boolean
     }
     AccessTokenBatch: {
-      /** @description New tokens (an id not saved yet) and renamed ones. */
+      /** @description New tokens (an id not saved yet) and changed ones (name, write); an OAuth authorization can be changed but not made here. */
       upserts: components['schemas']['AccessTokenInput'][]
       /** @description Tokens to revoke. */
       deletes: string[]
@@ -2165,6 +2217,36 @@ export interface components {
       tokens: components['schemas']['AccessToken'][]
       /** @description The new tokens' secrets, shown this once. */
       created: components['schemas']['NewAccessToken'][]
+    }
+    /** @description The query of an authorization request (RFC 6749 4.1.1, PKCE, RFC 8707), as the consent page was opened with it. */
+    OAuthRequest: {
+      clientId: string
+      redirectUri: string
+      responseType?: string
+      codeChallenge?: string
+      codeChallengeMethod?: string
+      state?: string
+      scope?: string
+      resource?: string
+    }
+    OAuthCheck: {
+      /** @description The name the client registered with (its own words; the page shows the redirect host beside it). */
+      clientName: string
+      /** @description Where the browser is sent back to, e.g. claude.ai or localhost. */
+      redirectHost: string
+      /** @description Whether the client asks to write (scope write, or no scope at all). */
+      write: boolean
+      /** @description Present when the request is faulty but its redirect URI is known; the page goes there with the error at once. */
+      redirect?: string
+    }
+    OAuthDecision: {
+      request: components['schemas']['OAuthRequest']
+      allow: boolean
+      /** @description Let the client write as well as read. */
+      write: boolean
+    }
+    OAuthRedirect: {
+      redirect: string
     }
     /** @enum {string} */
     BudgetRole: 'owner' | 'editor' | 'viewer'
@@ -4591,6 +4673,58 @@ export interface operations {
           'application/json': components['schemas']['BatchErrors']
         }
       }
+    }
+  }
+  checkOAuthRequest: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['OAuthRequest']
+      }
+    }
+    responses: {
+      /** @description The request, as the consent page shows it */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['OAuthCheck']
+        }
+      }
+      400: components['responses']['BadRequest']
+      401: components['responses']['Unauthorized']
+    }
+  }
+  authorizeOAuth: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['OAuthDecision']
+      }
+    }
+    responses: {
+      /** @description Where the browser goes next */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['OAuthRedirect']
+        }
+      }
+      400: components['responses']['BadRequest']
+      401: components['responses']['Unauthorized']
     }
   }
   listBudgets: {

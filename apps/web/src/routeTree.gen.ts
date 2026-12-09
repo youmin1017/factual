@@ -15,6 +15,7 @@ import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppProfileRouteImport } from './routes/_app/profile'
 import { Route as AppSetupRouteImport } from './routes/_app/setup'
 import { Route as JoinTokenRouteImport } from './routes/join.$token'
+import { Route as OauthAuthorizeRouteImport } from './routes/oauth.authorize'
 import { Route as ResetTokenRouteImport } from './routes/reset.$token'
 import { Route as STokenRouteImport } from './routes/s.$token'
 import { Route as AppBBudgetIdRouteImport } from './routes/_app/b/$budgetId'
@@ -59,6 +60,11 @@ const AppSetupRoute = AppSetupRouteImport.update({
 const JoinTokenRoute = JoinTokenRouteImport.update({
   id: '/join/$token',
   path: '/join/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OauthAuthorizeRoute = OauthAuthorizeRouteImport.update({
+  id: '/oauth/authorize',
+  path: '/oauth/authorize',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ResetTokenRoute = ResetTokenRouteImport.update({
@@ -151,6 +157,7 @@ export interface FileRoutesByFullPath {
   '/profile': typeof AppProfileRoute
   '/setup': typeof AppSetupRoute
   '/join/$token': typeof JoinTokenRoute
+  '/oauth/authorize': typeof OauthAuthorizeRoute
   '/reset/$token': typeof ResetTokenRoute
   '/s/$token': typeof STokenRoute
   '/b/$budgetId': typeof AppBBudgetIdRouteWithChildren
@@ -173,6 +180,7 @@ export interface FileRoutesByTo {
   '/profile': typeof AppProfileRoute
   '/setup': typeof AppSetupRoute
   '/join/$token': typeof JoinTokenRoute
+  '/oauth/authorize': typeof OauthAuthorizeRoute
   '/reset/$token': typeof ResetTokenRoute
   '/s/$token': typeof STokenRoute
   '/': typeof AppIndexRoute
@@ -197,6 +205,7 @@ export interface FileRoutesById {
   '/_app/profile': typeof AppProfileRoute
   '/_app/setup': typeof AppSetupRoute
   '/join/$token': typeof JoinTokenRoute
+  '/oauth/authorize': typeof OauthAuthorizeRoute
   '/reset/$token': typeof ResetTokenRoute
   '/s/$token': typeof STokenRoute
   '/_app/': typeof AppIndexRoute
@@ -223,6 +232,7 @@ export interface FileRouteTypes {
     | '/profile'
     | '/setup'
     | '/join/$token'
+    | '/oauth/authorize'
     | '/reset/$token'
     | '/s/$token'
     | '/b/$budgetId'
@@ -245,6 +255,7 @@ export interface FileRouteTypes {
     | '/profile'
     | '/setup'
     | '/join/$token'
+    | '/oauth/authorize'
     | '/reset/$token'
     | '/s/$token'
     | '/'
@@ -268,6 +279,7 @@ export interface FileRouteTypes {
     | '/_app/profile'
     | '/_app/setup'
     | '/join/$token'
+    | '/oauth/authorize'
     | '/reset/$token'
     | '/s/$token'
     | '/_app/'
@@ -291,6 +303,7 @@ export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
   LoginRoute: typeof LoginRoute
   JoinTokenRoute: typeof JoinTokenRoute
+  OauthAuthorizeRoute: typeof OauthAuthorizeRoute
   ResetTokenRoute: typeof ResetTokenRoute
   STokenRoute: typeof STokenRoute
 }
@@ -337,6 +350,13 @@ declare module '@tanstack/react-router' {
       path: '/join/$token'
       fullPath: '/join/$token'
       preLoaderRoute: typeof JoinTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/oauth/authorize': {
+      id: '/oauth/authorize'
+      path: '/oauth/authorize'
+      fullPath: '/oauth/authorize'
+      preLoaderRoute: typeof OauthAuthorizeRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/reset/$token': {
@@ -510,6 +530,7 @@ const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
   LoginRoute: LoginRoute,
   JoinTokenRoute: JoinTokenRoute,
+  OauthAuthorizeRoute: OauthAuthorizeRoute,
   ResetTokenRoute: ResetTokenRoute,
   STokenRoute: STokenRoute,
 }

@@ -617,6 +617,65 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BatchErrors'
+  /oauth/authorize/check:
+    post:
+      operationId: checkOAuthRequest
+      tags:
+        - auth
+      summary: Read an OAuth authorization request for the consent page
+      description: |
+        The consent page (/oauth/authorize, ADR-186) sends the query it was
+        opened with. An unknown client or a redirect URI the client did not
+        register is refused (400) and nothing is sent back to the client;
+        any other fault is answered with `redirect`, the client's redirect
+        URI carrying the OAuth error, for the page to go to at once.
+      x-auth: authenticated
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OAuthRequest'
+      responses:
+        '200':
+          description: The request, as the consent page shows it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthCheck'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /oauth/authorize:
+    post:
+      operationId: authorizeOAuth
+      tags:
+        - auth
+      summary: Allow or refuse an OAuth client (the consent page's answer)
+      description: |
+        Allowed, an authorization code is made for the caller (used once,
+        within ten minutes, with the PKCE verifier); refused, the client is
+        told access_denied. Either way the answer is where the browser goes
+        next: the client's redirect URI with code or error, state and iss.
+      x-auth: authenticated
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OAuthDecision'
+      responses:
+        '200':
+          description: Where the browser goes next
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthRedirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
   /budgets:
     get:
       operationId: listBudgets
@@ -3220,6 +3279,8 @@ components:
         - name
         - createdAt
         - lastUsedAt
+        - write
+        - client
       properties:
         id:
           type: string
@@ -3227,6 +3288,13 @@ components:
         name:
           type: string
           description: What the token is for, e.g. Claude Code.
+        write:
+          type: boolean
+          description: May record transactions, allocate and add shared expenses through the connector (ADR-185); else it only reads.
+        client:
+          type: string
+          nullable: true
+          description: For an OAuth authorization (ADR-186), the host the client was sent back to (e.g. claude.ai); null for a personal access token.
         createdAt:
           type: string
           format: date-time
@@ -3239,6 +3307,7 @@ components:
       required:
         - id
         - name
+        - write
       properties:
         id:
           type: string
@@ -3246,6 +3315,8 @@ components:
         name:
           type: string
           maxLength: 200
+        write:
+          type: boolean
     AccessTokenBatch:
       type: object
       required:
@@ -3255,7 +3326,7 @@ components:
         upserts:
           type: array
           maxItems: 100
-          description: New tokens (an id not saved yet) and renamed ones.
+          description: New tokens (an id not saved yet) and changed ones (name, write); an OAuth authorization can be changed but not made here.
           items:
             $ref: '#/components/schemas/AccessTokenInput'
         deletes:
@@ -3293,6 +3364,77 @@ components:
           description: The new tokens' secrets, shown this once.
           items:
             $ref: '#/components/schemas/NewAccessToken'
+    OAuthRequest:
+      type: object
+      required:
+        - clientId
+        - redirectUri
+      description: The query of an authorization request (RFC 6749 4.1.1, PKCE, RFC 8707), as the consent page was opened with it.
+      properties:
+        clientId:
+          type: string
+          maxLength: 2000
+        redirectUri:
+          type: string
+          maxLength: 2000
+        responseType:
+          type: string
+          maxLength: 100
+        codeChallenge:
+          type: string
+          maxLength: 200
+        codeChallengeMethod:
+          type: string
+          maxLength: 20
+        state:
+          type: string
+          maxLength: 2000
+        scope:
+          type: string
+          maxLength: 2000
+        resource:
+          type: string
+          maxLength: 2000
+    OAuthCheck:
+      type: object
+      required:
+        - clientName
+        - redirectHost
+        - write
+      properties:
+        clientName:
+          type: string
+          description: The name the client registered with (its own words; the page shows the redirect host beside it).
+        redirectHost:
+          type: string
+          description: Where the browser is sent back to, e.g. claude.ai or localhost.
+        write:
+          type: boolean
+          description: Whether the client asks to write (scope write, or no scope at all).
+        redirect:
+          type: string
+          description: Present when the request is faulty but its redirect URI is known; the page goes there with the error at once.
+    OAuthDecision:
+      type: object
+      required:
+        - request
+        - allow
+        - write
+      properties:
+        request:
+          $ref: '#/components/schemas/OAuthRequest'
+        allow:
+          type: boolean
+        write:
+          type: boolean
+          description: Let the client write as well as read.
+    OAuthRedirect:
+      type: object
+      required:
+        - redirect
+      properties:
+        redirect:
+          type: string
     BudgetRole:
       type: string
       enum:
