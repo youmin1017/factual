@@ -3420,6 +3420,8 @@ export interface components {
       createdAt: string
     }
     Friend: {
+      /** @description A placeholder the caller added, whom only they rename, invite or set to who they are (ADR-193); false for one befriended from a group of theirs. */
+      mine: boolean
       /** @description Who this placeholder really is, set by its creator (M16, ADR-153), while some of it has not moved yet. */
       becomes: components['schemas']['PlaceholderTarget'] | null
       /** @description The caller lets this friend change the expenses the caller recorded (ADR-128). */
@@ -3736,7 +3738,7 @@ export interface components {
     PlaceholderSetting: {
       /**
        * Format: uuid
-       * @description The caller's placeholder.
+       * @description The caller's placeholder, friend or group member (ADR-193).
        */
       friendId: string
       /** @description The registered user it is, by exact username. */
@@ -3747,16 +3749,35 @@ export interface components {
        */
       placeholderId: string | null
     }
+    /**
+     * @description A person of the caller's (ADR-193): a new placeholder (an id the client
+     *     chose), a rename of one of the caller's placeholders, or whether
+     *     someone already known is the caller's friend. People start in groups;
+     *     a friend is someone the caller also splits with directly.
+     */
     FriendUpsert: {
       /** Format: uuid */
       id: string
       displayName: string
+      /**
+       * @description Whether they are the caller's friend after the batch (default true).
+       *     False makes a new placeholder only a group member, or ends the
+       *     friendship of one who stays in a group (refused while direct
+       *     expenses remain, `friend_in_use`). True on a placeholder member of
+       *     one of the caller's groups (theirs or another member's) makes them
+       *     the caller's friend: the same person, never a copy.
+       */
+      friend?: boolean
     }
     GroupUpsert: {
       /** Format: uuid */
       id: string
       name: string
-      /** @description Everyone besides the caller, as friend ids (new friends of the batch included). */
+      /**
+       * @description Everyone besides the caller, by user id (new people of the batch
+       *     included): the caller's friends, their placeholders, and
+       *     placeholders already in one of their groups (ADR-193).
+       */
       members: string[]
       archived: boolean
     }
@@ -3768,7 +3789,7 @@ export interface components {
       id: string
       /**
        * Format: uuid
-       * @description The placeholder friend it makes a user of (new ones of the batch too).
+       * @description The caller's placeholder it makes a user of, friend or group member (new ones of the batch too).
        */
       friendId: string
     }
@@ -3902,6 +3923,12 @@ export interface components {
       displayName: string
       /** @description Has no account yet (ADR-016). */
       placeholder: boolean
+      /** @description A placeholder the caller added (ADR-193), whom only they rename, invite or set to who they are. */
+      mine: boolean
+      /** @description The open link the caller made for this placeholder of theirs to register as themselves (ADR-132). */
+      invite: components['schemas']['ClaimInvite'] | null
+      /** @description Who this placeholder of the caller's really is, while some of it has not moved yet (ADR-153). */
+      becomes: components['schemas']['PlaceholderTarget'] | null
       role: components['schemas']['GroupRole']
       /**
        * Format: int64

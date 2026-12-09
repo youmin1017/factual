@@ -21,11 +21,18 @@ import type { Friend, Group } from './split.ts'
 // placeholder's 設定為 cell says who it really is (M16, ADR-153): `@username`
 // of a registered user, or another placeholder of the caller's picked from
 // the list; saving it (after a confirmation, since what moves stays moved)
-// moves its expenses as the target's side allows. Pure, tested with node.
+// moves its expenses as the target's side allows. People start in groups
+// (ADR-193): a name added to a group is a person (a line of kind `person`,
+// not shown among the friends) who is only a member there; a group's line
+// unfolds (za) into a line per member, whose 類型 says 成員 or 朋友 and
+// turns one into the other: the same person, never a copy. Pure, tested
+// with node.
 
 export type SplittingBatch = Schemas['SplittingBatch']
 
-export type PartyKind = 'group' | 'friend' | 'request'
+export type PartyKind = 'group' | 'friend' | 'person' | 'request'
+
+export type GroupMember = Schemas['GroupMember']
 
 export type FriendRequest = Schemas['FriendRequest']
 export type GroupInvite = Schemas['GroupInvite']
@@ -74,18 +81,25 @@ export const partyLabels: Record<PartyColumn, string> = {
 export const kindLabels: Record<PartyKind, string> = {
   group: '群組',
   friend: '朋友',
+  person: '成員',
   request: '邀請',
 }
 
 /** The kinds a new line can be (requests come from typing `@username`). */
 export const newKinds: Array<PartyKind> = ['group', 'friend']
 
+/** What a member line's 類型 can be (ADR-193): only a group member, or also a friend. */
+export const memberKinds: Array<PartyKind> = ['person', 'friend']
+
 export interface PartyRow {
   /** The friend's user id or the group's id (a request's: the other user's); chosen here for new lines. */
   id: string
   kind: PartyKind
-  /** The saved friend, group, open friend request or group invite; null for a line never saved. */
-  base: Friend | Group | FriendRequest | GroupInvite | null
+  /**
+   * The saved friend, group, open friend request or group invite, or the
+   * group member a person was (ADR-193); null for a line never saved.
+   */
+  base: Friend | Group | FriendRequest | GroupInvite | GroupMember | null
   deleted: boolean
   name: string
   /** A group's members besides the caller, by friend id. */
@@ -140,6 +154,26 @@ export type PartyStatus = 'clean' | 'new' | 'changed' | 'deleted'
 export interface PartyProblem {
   field: PartyColumn | null
   message: string
+}
+
+/** A person of the caller's groups who is not their friend (ADR-193). */
+export function rowFromPerson(m: GroupMember): PartyRow {
+  return {
+    id: m.userId,
+    kind: 'person',
+    base: m,
+    deleted: false,
+    name: m.displayName,
+    members: [],
+    archived: false,
+    invite: null,
+    accepted: false,
+    share: null,
+    budgetId: null,
+    allowEdits: false,
+    editPolicy: 'recorder',
+    becomes: becomesOf(m.becomes),
+  }
 }
 
 export function rowFromFriend(f: Friend): PartyRow {
@@ -227,7 +261,11 @@ export function rowFromGroupInvite(g: GroupInvite): PartyRow {
   }
 }
 
-/** The page's lines: groups (active first), then friends, then open friend requests and group invites. */
+/**
+ * The page's rows: groups (active first), then friends, then open friend
+ * requests and group invites, then the people of the groups who are not
+ * friends (ADR-193), once each, shown only as members of their groups.
+ */
 export function partyRows(
   groups: Array<Group>,
   friends: Array<Friend>,
@@ -235,12 +273,87 @@ export function partyRows(
   requests: Array<FriendRequest> = [],
   invites: Array<GroupInvite> = [],
 ): Array<PartyRow> {
+  const known = new Set(friends.map((f) => f.id))
+  const people: Array<PartyRow> = []
+  for (const g of groups)
+    for (const m of g.members) {
+      if (m.userId === me || known.has(m.userId)) continue
+      known.add(m.userId)
+      people.push(rowFromPerson(m))
+    }
   return [
     ...groups.map((g) => rowFromGroup(g, me)),
     ...friends.map(rowFromFriend),
     ...requests.map(rowFromRequest),
     ...invites.map(rowFromGroupInvite),
+    ...people,
   ]
+}
+
+// ---------- member lines (ADR-193)
+
+/** Which group's member a member line is: the group's id and the person's. */
+export interface MemberRef {
+  group: string
+  user: string
+}
+
+/**
+ * A line of the grid: a row, or a member line under an unfolded group, which
+ * shows the person's row (friend or person) under an id of its own.
+ */
+export type PartyLine = PartyRow & { ref?: MemberRef }
+
+export function memberLineId(group: string, user: string): string {
+  return `${group}/${user}`
+}
+
+/** The row a line's id stands for: a member line's person, else the line itself. */
+export function rowIdOf(id: string): string {
+  const at = id.indexOf('/')
+  return at < 0 ? id : id.slice(at + 1)
+}
+
+/**
+ * The lines the grid shows: the rows but the people (who are members, not
+ * lines of their own), each unfolded group followed by a line per member
+ * besides the caller, in the order of its 成員 cell.
+ */
+export function visibleLines(
+  rows: Array<PartyRow>,
+  open: ReadonlySet<string>,
+): Array<PartyLine> {
+  const byId = new Map(rows.map((r) => [r.id, r]))
+  const out: Array<PartyLine> = []
+  for (const r of rows) {
+    if (r.kind === 'person') continue
+    out.push(r)
+    if (r.kind !== 'group' || !open.has(r.id)) continue
+    for (const id of r.members) {
+      const p = byId.get(id)
+      if (p)
+        out.push({
+          ...p,
+          id: memberLineId(r.id, id),
+          ref: { group: r.id, user: id },
+        })
+    }
+  }
+  return out
+}
+
+/** A member's balance in a group (what the group owes them); 0 for one not saved there. */
+export function memberBalance(rows: Array<PartyRow>, ref: MemberRef): number {
+  const g = rows.find((r) => r.id === ref.group)
+  const m = g && groupOf(g)?.members.find((x) => x.userId === ref.user)
+  return m ? m.balance : 0
+}
+
+/** The groups a person is in, as the rows have them now. */
+export function groupsOf(rows: Array<PartyRow>, id: string): Array<PartyRow> {
+  return rows.filter(
+    (r) => r.kind === 'group' && !r.deleted && r.members.includes(id),
+  )
 }
 
 export function newPartyRow(id: string, kind: PartyKind): PartyRow {
@@ -307,16 +420,47 @@ export function placeByKind(
 }
 
 function friendOf(row: PartyRow): Friend | null {
-  return row.base && row.kind === 'friend' ? (row.base as Friend) : null
+  return row.base && row.kind === 'friend' && 'iAllow' in row.base
+    ? row.base
+    : null
 }
 
 function groupOf(row: PartyRow): Group | null {
-  return row.base && row.kind === 'group' ? (row.base as Group) : null
+  return row.base && row.kind === 'group' && 'members' in row.base
+    ? row.base
+    : null
+}
+
+/** The group member a person (or a friend made from one) was saved as. */
+function personOf(row: PartyRow): GroupMember | null {
+  return row.base && 'role' in row.base && 'paid' in row.base ? row.base : null
+}
+
+/** The saved friend a row was, whatever it is now (a friend turned into a member). */
+function savedFriend(row: PartyRow): Friend | null {
+  return row.base && 'iAllow' in row.base ? row.base : null
+}
+
+/** A person or friend line: someone, not a group or a request. */
+export function isPerson(row: PartyRow): boolean {
+  return row.kind === 'friend' || row.kind === 'person'
+}
+
+/**
+ * A placeholder the caller added (or adds here): theirs to rename, invite
+ * and set to who they are (ADR-193). Someone befriended from a group of
+ * theirs is someone else's.
+ */
+export function mine(row: PartyRow): boolean {
+  if (!row.base) return isPerson(row) && askedUsername(row) === null
+  const f = savedFriend(row)
+  if (f) return f.mine
+  return personOf(row)?.mine ?? false
 }
 
 /** The open friend request a line is, or null. */
 export function requestOf(row: PartyRow): FriendRequest | null {
-  return row.base && row.kind === 'request' && 'userId' in row.base
+  return row.base && row.kind === 'request' && 'incoming' in row.base
     ? row.base
     : null
 }
@@ -335,9 +479,16 @@ export function askedUsername(row: PartyRow): string | null {
   return name.startsWith('@') ? name.slice(1).trim() : null
 }
 
-/** A saved friend with an account of their own (not renamed here). */
+/** A saved friend or person with an account of their own (not renamed here). */
 export function registered(row: PartyRow): boolean {
-  return friendOf(row)?.placeholder === false
+  return (savedFriend(row) ?? personOf(row))?.placeholder === false
+}
+
+/** The kind a saved person or friend line had (ADR-193: one becomes the other). */
+function savedKind(row: PartyRow): PartyKind {
+  if (savedFriend(row)) return 'friend'
+  if (personOf(row)) return 'person'
+  return row.kind
 }
 
 export function expenseCount(row: PartyRow): number {
@@ -350,8 +501,9 @@ export function balanceOf(row: PartyRow): number {
 
 function inputOf(row: PartyRow): string {
   return JSON.stringify(
-    row.kind === 'friend'
+    isPerson(row)
       ? {
+          kind: row.kind,
           name: row.name.trim(),
           invite: row.invite,
           share: row.share,
@@ -374,10 +526,17 @@ export function partyStatus(row: PartyRow, me: string): PartyStatus {
   if (row.deleted) return 'deleted'
   if (!row.base) return 'new'
   if (row.kind === 'request') return row.accepted ? 'changed' : 'clean'
-  const saved =
-    row.kind === 'friend'
-      ? rowFromFriend(row.base as Friend)
-      : rowFromGroup(row.base as Group, me)
+  const f = savedFriend(row)
+  const p = personOf(row)
+  const g = groupOf(row)
+  const saved = f
+    ? rowFromFriend(f)
+    : p
+      ? rowFromPerson(p)
+      : g
+        ? rowFromGroup(g, me)
+        : null
+  if (!saved) return 'changed'
   return inputOf(row) === inputOf(saved) ? 'clean' : 'changed'
 }
 
@@ -388,15 +547,24 @@ export function toBatch(rows: Array<PartyRow>, me: string): SplittingBatch {
     return s === 'new' || s === 'changed'
   })
   return {
-    // A friend line whose link alone changed is not sent as a friend.
+    // A friend line whose link alone changed is not sent as a friend; a
+    // person is sent new, renamed, or made a friend or only a member
+    // (ADR-193).
     friends: changed
       .filter(
         (r) =>
-          r.kind === 'friend' &&
+          isPerson(r) &&
           askedUsername(r) === null &&
-          (!r.base || r.name.trim() !== friendOf(r)?.displayName),
+          (!r.base ||
+            r.name.trim() !==
+              (savedFriend(r)?.displayName ?? personOf(r)?.displayName) ||
+            r.kind !== savedKind(r)),
       )
-      .map((r) => ({ id: r.id, displayName: r.name.trim() })),
+      .map((r) => ({
+        id: r.id,
+        displayName: r.name.trim(),
+        friend: r.kind === 'friend',
+      })),
     groups: changed
       .filter((r) => r.kind === 'group')
       .map((r) => ({
@@ -406,7 +574,7 @@ export function toBatch(rows: Array<PartyRow>, me: string): SplittingBatch {
         archived: r.archived,
       })),
     deleteFriends: rows
-      .filter((r) => r.deleted && r.base && r.kind === 'friend')
+      .filter((r) => r.deleted && savedFriend(r) !== null)
       .map((r) => r.id),
     deleteGroups: rows
       .filter((r) => r.deleted && r.base && r.kind === 'group')
@@ -436,6 +604,7 @@ export function toBatch(rows: Array<PartyRow>, me: string): SplittingBatch {
       .filter(
         (r) =>
           !r.deleted &&
+          r.kind !== 'person' &&
           (r.kind !== 'request' || (groupInviteOf(r) !== null && r.accepted)) &&
           askedUsername(r) === null &&
           r.budgetId !== savedBudget(r),
@@ -473,23 +642,28 @@ function sameBecomes(a: Becomes | null, b: Becomes | null): boolean {
   return false
 }
 
+/** What a saved placeholder, friend or person, is set to (ADR-153). */
+function savedTarget(row: PartyRow): PlaceholderTarget | null {
+  return (savedFriend(row) ?? personOf(row))?.becomes ?? null
+}
+
 function becomesChanged(row: PartyRow): boolean {
-  const f = friendOf(row)
-  if (!f || !f.placeholder) return false
-  return !sameBecomes(row.becomes, becomesOf(f.becomes))
+  if (!row.base || !isPerson(row) || registered(row) || !mine(row)) return false
+  return !sameBecomes(row.becomes, becomesOf(savedTarget(row)))
 }
 
 /** Why a line has no 設定為, or null. */
 export function becomesBlocked(row: PartyRow): string | null {
   if (row.deleted) return '這一列已標記刪除'
-  if (row.kind !== 'friend' || askedUsername(row) !== null)
+  if (!isPerson(row) || askedUsername(row) !== null)
     return '只有你新增的、還沒有帳號的朋友能設定為誰'
   if (registered(row)) return `${row.name} 已經有自己的帳號了`
   if (!row.base) return '先 :w 儲存這位朋友，再設定他是誰'
+  if (!mine(row)) return `${row.name} 是別人新增的，由他設定是誰`
   return null
 }
 
-/** The other placeholders a line can be set to: the caller's saved ones. */
+/** The other placeholders a line can be set to: the caller's saved ones, friends or members. */
 export function becomesChoices(
   row: PartyRow,
   rows: Array<PartyRow>,
@@ -497,10 +671,11 @@ export function becomesChoices(
   return rows.filter(
     (r) =>
       r.id !== row.id &&
-      r.kind === 'friend' &&
+      isPerson(r) &&
       r.base !== null &&
       !r.deleted &&
       !registered(r) &&
+      mine(r) &&
       askedUsername(r) === null &&
       r.becomes === null,
   )
@@ -508,29 +683,35 @@ export function becomesChoices(
 
 /** The 設定為 cell's text: `@username`, the other placeholder's name, or nothing. */
 export function becomesText(row: PartyRow, rows: Array<PartyRow>): string {
-  if (row.kind !== 'friend' || askedUsername(row) !== null || registered(row))
+  if (
+    !isPerson(row) ||
+    askedUsername(row) !== null ||
+    registered(row) ||
+    (row.base && !mine(row))
+  )
     return '—'
   const b = row.becomes
   if (!b) return ''
   if ('username' in b) return `@${b.username}`
   return (
     rows.find((r) => r.id === b.placeholderId)?.name ??
-    friendOf(row)?.becomes?.displayName ??
+    savedTarget(row)?.displayName ??
     '?'
   )
 }
 
 /** What the 設定為 cell's tooltip says: what waits, or what saving does. */
 export function becomesHint(row: PartyRow, rows: Array<PartyRow>): string {
-  if (row.kind !== 'friend' || registered(row) || askedUsername(row) !== null)
+  if (!isPerson(row) || registered(row) || askedUsername(row) !== null)
     return ''
   if (!row.base) return '先 :w 儲存這位朋友，再設定他是誰'
+  if (!mine(row)) return `${row.name} 是別人新增的，由他設定是誰`
   const target = becomesText(row, rows)
   if (becomesChanged(row))
     return row.becomes
       ? `:w 儲存後「${row.name}」的分帳移給 ${target}：還不是朋友就先送朋友邀請，群組裡的位置在對方加入群組後移過去；移過去的不能復原`
       : ':w 儲存後取消設定，還沒移過去的留在這裡'
-  const saved = friendOf(row)?.becomes
+  const saved = savedTarget(row)
   if (!saved)
     return '這位朋友其實是已經註冊的人？輸入 @帳號；或從清單選你的另一位朋友，把兩位合成一位'
   const waiting: Array<string> = []
@@ -579,7 +760,7 @@ export function mergesOf(
 
 /** The 設定為 a line has saved (to take back a setting not confirmed). */
 export function savedBecomes(row: PartyRow): Becomes | null {
-  return becomesOf(friendOf(row)?.becomes)
+  return becomesOf(savedTarget(row))
 }
 
 // ---------- who may change expenses (ADR-128)
@@ -696,6 +877,8 @@ export function openShare(row: PartyRow): ShareLink | null {
 export function shareBlocked(row: PartyRow, me: string): string | null {
   if (row.deleted) return '這一列已標記刪除'
   if (row.kind === 'request') return '朋友邀請還沒有分帳可以分享'
+  if (row.kind === 'person')
+    return `${row.name} 只是群組的成員；設為朋友後才能分享你們的分帳`
   if (askedUsername(row) !== null) return '對方接受邀請後才能分享'
   const g = groupOf(row)
   if (g && !g.members.some((m) => m.userId === me && m.role === 'admin'))
@@ -793,18 +976,20 @@ function replacedText(
 
 // ---------- claim links (ADR-132)
 
-/** The open claim link saved for a friend line, or null. */
+/** The open claim link saved for a friend or person, or null. */
 export function openInvite(row: PartyRow): ClaimInvite | null {
-  return friendOf(row)?.invite ?? null
+  return (savedFriend(row) ?? personOf(row))?.invite ?? null
 }
 
 /** Why a line has no claim link, or null when it can have one. */
 export function inviteBlocked(row: PartyRow): string | null {
   if (row.deleted) return '這一列已標記刪除'
-  if (row.kind === 'group') return '群組沒有邀請連結；邀請群組裡的朋友'
+  if (row.kind === 'group')
+    return '群組沒有邀請連結；展開群組（za），邀請裡面的成員'
   if (row.kind === 'request') return '這是朋友邀請，對方已經有帳號'
   if (askedUsername(row) !== null) return '有帳號的朋友不需要邀請連結'
   if (registered(row)) return `${row.name} 已經有自己的帳號了`
+  if (!mine(row)) return `${row.name} 是別人新增的，由他邀請`
   if (row.becomes) return '已設定為別人，不需要邀請連結；清空設定為才能邀請'
   return null
 }
@@ -840,8 +1025,9 @@ export function inviteUrl(origin: string, token: string): string {
 
 /** The 邀請 cell in a word or two; inviteHint says the rest. */
 export function inviteText(row: PartyRow): string {
-  if (row.kind !== 'friend' || askedUsername(row) !== null) return '—'
+  if (!isPerson(row) || askedUsername(row) !== null) return '—'
   if (registered(row)) return '已加入'
+  if (!mine(row)) return '—'
   if (row.invite?.action === 'new') return '待儲存'
   if (row.invite?.action === 'revoke') return '將作廢'
   return openInvite(row) ? '有效' : ''
@@ -849,8 +1035,9 @@ export function inviteText(row: PartyRow): string {
 
 /** What the 邀請 cell's tooltip says. */
 export function inviteHint(row: PartyRow): string {
-  if (row.kind !== 'friend' || askedUsername(row) !== null) return ''
+  if (!isPerson(row) || askedUsername(row) !== null) return ''
   if (registered(row)) return `${row.name} 已經有自己的帳號`
+  if (!mine(row)) return `${row.name} 是別人新增的，由他邀請`
   if (row.invite?.action === 'new') return '連結在 :w 儲存後產生並複製'
   if (row.invite?.action === 'revoke') return '連結在 :w 儲存後作廢'
   const open = openInvite(row)
@@ -859,10 +1046,17 @@ export function inviteHint(row: PartyRow): string {
   return `連結 ${d.getMonth() + 1}/${d.getDate()} 前有效；:invite 或「複製」再給一次，:uninvite 作廢`
 }
 
-/** The friend lines a group can have as members: not deleted, not a request; friends with an account are invited (M15). */
+/**
+ * Whom a group can have as members: friends (those with an account are
+ * invited, M15) and the people of the caller's groups without an account
+ * (ADR-193: the same person in every group); not deleted, not a request.
+ */
 export function memberChoices(rows: Array<PartyRow>): Array<PartyRow> {
   return rows.filter(
-    (r) => r.kind === 'friend' && !r.deleted && askedUsername(r) === null,
+    (r) =>
+      !r.deleted &&
+      askedUsername(r) === null &&
+      (r.kind === 'friend' || (r.kind === 'person' && !registered(r))),
   )
 }
 
@@ -888,9 +1082,15 @@ export function validateParty(
   if ([...name].length > 64)
     return { field: 'name', message: '名稱最多 64 個字' }
   // Every friend and group has an account in the budget, and account
-  // names are unique there.
-  if (rows.some((r) => r.id !== row.id && !r.deleted && r.name.trim() === name))
-    return { field: 'name', message: `已經有叫「${name}」的朋友或群組` }
+  // names are unique there; the caller's people are told apart by name too
+  // (ADR-193). Someone else's people are theirs to name.
+  const named = (r: PartyRow) =>
+    !r.deleted && (r.kind === 'group' || r.kind === 'friend' || mine(r))
+  if (
+    named(row) &&
+    rows.some((r) => r.id !== row.id && named(r) && r.name.trim() === name)
+  )
+    return { field: 'name', message: `已經有叫「${name}」的朋友、成員或群組` }
   if (row.invite?.action === 'new') {
     const blocked = inviteBlocked(row)
     if (blocked) return { field: 'invite', message: blocked }
@@ -908,12 +1108,13 @@ export function validateParty(
   }
   if (row.kind === 'group') {
     if (row.members.length === 0)
-      return { field: 'members', message: '群組至少要有一位朋友' }
-    const friends = new Map(rows.map((r) => [r.id, r]))
+      return { field: 'members', message: '群組至少要有一位成員' }
+    const people = new Map(rows.map((r) => [r.id, r]))
     for (const id of row.members) {
-      const f = friends.get(id)
-      if (!f || f.deleted)
-        return { field: 'members', message: '有成員已經不在朋友名單' }
+      const f = people.get(id)
+      // A friend deleted here stays a member (ADR-193).
+      if (!f || (f.deleted && !f.base))
+        return { field: 'members', message: '有成員已經不在名單上' }
     }
     // A member who paid or shared stays (the server also refuses one any
     // expense names, member_in_use).
@@ -940,17 +1141,56 @@ export function deleteBlocked(
   rows: Array<PartyRow>,
 ): string | null {
   if (!row.base || row.kind === 'request') return null
+  if (row.kind === 'person')
+    return `${row.name} 是群組的成員：在群組的成員欄移除`
   if (expenseCount(row) > 0)
     return row.kind === 'friend'
       ? `還有和 ${row.name} 的分帳，刪掉那些分帳後才能刪除`
       : '群組還有分帳，不能刪除；可以改成封存（x）'
-  if (row.kind === 'friend') {
-    const inGroup = rows.find(
-      (r) => r.kind === 'group' && !r.deleted && r.members.includes(row.id),
-    )
-    if (inGroup) return `${row.name} 還在「${inGroup.name}」裡，先從群組移除`
-  }
+  // A friend still in a group stays a member there (ADR-193).
+  void rows
   return null
+}
+
+/** Why a member line's 類型 cannot change between 成員 and 朋友, or null (ADR-193). */
+export function memberKindBlocked(row: PartyRow): string | null {
+  if (row.deleted) return '這一列已標記刪除'
+  if (registered(row) && row.kind === 'person')
+    return `${row.name} 有自己的帳號：新增一行輸入 @帳號 送朋友邀請`
+  if (row.kind === 'friend' && expenseCount(row) > 0)
+    return `還有和 ${row.name} 直接的分帳，刪掉那些分帳後才能改回只是成員`
+  return null
+}
+
+/** Whether a line is someone's saved friend, with a page of their own (gx). */
+export function hasFriendPage(row: PartyRow): boolean {
+  return row.kind === 'friend' && savedFriend(row) !== null && !row.deleted
+}
+
+/** Why a member line's cell cannot be edited, or null (ADR-193). */
+export function memberLineLocked(
+  row: PartyRow,
+  column: PartyColumn,
+): string | null {
+  if (row.deleted) return '這一列已標記刪除'
+  switch (column) {
+    case 'name':
+      if (registered(row)) return `${row.name} 有自己的帳號，名字由他自己改`
+      return mine(row) ? null : `${row.name} 是別人新增的，由他改名字`
+    case 'kind':
+      return memberKindBlocked(row)
+    case 'invite':
+      return (
+        inviteBlocked(row) ??
+        '用 :invite 產生邀請連結（有連結時複製），:uninvite 作廢'
+      )
+    case 'becomes':
+      return becomesBlocked(row)
+    case 'balance':
+      return '往來是他在這個群組的分帳算出來的'
+    default:
+      return '成員列只有名稱、類型、邀請和設定為；其他在群組或朋友那一列'
+  }
 }
 
 /** Why a cell cannot be edited, or null. */
@@ -959,6 +1199,8 @@ export function lockedReason(
   column: PartyColumn,
 ): string | null {
   if (row.deleted) return '這一列已標記刪除，按 u 復原或 dd 取消'
+  // A person is edited on their member lines (ADR-193).
+  if (row.kind === 'person') return memberLineLocked(row, column)
   if (groupInviteOf(row) && column === 'budget') return null
   if (groupInviteOf(row))
     return '群組邀請：:accept 接受（帳本欄選記在哪個帳本），dd 拒絕'
@@ -1072,9 +1314,22 @@ export function partyPatch(
   }
 }
 
+/** A member line's 類型 picked (ADR-193): 成員 or 朋友, or why not. */
+export function memberKindPatch(
+  row: PartyRow,
+  text: string,
+): Partial<PartyRow> | string {
+  const kind = memberKinds.find((k) => kindLabels[k] === text.trim())
+  if (!kind) return '請從清單選：成員或朋友'
+  if (kind === row.kind) return {}
+  const blocked = memberKindBlocked(row)
+  if (blocked) return blocked
+  return { kind }
+}
+
 // ---------- the members picker (ADR-120)
 
-/** A friend added from the picker by name, saved with the group as a new friend line. */
+/** Someone added from the picker by name, saved with the group as a new person (ADR-193). */
 export interface AddedFriend {
   id: string
   name: string
@@ -1137,7 +1392,15 @@ export function memberOptions(
   const options: Array<MemberOption> = candidates.map((f) => ({
     value: f.id,
     label: f.name || '（未命名）',
-    hint: !f.base ? '未儲存' : registered(f) ? '有帳號：會收到邀請' : undefined,
+    hint: !f.base
+      ? '未儲存'
+      : registered(f)
+        ? '有帳號：會收到邀請'
+        : f.kind === 'person'
+          ? `在${groupsOf(rows, f.id)
+              .map((g) => `「${g.name}」`)
+              .join('、')}`
+          : undefined,
   }))
   const typed = query.trim()
   const taken = [
@@ -1145,11 +1408,13 @@ export function memberOptions(
     ...pick.added.map((x) => x.name),
   ]
   // Registered friends are asked (`@username`), not added to groups here.
+  // Someone of that name already listed is offered instead of a second
+  // one (ADR-193).
   if (typed && !typed.startsWith('@') && !taken.includes(typed))
     options.push({
       value: NEW_FRIEND + typed,
-      label: `新增朋友「${typed}」`,
-      hint: '還沒有帳號也可以',
+      label: `新增成員「${typed}」`,
+      hint: '只在群組裡',
     })
   return options
 }
@@ -1198,22 +1463,22 @@ export function dropMember(
 }
 
 /**
- * The lines with the pick applied: the group's members set, and the friends
- * it added (and kept) as new friend lines after the others; or why not.
+ * The lines with the pick applied: the group's members set, and the people
+ * it added (and kept) as new people, members and not friends (ADR-193);
+ * or why not.
  */
 export function applyMemberPick(
   rows: Array<PartyRow>,
   groupId: string,
   pick: MemberPick,
 ): Array<PartyRow> | string {
-  if (pick.members.length === 0) return '群組至少要有一位朋友'
+  if (pick.members.length === 0) return '群組至少要有一位成員'
   let next = rows.map((r) =>
     r.id === groupId ? { ...r, members: pick.members } : r,
   )
   for (const a of pick.added) {
     if (!pick.members.includes(a.id)) continue
-    const row = { ...newPartyRow(a.id, 'friend'), name: a.name }
-    next = next.toSpliced(insertIndex(next, 'friend', next.length), 0, row)
+    next = [...next, { ...newPartyRow(a.id, 'person'), name: a.name }]
   }
   return next
 }
@@ -1232,13 +1497,14 @@ export const partyProblemMessages: Record<string, string> = {
   not_found: '找不到，可能已在別處刪除',
   forbidden: '只有群組的管理者能修改',
   duplicate_member: '成員重複了',
-  not_friend: '成員要是你的朋友',
+  not_friend: '成員要是你的朋友，或你群組裡的人',
+  not_creator: '這位是別人新增的，由他改名字、邀請或設定',
+  placeholder_shared: '還有別人和他直接分帳；請改用邀請連結讓他註冊',
   registered_member: '有帳號的朋友之後才能加入群組',
   member_in_use: '有成員還有群組裡的分帳，不能移除',
   group_not_settled: '群組還沒結清，結清後才能封存',
   group_in_use: '群組還有分帳，不能刪除；可以改成封存',
   friend_in_use: '還有和這位朋友的分帳，刪掉那些分帳後才能刪除',
-  friend_in_group: '這位朋友還在群組裡，先從群組移除',
   user_not_found: '沒有這個帳號；請對方給你他登入用的帳號',
   own_username: '這是你自己的帳號',
   duplicate_request: '同一個人邀請了兩次',
@@ -1307,7 +1573,12 @@ export function heldWith(
   }
 }
 
-const kindRank: Record<PartyKind, number> = { group: 0, friend: 1, request: 2 }
+const kindRank: Record<PartyKind, number> = {
+  group: 0,
+  friend: 1,
+  request: 2,
+  person: 3,
+}
 
 /**
  * The lines in the order the page had them (`order`, line ids), each kind

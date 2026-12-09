@@ -15,8 +15,10 @@ import (
 )
 
 // The 分帳 page saves its buffer of friends and groups in one request (:w,
-// ADR-116), as the accounts page does (ADR-108): new placeholder friends
-// and their friend accounts, renames, groups with their members and
+// ADR-116), as the accounts page does (ADR-108): new placeholders (friends
+// with their friend accounts, or only group members, ADR-193), who of the
+// people in the caller's groups are their friends, renames, groups with
+// their members and
 // whether they are archived, deleting either, the links that let a
 // placeholder register as themselves (ADR-132), and friend requests between
 // registered users (friend_requests.go, ADR-139). Each change is checked
@@ -68,10 +70,14 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 		}
 		members[m.GroupID][m.UserID] = m
 	}
+	// The people in the caller's groups (ADR-193): placeholders among them
+	// can be added to other groups and befriended as themselves.
+	people := peopleOf(caller, memberRows)
 	// New ids must not be taken by someone else's user or group.
 	var newIDs []uuid.UUID
 	for _, f := range b.Friends {
-		if _, ok := friends[f.Id]; !ok {
+		_, isFriend := friends[f.Id]
+		if _, known := people[f.Id]; !isFriend && !known {
 			newIDs = append(newIDs, f.Id)
 		}
 	}
@@ -113,14 +119,27 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 		deletedGroup[id] = true
 	}
 
-	// Friends: new placeholders and renames.
+	// People (ADR-193): new placeholders, friends or only group members;
+	// renames of the caller's own; people of their groups made friends, and
+	// friends who stay only group members.
 	type friendPlan struct {
 		id   uuid.UUID
 		name string
-		new  bool
+		// new: a new placeholder; otherwise one known, renamed when the name
+		// differs (the caller's own placeholders only).
+		new    bool
+		rename bool
+		// friend: a friend after the batch; befriend and unfriend change
+		// whether they are.
+		friend    bool
+		befriend  bool
+		unfriend  bool
+		wasFriend bool
 	}
 	var friendPlans []friendPlan
-	newFriend := map[uuid.UUID]bool{}
+	newFriend := map[uuid.UUID]bool{}  // friends after the batch who were not
+	newPerson := map[uuid.UUID]bool{}  // placeholders the batch makes
+	unfriended := map[uuid.UUID]bool{} // friends who stay only group members
 	for _, f := range b.Friends {
 		if !once(f.Id) {
 			continue
@@ -130,32 +149,93 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 			probs.add(f.Id, "name", "invalid_name", "a name is 1 to 64 characters")
 			continue
 		}
-		cur, ok := friends[f.Id]
+		want := f.Friend == nil || *f.Friend
+		plan := friendPlan{id: f.Id, name: name, friend: want}
+		cur, isFriend := friends[f.Id]
+		person, known := people[f.Id]
 		switch {
-		case ok && !cur.Placeholder && cur.DisplayName != name:
-			probs.add(f.Id, "name", "not_placeholder", "only a friend without an account can be renamed")
-			continue
-		case !ok && taken[f.Id]:
+		case isFriend:
+			plan.wasFriend = true
+			plan.rename = cur.DisplayName != name
+			if plan.rename && !cur.Placeholder {
+				probs.add(f.Id, "name", "not_placeholder", "only a friend without an account can be renamed")
+				continue
+			}
+			if plan.rename && (!cur.CreatedBy.Valid || cur.CreatedBy.UUID != caller) {
+				probs.add(f.Id, "name", "not_creator", "only who added them renames them")
+				continue
+			}
+			if !want && cur.ExpenseCount > 0 {
+				probs.add(f.Id, "kind", "friend_in_use", "shared expenses with this friend remain")
+				continue
+			}
+			plan.unfriend = !want
+		case known:
+			mine := person.CreatedBy.Valid && person.CreatedBy.UUID == caller
+			plan.rename = person.DisplayName != name
+			if want && !person.Placeholder {
+				// A registered member is asked by their username (ADR-139).
+				probs.add(f.Id, "kind", "not_placeholder", "ask someone with an account by their username")
+				continue
+			}
+			if plan.rename && (!person.Placeholder || !mine) {
+				probs.add(f.Id, "name", "not_creator", "only who added them renames them")
+				continue
+			}
+			plan.befriend = want
+		case taken[f.Id]:
 			probs.add(f.Id, "", "not_found", "friend not found")
 			continue
+		default:
+			plan.new = true
+			newPerson[f.Id] = true
 		}
-		if !ok {
+		if want && !isFriend {
 			newFriend[f.Id] = true
 		}
-		friendPlans = append(friendPlans, friendPlan{id: f.Id, name: name, new: !ok})
+		if plan.unfriend {
+			unfriended[f.Id] = true
+		}
+		friendPlans = append(friendPlans, plan)
 	}
 
 	// Groups: the members each will have, checked against the friends the
-	// caller will have after this batch.
+	// caller will have after this batch and the people of their groups.
 	isFriend := func(id uuid.UUID) (placeholder, ok bool) {
 		if newFriend[id] {
+			if p, known := people[id]; known {
+				return p.Placeholder, true
+			}
 			return true, true
 		}
 		f, found := friends[id]
-		if !found || deletedFriend[id] {
+		if !found || deletedFriend[id] || unfriended[id] {
 			return false, false
 		}
 		return f.Placeholder, true
+	}
+	// mayJoin: a friend after the batch, a placeholder it makes, or a
+	// placeholder in one of the caller's groups (the same person, ADR-193).
+	mayJoin := func(id uuid.UUID) bool {
+		if _, ok := isFriend(id); ok || newPerson[id] {
+			return true
+		}
+		p, known := people[id]
+		return known && p.Placeholder
+	}
+	// ownPlaceholder: one the caller added, friend or group member, or one
+	// this batch makes.
+	ownPlaceholder := func(id uuid.UUID) (found, mine bool) {
+		if newPerson[id] {
+			return true, true
+		}
+		if f, ok := friends[id]; ok && !deletedFriend[id] {
+			return f.Placeholder, f.Placeholder && f.CreatedBy.Valid && f.CreatedBy.UUID == caller
+		}
+		if p, ok := people[id]; ok {
+			return p.Placeholder, p.Placeholder && p.CreatedBy.Valid && p.CreatedBy.UUID == caller
+		}
+		return false, false
 	}
 	type groupPlan struct {
 		in      api.GroupUpsert
@@ -165,7 +245,6 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 		leaving []uuid.UUID
 	}
 	var groupPlans []groupPlan
-	stillMember := map[uuid.UUID]bool{} // friends in a group after the batch
 	for _, g := range b.Groups {
 		if !once(g.Id) {
 			continue
@@ -199,7 +278,7 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 			}
 			// A friend with an account is invited and joins once they accept
 			// (M15); a placeholder is a member at once.
-			if _, ok := isFriend(id); !ok {
+			if !mayJoin(id) {
 				bad = "not_friend"
 			}
 			if bad != "" {
@@ -208,7 +287,7 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 			plan.joining = append(plan.joining, id)
 		}
 		if bad != "" {
-			probs.add(g.Id, "members", bad, "the members are your friends without an account, each once")
+			probs.add(g.Id, "members", bad, "the members are your friends or people in your groups, each once")
 			continue
 		}
 		for id, m := range current {
@@ -237,23 +316,7 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 				continue
 			}
 		}
-		for id := range want {
-			stillMember[id] = true
-		}
 		groupPlans = append(groupPlans, plan)
-	}
-	// Members of groups this batch leaves alone stay members.
-	upserted := map[uuid.UUID]bool{}
-	for _, g := range b.Groups {
-		upserted[g.Id] = true
-	}
-	for id, ms := range members {
-		if upserted[id] || deletedGroup[id] {
-			continue
-		}
-		for uid := range ms {
-			stillMember[uid] = true
-		}
 	}
 
 	for _, id := range b.DeleteGroups {
@@ -279,22 +342,26 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 		case !ok:
 		case f.ExpenseCount > 0:
 			probs.add(id, "", "friend_in_use", "shared expenses with this friend remain")
-		case stillMember[id]:
-			probs.add(id, "", "friend_in_group", "this friend is still a member of a group")
 		}
+		// One still in a group stays a member there (ADR-193).
 	}
-	// Claim links (ADR-132): for placeholders the caller added, new ones of
-	// this batch included; a new link replaces the open one.
+	// Claim links (ADR-132): for placeholders the caller added, friends or
+	// group members, new ones of this batch included; a new link replaces
+	// the open one.
 	for _, l := range b.Invites {
 		if !once(l.Id) {
 			continue
 		}
-		placeholder, ok := isFriend(l.FriendId)
+		found, mine := ownPlaceholder(l.FriendId)
+		_, person := people[l.FriendId]
+		_, friend := friends[l.FriendId]
 		switch {
-		case !ok:
-			probs.add(l.FriendId, "", "not_found", "friend not found")
-		case !placeholder:
+		case !found && (person || friend):
 			probs.add(l.FriendId, "", "not_placeholder", "the friend already has an account")
+		case !found:
+			probs.add(l.FriendId, "", "not_found", "friend not found")
+		case !mine:
+			probs.add(l.FriendId, "invite", "not_creator", "only who added them invites them")
 		}
 	}
 	for _, id := range b.RevokeInvites {
@@ -333,7 +400,7 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 		return nil, err
 	}
 	// Placeholders set to the person they are (ADR-153).
-	merges, err := h.s.planMerges(ctx, caller, b, friends, deletedFriend, &probs)
+	merges, err := h.s.planMerges(ctx, caller, b, ownPlaceholder, &probs)
 	if err != nil {
 		return nil, err
 	}
@@ -399,28 +466,57 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 		mg = h.s.newMerger(q, caller, now)
 		creator := uuid.NullUUID{UUID: caller, Valid: true}
 		for _, f := range friendPlans {
-			if f.new {
+			friendID := uuid.NullUUID{UUID: f.id, Valid: true}
+			switch {
+			case f.new:
 				if err := q.CreatePlaceholderWithID(ctx, db.CreatePlaceholderWithIDParams{ID: f.id, DisplayName: f.name, CreatedBy: creator}); err != nil {
 					return err
 				}
+			case f.rename:
+				if _, err := q.RenamePlaceholder(ctx, db.RenamePlaceholderParams{ID: f.id, CreatedBy: creator, DisplayName: f.name}); err != nil {
+					return err
+				}
+				if cur := friends[f.id]; f.wasFriend && cur.BudgetID.Valid {
+					if err := q.RenameFriendAccount(ctx, db.RenameFriendAccountParams{
+						BudgetID: cur.BudgetID.UUID, FriendUserID: friendID, Name: f.name,
+					}); err != nil {
+						return err
+					}
+				}
+			}
+			switch {
+			case f.new && f.friend:
 				if err := q.CreateFriendship(ctx, db.CreateFriendshipParams{UserID: caller, FriendID: f.id}); err != nil {
 					return err
 				}
 				if _, err := q.CreateFriendAccount(ctx, db.CreateFriendAccountParams{
-					BudgetID: budgetOf(partyKey{friend: f.id}), Name: f.name, FriendUserID: uuid.NullUUID{UUID: f.id, Valid: true},
+					BudgetID: budgetOf(partyKey{friend: f.id}), Name: f.name, FriendUserID: friendID,
 				}); err != nil {
 					return err
 				}
-			} else if cur := friends[f.id]; cur.DisplayName != f.name {
-				if _, err := q.RenamePlaceholder(ctx, db.RenamePlaceholderParams{ID: f.id, CreatedBy: creator, DisplayName: f.name}); err != nil {
+			case f.befriend:
+				// Someone of the caller's groups becomes their friend: the same
+				// person, with a friend account under a name free in the budget.
+				if err := q.CreateFriendship(ctx, db.CreateFriendshipParams{UserID: caller, FriendID: f.id}); err != nil {
 					return err
 				}
-				if cur.BudgetID.Valid {
-					if err := q.RenameFriendAccount(ctx, db.RenameFriendAccountParams{
-						BudgetID: cur.BudgetID.UUID, FriendUserID: uuid.NullUUID{UUID: f.id, Valid: true}, Name: f.name,
-					}); err != nil {
-						return err
-					}
+				if _, err := h.s.splittingAccount(ctx, q, budgetOf(partyKey{friend: f.id}), partyKey{friend: f.id}); err != nil {
+					return err
+				}
+			case f.unfriend:
+				// They stay a member of their groups; the friendship and the
+				// empty friend accounts go (ADR-193).
+				if err := q.PurgeDeletedExpensesWith(ctx, db.PurgeDeletedExpensesWithParams{UserID: caller, FriendID: f.id}); err != nil {
+					return err
+				}
+				if err := q.DeleteEmptyFriendAccounts(ctx, db.DeleteEmptyFriendAccountsParams{UserID: caller, FriendID: f.id}); err != nil {
+					return err
+				}
+				if err := q.RevokeShareLinksOf(ctx, db.RevokeShareLinksOfParams{CreatedBy: caller, FriendID: friendID}); err != nil {
+					return err
+				}
+				if err := q.DeleteFriendship(ctx, db.DeleteFriendshipParams{UserID: caller, FriendID: f.id}); err != nil {
+					return err
 				}
 			}
 			saved.Upserted++
@@ -501,15 +597,14 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 					return err
 				}
 			}
+			if err := q.RevokeShareLinksOf(ctx, db.RevokeShareLinksOfParams{CreatedBy: caller, FriendID: uuid.NullUUID{UUID: id, Valid: true}}); err != nil {
+				return err
+			}
 			if err := q.DeleteFriendship(ctx, db.DeleteFriendshipParams{UserID: caller, FriendID: id}); err != nil {
 				return err
 			}
-			if err := q.DeleteClaimLinks(ctx, uuid.NullUUID{UUID: id, Valid: true}); err != nil {
-				return err
-			}
-			if err := q.DeletePlaceholder(ctx, db.DeletePlaceholderParams{ID: id, CreatedBy: uuid.NullUUID{UUID: caller, Valid: true}}); err != nil {
-				return err
-			}
+			// A placeholder still in a group stays a member there; one that
+			// is no longer anyone's goes at the end (ADR-193).
 			saved.Deleted++
 		}
 		for _, id := range b.RevokeInvites {
@@ -593,6 +688,11 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 		}
 		saved.Merged = mg.moved
 		if err := mg.finish(ctx); err != nil {
+			return err
+		}
+		// Placeholders nothing refers to any more: unfriended and in no
+		// group, or taken out of their last group (ADR-193).
+		if err := deleteOrphans(ctx, q, caller); err != nil {
 			return err
 		}
 		if len(chosen) == 0 {

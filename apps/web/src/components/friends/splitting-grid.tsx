@@ -1,5 +1,12 @@
 import { Link, useNavigate } from '@tanstack/react-router'
-import { ArrowUpRightIcon, CheckIcon, LockIcon, XIcon } from 'lucide-react'
+import {
+  ArrowUpRightIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  LockIcon,
+  XIcon,
+} from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
 import { CopyButton } from '#/components/copy-button'
@@ -23,6 +30,7 @@ import { api } from '#/lib/api'
 import { errorCodeMessage } from '#/lib/apiError'
 import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
+import { formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
 import { useStandardMode } from '#/lib/preferences'
 import { parseTsv, rankCell, toTsv } from '#/lib/register'
@@ -49,6 +57,7 @@ import {
   editText,
   expenseCount,
   groupInviteOf,
+  hasFriendPage,
   heldWith,
   insertIndex,
   inviteHint,
@@ -59,6 +68,11 @@ import {
   keepOrder,
   kindLabels,
   lockedReason,
+  memberBalance,
+  memberKindBlocked,
+  memberKindPatch,
+  memberKinds,
+  memberLineLocked,
   memberLocked,
   memberName,
   memberOptions,
@@ -84,6 +98,7 @@ import {
   policyLabels,
   registered,
   requestOf,
+  rowIdOf,
   savedBecomes,
   shareLine,
   shareText,
@@ -93,6 +108,7 @@ import {
   uninviteLine,
   unshareLine,
   validateParty,
+  visibleLines,
 } from '#/lib/splitting'
 import { plainWords, rebaseLines } from '#/lib/standard'
 import { cn } from '#/lib/utils'
@@ -106,6 +122,7 @@ import type {
   EditPolicy,
   FriendRequest,
   GroupInvite,
+  PartyLine as Line,
   MemberPick,
   PartyColumn,
   PartyKind,
@@ -123,7 +140,11 @@ import type { Suggestion } from '../register/cell-editor'
 // copies it, :uninvite revokes it. Drafts kept locally (ADR-043); a link's
 // token never goes into one. In standard mode (ADR-155) a click edits,
 // lines are ticked, a context menu acts on them and each change is saved as
-// it is made, a setting of 設定為 after its confirmation.
+// it is made, a setting of 設定為 after its confirmation. A group's line
+// unfolds (za) into its members' lines (ADR-193), whose 類型 makes a member
+// a friend or only a member again; the cursor moves over the lines shown,
+// the buffer holds the rows (people included), and a member line's changes
+// are its person's.
 
 const ROW_HEIGHT = 32
 const GUTTER = 28
@@ -238,7 +259,9 @@ function batchSize(body: ReturnType<typeof toBatch>): number {
 }
 
 const DRAFT_KEY = 'factual:splitting'
-const DRAFT_VERSION = 1
+// 2: people who are only group members are rows of their own (ADR-193); a
+// draft from before would make them friends again.
+const DRAFT_VERSION = 2
 
 interface Draft {
   version: number
@@ -355,6 +378,14 @@ interface Props {
  */
 let lastSpot: { id: string; col: number } | null = null
 
+/** The groups unfolded into their members' lines, kept while the app runs. */
+let lastOpen: ReadonlySet<string> = new Set()
+
+/** Which part of the page a line is in, for the rule between them. */
+function sectionOf(line: Line): PartyKind {
+  return line.ref ? 'group' : line.kind
+}
+
 /** The `:` commands of the page, from its `?` reference. */
 const COMMANDS = commandsOf(splittingKeys)
 
@@ -381,8 +412,12 @@ export function SplittingGrid({
   const [rows, setRows] = useState<Array<PartyRow>>(() =>
     initialRows(partyRows(groups, friends, me, requests, invites), readDraft()),
   )
+  /** The groups unfolded into their members' lines (ADR-193). */
+  const [shownGroups, setShownGroups] = useState<ReadonlySet<string>>(lastOpen)
   const [cursor, setCursor] = useState(() => {
-    const row = rows.findIndex((r) => r.id === lastSpot?.id)
+    const row = visibleLines(rows, lastOpen).findIndex(
+      (r) => r.id === lastSpot?.id,
+    )
     return row < 0 ? { row: 0, col: 0 } : { row, col: lastSpot?.col ?? 0 }
   })
   const [mode, setMode] = useState<Mode>('normal')
@@ -451,7 +486,13 @@ export function SplittingGrid({
 
   const states: Array<PartyStatus> = rows.map((r) => partyStatus(r, me))
   const dirty = states.filter((s) => s !== 'clean').length
-  const current = rows.at(cursor.row)
+  /** The lines shown: the rows, the people as members of unfolded groups. */
+  const lines = visibleLines(rows, shownGroups)
+  const current = lines.at(cursor.row)
+  /** The row the cursor's line stands for (a member line's person). */
+  const currentRow = current
+    ? (rows.find((r) => r.id === rowIdOf(current.id)) ?? current)
+    : undefined
   const column = columns[cursor.col]
   const selection: Range | null =
     mode === 'visual'
@@ -486,13 +527,16 @@ export function SplittingGrid({
   useEffect(() => {
     latest.current = rows
   }, [rows])
+  useEffect(() => {
+    lastOpen = shownGroups
+  }, [shownGroups])
 
   // Standard mode saves as it goes (ADR-155): a change is saved as soon as
   // no cell is being typed in (the line being typed in waits). The same
   // changes are not tried twice.
   useEffect(() => {
     if (!standard || saving || mode === 'command') return
-    const except = mode === 'insert' ? (current?.id ?? null) : null
+    const except = mode === 'insert' && current ? rowIdOf(current.id) : null
     const waiting = rows.filter(
       (r, i) => states[i] !== 'clean' && r.id !== except,
     )
@@ -519,13 +563,45 @@ export function SplittingGrid({
   }
 
   function clearProblem(id: string) {
-    if (!problems.has(id)) return
+    const key = rowIdOf(id)
+    if (!problems.has(key)) return
     const rest = new Map(problems)
-    rest.delete(id)
+    rest.delete(key)
     setProblems(rest)
   }
 
-  function patchRow(id: string, patch: Partial<PartyRow>) {
+  /** The lines `list` gives, with the groups unfolded in `unfolded`. */
+  function linesFor(
+    list: Array<PartyRow>,
+    unfolded: ReadonlySet<string> = shownGroups,
+  ): Array<Line> {
+    return visibleLines(list, unfolded)
+  }
+
+  /**
+   * Where the line `id` is among the lines of `list`: that line, else the
+   * first showing the same row; -1 when none does.
+   */
+  function lineIndex(
+    list: Array<PartyRow>,
+    id: string,
+    unfolded: ReadonlySet<string> = shownGroups,
+  ): number {
+    const shown = linesFor(list, unfolded)
+    const at = shown.findIndex((l) => l.id === id)
+    return at >= 0 ? at : shown.findIndex((l) => rowIdOf(l.id) === rowIdOf(id))
+  }
+
+  /** The row a new line goes by: the line's own, or its group's for a member line. */
+  function rowIndexOf(line: Line | undefined): number {
+    if (!line) return -1
+    const id = line.ref ? line.ref.group : line.id
+    return latest.current.findIndex((r) => r.id === id)
+  }
+
+  /** Patches a line's row (a member line's person); `id` is a line's or a row's. */
+  function patchRow(lineId: string, patch: Partial<PartyRow>) {
+    const id = rowIdOf(lineId)
     const now = latest.current
     const i = now.findIndex((r) => r.id === id)
     if (i < 0) return
@@ -534,7 +610,9 @@ export function SplittingGrid({
     let next = now.with(i, row)
     if (patch.kind && patch.kind !== now[i].kind) {
       next = placeByKind(next, id)
-      setCursor((c) => ({ ...c, row: next.findIndex((r) => r.id === id) }))
+      // The cursor stays on its line (a member line stays under its group).
+      const at = current?.id ?? lineId
+      setCursor((c) => ({ ...c, row: Math.max(0, lineIndex(next, at)) }))
     }
     change(next)
     clearProblem(id)
@@ -547,7 +625,7 @@ export function SplittingGrid({
   ): number {
     let next = latest.current
     const changed: Array<string> = []
-    for (const id of ids) {
+    for (const id of new Set(ids.map(rowIdOf))) {
       const i = next.findIndex((r) => r.id === id)
       if (i < 0) continue
       const patch = patchOf(next[i])
@@ -583,7 +661,7 @@ export function SplittingGrid({
     const back = rebased(prev)
     if (standard) say('已復原')
     put(back)
-    setCursor((c) => ({ ...c, row: clamp(c.row, back.length) }))
+    setCursor((c) => ({ ...c, row: clamp(c.row, linesFor(back).length) }))
   }
 
   function redo() {
@@ -593,7 +671,7 @@ export function SplittingGrid({
     const forth = rebased(next)
     if (standard) say('已重做')
     put(forth)
-    setCursor((c) => ({ ...c, row: clamp(c.row, forth.length) }))
+    setCursor((c) => ({ ...c, row: clamp(c.row, linesFor(forth).length) }))
   }
 
   /** A message or hint in standard mode's words (ADR-155): its keys for Vim's, no :w. */
@@ -614,7 +692,7 @@ export function SplittingGrid({
     setMessage({ text: standard ? plain : vim, tone })
   }
 
-  function clamp(row: number, length = rows.length) {
+  function clamp(row: number, length = lines.length) {
     return Math.max(0, Math.min(row, length - 1))
   }
 
@@ -626,13 +704,13 @@ export function SplittingGrid({
   }
 
   function idsIn({ from, to }: Range): Array<string> {
-    return rows.slice(from, to + 1).map((r) => r.id)
+    return lines.slice(from, to + 1).map((r) => r.id)
   }
 
   /** The lines of `ids`, in the grid's order. */
-  function linesOf(ids: Array<string>): Array<PartyRow> {
+  function linesOf(ids: Array<string>): Array<Line> {
     const set = new Set(ids)
-    return rows.filter((r) => set.has(r.id))
+    return lines.filter((r) => set.has(r.id))
   }
 
   /**
@@ -641,7 +719,7 @@ export function SplittingGrid({
    */
   function targetIds(): Array<string> {
     if (standard && ticked.size > 0)
-      return rows.filter((r) => ticked.has(r.id)).map((r) => r.id)
+      return lines.filter((r) => ticked.has(r.id)).map((r) => r.id)
     if (selection) return idsIn(selection)
     return current ? [current.id] : []
   }
@@ -754,19 +832,29 @@ export function SplittingGrid({
 
   // ---------- line commands
 
-  /** A new line below or above the cursor's, of its kind unless `of` says. */
+  /**
+   * A new line below or above the cursor's, of its kind unless `of` says.
+   * On a member line it adds members: its group's 成員 picker (ADR-193).
+   */
   function openRow(after: boolean, of?: PartyKind) {
+    if (current?.ref && of === undefined) return addMembersTo(current.ref.group)
     const kind: PartyKind =
       of ?? (current?.kind === 'group' ? 'group' : 'friend')
     const row = newPartyRow(crypto.randomUUID(), kind)
+    const now = latest.current
+    const by = rowIndexOf(current)
     const at = insertIndex(
-      rows,
+      now,
       kind,
-      rows.length === 0 ? 0 : cursor.row + (after ? 1 : 0),
+      now.length === 0 ? 0 : by < 0 ? now.length : by + (after ? 1 : 0),
     )
-    change(rows.toSpliced(at, 0, row))
+    const next = now.toSpliced(at, 0, row)
+    change(next)
     opened.current = { id: row.id, from: cursor }
-    setCursor({ row: at, col: columns.indexOf('name') })
+    setCursor({
+      row: Math.max(0, lineIndex(next, row.id)),
+      col: columns.indexOf('name'),
+    })
     setEdit('')
     setPick(0)
     setNavigated(false)
@@ -788,7 +876,10 @@ export function SplittingGrid({
     history.current.undo.pop()
     const next = latest.current.filter((r) => r.id !== o.id)
     put(next)
-    setCursor({ row: clamp(o.from.row, next.length), col: o.from.col })
+    setCursor({
+      row: clamp(o.from.row, linesFor(next).length),
+      col: o.from.col,
+    })
     setMode('normal')
     say('已取消新增')
     return true
@@ -806,6 +897,14 @@ export function SplittingGrid({
     const now = latest.current
     const targets = linesOf(ids)
     if (targets.length === 0) return false
+    // A member line is the person's place in the group (ADR-193).
+    if (targets.some((t) => t.ref)) {
+      say(
+        '成員列不能刪除：在群組的成員欄移除他；不再直接分帳就把類型改成成員',
+        'error',
+      )
+      return false
+    }
     if (targets.every((t) => t.deleted)) {
       const gone = new Set(targets.map((t) => t.id))
       setTicked(new Set())
@@ -821,13 +920,13 @@ export function SplittingGrid({
       }
     }
     const gone = new Set(targets.map((t) => t.id))
-    const first = now.findIndex((r) => gone.has(r.id))
+    const first = lines.findIndex((r) => gone.has(r.id))
     const next = now.flatMap((r) =>
       !gone.has(r.id) ? [r] : r.base ? [{ ...r, deleted: true }] : [],
     )
     setTicked(new Set())
     change(next)
-    setCursor((c) => ({ ...c, row: clamp(first, next.length) }))
+    setCursor((c) => ({ ...c, row: clamp(first, linesFor(next).length) }))
     tell(
       `已標記刪除 ${targets.length} 列（:w 儲存後才會刪除，往來帳戶也會一起刪掉），u 可以復原`,
       `已刪除 ${targets.length} 列（往來帳戶也會一起刪掉），Ctrl-Z 可以復原`,
@@ -862,8 +961,8 @@ export function SplittingGrid({
   }
 
   function inviteLines(ids: Array<string>) {
-    const lines = linesOf(ids)
-    if (lines.length <= 1) return invite(lines.at(0))
+    const picked = linesOf(ids)
+    if (picked.length <= 1) return invite(picked.at(0))
     markLines(
       ids,
       (r) => {
@@ -875,14 +974,14 @@ export function SplittingGrid({
   }
 
   function uninviteLines(ids: Array<string>) {
-    const lines = linesOf(ids)
-    if (lines.length <= 1) return uninvite(lines.at(0))
+    const picked = linesOf(ids)
+    if (picked.length <= 1) return uninvite(picked.at(0))
     markLines(ids, uninviteLine, (n) => say(`${n} 條邀請連結 :w 儲存後作廢`))
   }
 
   function acceptLines(ids: Array<string>) {
-    const lines = linesOf(ids)
-    if (lines.length <= 1) return accept(lines.at(0))
+    const picked = linesOf(ids)
+    if (picked.length <= 1) return accept(picked.at(0))
     markLines(
       ids,
       (r) => {
@@ -894,8 +993,8 @@ export function SplittingGrid({
   }
 
   function shareLines(ids: Array<string>) {
-    const lines = linesOf(ids)
-    if (lines.length <= 1) return share(lines.at(0))
+    const picked = linesOf(ids)
+    if (picked.length <= 1) return share(picked.at(0))
     markLines(
       ids,
       (r) => {
@@ -910,16 +1009,16 @@ export function SplittingGrid({
   }
 
   function unshareLines(ids: Array<string>) {
-    const lines = linesOf(ids)
-    if (lines.length <= 1) return unshare(lines.at(0))
+    const picked = linesOf(ids)
+    if (picked.length <= 1) return unshare(picked.at(0))
     markLines(ids, unshareLine, (n) => say(`${n} 條分享連結 :w 儲存後停用`))
   }
 
   /** `:archive` and `:unarchive`: groups archived or taken out of the archive. */
   function archiveLines(ids: Array<string>, on: boolean) {
-    const lines = linesOf(ids)
-    if (lines.length <= 1) {
-      const row = lines.at(0)
+    const picked = linesOf(ids)
+    if (picked.length <= 1) {
+      const row = picked.at(0)
       if (row && row.archived !== on) toggleArchived(row)
       return
     }
@@ -955,7 +1054,8 @@ export function SplittingGrid({
   /** New lines after the cursor's, each with its kind; the cursor on the first. */
   function insertLines(made: Array<PartyRow>) {
     let next = latest.current
-    let at = next.length === 0 ? 0 : cursor.row + 1
+    const by = rowIndexOf(current)
+    let at = next.length === 0 ? 0 : by < 0 ? next.length : by + 1
     for (const r of made) {
       const i = insertIndex(next, r.kind, at)
       next = next.toSpliced(i, 0, r)
@@ -963,14 +1063,14 @@ export function SplittingGrid({
     }
     change(next)
     setTicked(new Set())
-    const first = next.findIndex((r) => r.id === made[0]?.id)
+    const first = lineIndex(next, made[0]?.id ?? '')
     if (first >= 0) setCursor((c) => ({ ...c, row: first }))
   }
 
   /** New groups with the same members as the groups among the lines (Ctrl-D, the page's own paste). */
-  function copyGroups(lines: Array<PartyRow>): number {
+  function copyGroups(from: Array<PartyRow>): number {
     const made: Array<PartyRow> = []
-    for (const g of lines) {
+    for (const g of from) {
       if (g.kind !== 'group' || g.deleted) continue
       made.push(copyGroup(g, [...latest.current, ...made], crypto.randomUUID()))
     }
@@ -1035,9 +1135,9 @@ export function SplittingGrid({
   }
 
   /** `x`: archive a group or take it out of the archive. */
-  function toggleArchived(row: PartyRow | undefined) {
+  function toggleArchived(row: Line | undefined) {
     if (!row) return
-    const reason = lockedReason(row, 'archived')
+    const reason = locked(row, 'archived')
     if (reason) return say(reason, 'error')
     patchRow(row.id, { archived: !row.archived })
     say(
@@ -1048,28 +1148,108 @@ export function SplittingGrid({
   }
 
   /** `gx` / :open: the friend's or group's expenses. */
-  function openPage(row: PartyRow | undefined) {
+  function openPage(row: Line | undefined) {
     if (!row) return
     if (row.kind === 'request')
       return say('朋友邀請還沒有分帳；接受後才有', 'error')
     if (!row.base) return say('先 :w 儲存，才能打開它的分帳', 'error')
-    if (row.kind === 'friend')
-      void navigate({ to: '/friends/$friendId', params: { friendId: row.id } })
-    else void navigate({ to: '/groups/$groupId', params: { groupId: row.id } })
+    if (row.kind === 'group')
+      return void navigate({
+        to: '/groups/$groupId',
+        params: { groupId: row.id },
+      })
+    if (!hasFriendPage(row))
+      return say(
+        row.ref
+          ? `${row.name} 只是群組的成員：在群組的分帳看他；類型改成朋友（:w 儲存）就能直接分帳`
+          : '先 :w 儲存，才能打開它的分帳',
+        'error',
+      )
+    void navigate({
+      to: '/friends/$friendId',
+      params: { friendId: rowIdOf(row.id) },
+    })
+  }
+
+  // ---------- member lines (ADR-193)
+
+  /** Why a line's cell cannot be edited: a member line's, or a row's. */
+  function locked(row: Line, col: PartyColumn): string | null {
+    return row.ref ? memberLineLocked(row, col) : lockedReason(row, col)
+  }
+
+  /** `za`, `zo`, `zc`: a group's members shown as lines under it, or folded away. */
+  function fold(how: 'toggle' | 'open' | 'close', line = current) {
+    if (!line) return
+    const gid = line.ref
+      ? line.ref.group
+      : line.kind === 'group'
+        ? line.id
+        : null
+    if (!gid) return say('游標移到群組上，za 展開或收合它的成員', 'error')
+    const was = shownGroups.has(gid)
+    const want = how === 'toggle' ? !was : how === 'open'
+    if (want === was) return
+    const next = new Set(shownGroups)
+    if (want) next.add(gid)
+    else next.delete(gid)
+    setShownGroups(next)
+    // Folding from a member line leaves the cursor on the group's.
+    const at = lineIndex(latest.current, want ? line.id : gid, next)
+    setCursor((c) => ({ ...c, row: Math.max(0, at) }))
+  }
+
+  /** `zR` and `zM`: every group unfolded, or all folded. */
+  function foldAll(on: boolean) {
+    const at = current ? (current.ref ? current.ref.group : current.id) : ''
+    const next: ReadonlySet<string> = on
+      ? new Set(rows.filter((r) => r.kind === 'group').map((r) => r.id))
+      : new Set()
+    setShownGroups(next)
+    setCursor((c) => ({
+      ...c,
+      row: Math.max(0, lineIndex(latest.current, at, next)),
+    }))
+  }
+
+  /** `o` on a member line: the group's 成員 picker, to add someone. */
+  function addMembersTo(groupId: string) {
+    const g = latest.current.find((r) => r.id === groupId)
+    if (!g) return
+    const reason = lockedReason(g, 'members')
+    if (reason) return say(reason, 'error')
+    setCursor({
+      row: Math.max(0, lineIndex(latest.current, groupId)),
+      col: columns.indexOf('members'),
+    })
+    openMembers(g)
+  }
+
+  /** A member made a friend, or only a member again (the 類型 of a member line). */
+  function setMemberKind(line: Line, kind: PartyKind) {
+    const p = memberKindPatch(line, kindLabels[kind])
+    if (typeof p === 'string') return say(p, 'error')
+    if (!p.kind) return
+    patchRow(line.id, p)
+    say(
+      p.kind === 'friend'
+        ? `${line.name} 會成為你的朋友，出現在朋友裡，可以直接分帳；還是同一個人（:w 儲存）`
+        : `${line.name} 會改回只是群組的成員，不在朋友裡（:w 儲存）`,
+    )
   }
 
   // ---------- cells
 
   function startInsertAt(index: number, colIndex: number, clear = false) {
     const now = latest.current
-    const row = now.at(index)
+    const row = linesFor(now).at(index)
     const col = columns[colIndex]
     if (!row)
       return tell(
         '還沒有朋友或群組，按 o 新增',
         '還沒有朋友或群組，按「新增朋友」',
       )
-    const reason = lockedReason(row, col)
+    const reason = locked(row, col)
     if (reason) return say(reason, 'error')
     if (col === 'archived') return toggleArchived(row)
     if (col === 'edit') {
@@ -1097,14 +1277,13 @@ export function SplittingGrid({
   }
 
   /** Why a cell cannot be edited, or null (a click in standard mode only says it). */
-  function cellBlocked(row: PartyRow, col: PartyColumn): string | null {
-    return (
-      lockedReason(row, col) ?? (col === 'edit' ? editBlocked(row, me) : null)
-    )
+  function cellBlocked(row: Line, col: PartyColumn): string | null {
+    return locked(row, col) ?? (col === 'edit' ? editBlocked(row, me) : null)
   }
 
   /** A yes/no cell, changed by a click rather than typed: 封存, a friend's 可修改. */
-  function isTick(row: PartyRow, col: PartyColumn): boolean {
+  function isTick(row: Line, col: PartyColumn): boolean {
+    if (row.ref) return false
     return col === 'archived' || (col === 'edit' && row.kind !== 'group')
   }
 
@@ -1239,17 +1418,17 @@ export function SplittingGrid({
         policyLabels[current.editPolicy],
         (o) => o.value,
       )
-    if (mode === 'insert' && current && column === 'becomes') {
+    if (mode === 'insert' && currentRow && column === 'becomes') {
       // `@username` is typed; the list is the caller's other placeholders.
       if (edit.trim().startsWith('@')) return []
       return rankCell(
-        becomesChoices(current, rows).map((r) => ({
+        becomesChoices(currentRow, rows).map((r) => ({
           value: r.name,
           label: r.name,
           hint: '你的朋友：合成一位',
         })),
         edit,
-        partyCellText(current, column, rows),
+        partyCellText(currentRow, column, rows),
         (o) => o.value,
       )
     }
@@ -1266,7 +1445,7 @@ export function SplittingGrid({
       )
     if (mode !== 'insert' || !current || column !== 'kind') return []
     return rankCell(
-      newKinds.map((k) => ({
+      (current.ref ? memberKinds : newKinds).map((k) => ({
         value: kindLabels[k],
         label: kindLabels[k],
       })),
@@ -1294,11 +1473,20 @@ export function SplittingGrid({
   function commitCell(text: string): boolean {
     if (!current) return false
     opened.current = null
+    if (current.ref && column === 'kind') {
+      const kind = memberKinds.find((k) => kindLabels[k] === text.trim())
+      if (!kind) {
+        say('請從清單選：成員或朋友', 'error')
+        return false
+      }
+      if (kind !== current.kind) setMemberKind(current, kind)
+      return true
+    }
     const patch =
       column === 'budget'
         ? budgetPatch(current, text, budgets)
         : column === 'becomes'
-          ? becomesPatch(current, text, rows)
+          ? becomesPatch(currentRow ?? current, text, rows)
           : column === 'edit'
             ? editPatch(text)
             : partyPatch(column, text)
@@ -1355,8 +1543,19 @@ export function SplittingGrid({
 
   function reportProblems(found: Map<string, PartyProblem>): false {
     setProblems(found)
-    const first = rows.findIndex((r) => found.has(r.id))
-    const p = found.get(rows[first]?.id ?? '')
+    let first = lines.findIndex((l) => found.has(rowIdOf(l.id)))
+    let p = found.get(rowIdOf(lines[first]?.id ?? ''))
+    if (first < 0 && found.size > 0) {
+      // A person's problem: their group unfolds to show their line.
+      const [id, problem] = [...found][0]
+      p = problem
+      const g = rows.find((r) => r.kind === 'group' && r.members.includes(id))
+      if (g) {
+        const unfolded = new Set(shownGroups).add(g.id)
+        setShownGroups(unfolded)
+        first = lineIndex(rows, id, unfolded)
+      }
+    }
     // Standard mode saved by itself: the problem stays on its line, the
     // cursor where the user went.
     if (standard) {
@@ -1394,7 +1593,7 @@ export function SplittingGrid({
     if (blank.length > 0) {
       const kept = rows.filter((r) => !blank.includes(r))
       put(kept)
-      setCursor((c) => ({ ...c, row: clamp(c.row, kept.length) }))
+      setCursor((c) => ({ ...c, row: clamp(c.row, linesFor(kept).length) }))
     }
     const found = new Map<string, PartyProblem>()
     for (const [i, row] of rows.entries()) {
@@ -1513,9 +1712,9 @@ export function SplittingGrid({
           // Lines still unsaved (the one typed in, those held, and any
           // changed meanwhile) are laid over what was saved, in the page's
           // order; undo keeps working (rebaseLines).
-          const lines = latest.current
+          const before = latest.current
           const saved = new Map(next.map((r) => [r.id, r]))
-          const left = lines.flatMap((r) => {
+          const left = before.flatMap((r) => {
             if (partyStatus(r, me) === 'clean') return []
             if (isBlankNewParty(r) && r.id !== except) return []
             const was = sent.get(r.id)
@@ -1526,14 +1725,17 @@ export function SplittingGrid({
           })
           const laid = keepOrder(
             initialRows(next, { version: DRAFT_VERSION, rows: left }),
-            lines.map((r) => r.id),
+            before.map((r) => r.id),
           )
           put(laid)
           setProblems(found)
           setCursor((c) => {
-            const at = lines[c.row]?.id
-            const i = laid.findIndex((r) => r.id === at)
-            return { ...c, row: i >= 0 ? i : clamp(c.row, laid.length) }
+            const at = linesFor(before)[c.row]?.id ?? ''
+            const i = lineIndex(laid, at)
+            return {
+              ...c,
+              row: i >= 0 ? i : clamp(c.row, linesFor(laid).length),
+            }
           })
           setSavedAt(Date.now())
           if (found.size > 0) reportProblems(found)
@@ -1542,7 +1744,7 @@ export function SplittingGrid({
           history.current = { undo: [], redo: [] }
           put(next)
           setProblems(new Map())
-          setCursor((c) => ({ ...c, row: clamp(c.row, next.length) }))
+          setCursor((c) => ({ ...c, row: clamp(c.row, linesFor(next).length) }))
         }
         const links =
           (data.invites.length || data.revoked
@@ -1598,7 +1800,7 @@ export function SplittingGrid({
     if (yes) {
       tried.current = ''
       void save(
-        standard && mode === 'insert' ? (current?.id ?? null) : null,
+        standard && mode === 'insert' && current ? rowIdOf(current.id) : null,
         new Set(asked.ids),
       )
       return
@@ -1615,7 +1817,7 @@ export function SplittingGrid({
     writeDraft(null)
     change(fresh)
     setProblems(new Map())
-    setCursor((c) => ({ ...c, row: clamp(c.row, fresh.length) }))
+    setCursor((c) => ({ ...c, row: clamp(c.row, linesFor(fresh).length) }))
     say('已放棄所有未儲存的變更（u 可以復原）')
   }
 
@@ -1669,6 +1871,11 @@ export function SplittingGrid({
       if (op === 'gg')
         return done(() => moveTo(p.count ? count - 1 : 0, cursor.col))
       if (op === 'gx') return done(() => openPage(current))
+      if (op === 'za') return done(() => fold('toggle'))
+      if (op === 'zo') return done(() => fold('open'))
+      if (op === 'zc') return done(() => fold('close'))
+      if (op === 'zR') return done(() => foldAll(true))
+      if (op === 'zM') return done(() => foldAll(false))
       const dir = p.op === '<C-w>' ? windowDirection(k) : null
       if (dir) return done(() => movePane(dir, gridRef.current))
       pending.current = { count: '', op: '' }
@@ -1701,9 +1908,10 @@ export function SplittingGrid({
         return done(() => moveTo(cursor.row, columns.length - 1))
       case 'G':
         return done(() =>
-          moveTo(p.count ? count - 1 : rows.length - 1, cursor.col),
+          moveTo(p.count ? count - 1 : lines.length - 1, cursor.col),
         )
       case 'g':
+      case 'z':
       case '<C-w>':
         pending.current = { count: p.count, op: k }
         return true
@@ -1748,7 +1956,7 @@ export function SplittingGrid({
       case 'v':
       case 'V':
         return done(() => {
-          if (rows.length === 0) return
+          if (lines.length === 0) return
           setAnchor(cursor.row)
           setMode('visual')
         })
@@ -1868,13 +2076,13 @@ export function SplittingGrid({
 
   // ---------- standard mode (ADR-155): pointer and ordinary keys
 
-  function tickRange(from: number, to: number, list = rows) {
+  function tickRange(from: number, to: number, list: Array<Line> = lines) {
     const lo = Math.max(0, Math.min(from, to))
     const hi = Math.min(list.length - 1, Math.max(from, to))
     setTicked(new Set(list.slice(lo, hi + 1).map((r) => r.id)))
   }
 
-  function toggleTick(index: number, list = rows) {
+  function toggleTick(index: number, list: Array<Line> = lines) {
     const row = list.at(index)
     if (!row) return
     const next = new Set(ticked)
@@ -1898,7 +2106,7 @@ export function SplittingGrid({
     if (standard) {
       if (!leaveCell()) return
       // Leaving the cell may have moved lines (a new line gone, a kind changed).
-      const list = latest.current
+      const list = linesFor(latest.current)
       const at = list.findIndex((r) => r.id === id)
       if (at < 0) return
       setCursor({ row: at, col })
@@ -1959,7 +2167,7 @@ export function SplittingGrid({
           redo()
           return true
         case 'a':
-          setTicked(new Set(rows.map((r) => r.id)))
+          setTicked(new Set(lines.map((r) => r.id)))
           return true
         case 's':
           tried.current = ''
@@ -1973,7 +2181,7 @@ export function SplittingGrid({
           moveTo(0, cursor.col)
           return true
         case 'end':
-          moveTo(rows.length - 1, cursor.col)
+          moveTo(lines.length - 1, cursor.col)
           return true
         default:
           return false
@@ -2114,7 +2322,7 @@ export function SplittingGrid({
     const id = el?.dataset.rowId
     if (!id) return
     if (mode === 'insert' && !leaveCell()) return
-    const list = latest.current
+    const list = linesFor(latest.current)
     const index = list.findIndex((r) => r.id === id)
     if (index < 0) return
     if (standard) {
@@ -2156,6 +2364,14 @@ export function SplittingGrid({
     })
     const canUnshare = live.some((r) => typeof unshareLine(r) !== 'string')
     const canSet = one !== null && !cellBlocked(one, 'becomes')
+    // A member line's person (ADR-193), and a group's members folded or not.
+    const member = one?.ref && !one.deleted ? one : null
+    const canKind = member !== null && memberKindBlocked(member) === null
+    const foldable =
+      one && !one.deleted && (one.ref || one.kind === 'group') ? one : null
+    const unfolded = foldable
+      ? shownGroups.has(foldable.ref ? foldable.ref.group : foldable.id)
+      : false
     // A menu action ends a visual selection, as its key would.
     const act = (run: () => unknown) => () => {
       if (mode === 'visual') setMode('normal')
@@ -2175,19 +2391,52 @@ export function SplittingGrid({
             gridRef.current?.focus({ preventScroll: true })
         }}
       >
-        {one && one.base && one.kind !== 'request' && !one.deleted && (
-          <ContextMenuItem onSelect={act(() => openPage(one))}>
-            打開分帳{keys('gx')}
+        {one &&
+          one.base &&
+          (one.kind === 'group' || hasFriendPage(one)) &&
+          !one.deleted && (
+            <ContextMenuItem onSelect={act(() => openPage(one))}>
+              打開分帳{keys('gx')}
+            </ContextMenuItem>
+          )}
+        {foldable && (
+          <ContextMenuItem
+            onSelect={act(() => fold(unfolded ? 'close' : 'open', foldable))}
+          >
+            {unfolded ? '收合成員' : '展開成員'}
+            {keys('za')}
           </ContextMenuItem>
         )}
-        <ContextMenuItem
-          onSelect={act(() => {
-            if (leaveCell()) openRow(true, standard ? 'friend' : undefined)
-          })}
-        >
-          {standard ? '新增朋友' : '新增'}
-          {keys('o')}
-        </ContextMenuItem>
+        {member && canKind && (
+          <ContextMenuItem
+            onSelect={act(() =>
+              setMemberKind(
+                member,
+                member.kind === 'friend' ? 'person' : 'friend',
+              ),
+            )}
+          >
+            {member.kind === 'friend' ? '改回只是成員' : '設為朋友'}
+          </ContextMenuItem>
+        )}
+        {member ? (
+          <ContextMenuItem
+            onSelect={act(() => {
+              if (leaveCell() && member.ref) addMembersTo(member.ref.group)
+            })}
+          >
+            新增成員{keys('o')}
+          </ContextMenuItem>
+        ) : (
+          <ContextMenuItem
+            onSelect={act(() => {
+              if (leaveCell()) openRow(true, standard ? 'friend' : undefined)
+            })}
+          >
+            {standard ? '新增朋友' : '新增'}
+            {keys('o')}
+          </ContextMenuItem>
+        )}
         <ContextMenuSeparator />
         <ContextMenuItem
           disabled={n === 0}
@@ -2347,7 +2596,7 @@ export function SplittingGrid({
         tabIndex={0}
         role="grid"
         aria-label="分帳"
-        aria-rowcount={rows.length}
+        aria-rowcount={lines.length}
         data-pane="friends"
         data-editor
         onKeyDown={
@@ -2407,7 +2656,7 @@ export function SplittingGrid({
                       <Checkbox
                         aria-label="全選"
                         checked={
-                          rows.length > 0 && ticked.size === rows.length
+                          lines.length > 0 && ticked.size === lines.length
                             ? true
                             : ticked.size > 0
                               ? 'indeterminate'
@@ -2417,9 +2666,9 @@ export function SplittingGrid({
                           e.preventDefault()
                           if (e.button !== 0) return
                           setTicked(
-                            ticked.size === rows.length
+                            ticked.size === lines.length
                               ? new Set()
-                              : new Set(rows.map((r) => r.id)),
+                              : new Set(lines.map((r) => r.id)),
                           )
                         }}
                         onClick={(e) => e.preventDefault()}
@@ -2445,7 +2694,7 @@ export function SplittingGrid({
                   ))}
                 </div>
 
-                {rows.length === 0 && (
+                {lines.length === 0 && (
                   <p className="px-4 py-6 text-sm text-muted-foreground">
                     還沒有朋友或群組。
                     {standard ? (
@@ -2461,7 +2710,7 @@ export function SplittingGrid({
                 )}
 
                 <div
-                  style={{ height: rows.length * ROW_HEIGHT }}
+                  style={{ height: lines.length * ROW_HEIGHT }}
                   className="relative"
                 >
                   {selection && (
@@ -2500,18 +2749,34 @@ export function SplittingGrid({
                     </>
                   )}
 
-                  {rows.map((row, index) => (
+                  {lines.map((row, index) => (
                     <PartyLine
                       key={row.id}
                       row={row}
                       rows={rows}
                       index={index}
                       layout={layout}
-                      state={states[index]}
-                      problem={problems.get(row.id)}
+                      state={partyStatus(row, me)}
+                      problem={problems.get(rowIdOf(row.id))}
                       minorUnits={minorUnits}
-                      budgetName={budgetText(row, budgets)}
-                      first={index > 0 && rows[index - 1].kind !== row.kind}
+                      budgetName={row.ref ? '' : budgetText(row, budgets)}
+                      first={
+                        index > 0 &&
+                        sectionOf(lines[index - 1]) !== sectionOf(row)
+                      }
+                      memberBalance={
+                        row.ref ? memberBalance(rows, row.ref) : null
+                      }
+                      fold={
+                        row.kind === 'group' && !row.ref
+                          ? {
+                              open: shownGroups.has(row.id),
+                              onToggle: () => {
+                                if (leaveCell()) fold('toggle', row)
+                              },
+                            }
+                          : null
+                      }
                       canCopy={tokenOf(row) !== null}
                       onCopy={() => void copyInvite(row)}
                       canCopyShare={shareTokenOf(row) !== null}
@@ -2530,7 +2795,7 @@ export function SplittingGrid({
                       ticked={standard ? ticked.has(row.id) : null}
                       onTick={(shift) => {
                         if (!leaveCell()) return
-                        const list = latest.current
+                        const list = linesFor(latest.current)
                         const at = list.findIndex((r) => r.id === row.id)
                         if (at < 0) return
                         if (shift) tickRange(tickFrom.current, at, list)
@@ -2698,6 +2963,8 @@ function PartyLine({
   minorUnits,
   budgetName,
   first,
+  memberBalance: inGroup,
+  fold,
   canCopy,
   onCopy,
   canCopyShare,
@@ -2710,7 +2977,8 @@ function PartyLine({
   onPick,
   onGo,
 }: {
-  row: PartyRow
+  /** The line: a row, or a member line (`ref`) showing its person. */
+  row: Line
   rows: Array<PartyRow>
   index: number
   layout: Layout
@@ -2721,6 +2989,10 @@ function PartyLine({
   budgetName: string
   /** The first line of its kind after the other kind's: a rule above it. */
   first: boolean
+  /** A member line's balance in its group (ADR-193); null for other lines. */
+  memberBalance: number | null
+  /** A group's arrow that shows or hides its members' lines (za); null for others. */
+  fold: { open: boolean; onToggle: () => void } | null
   /** Whether the line's claim link can be copied. */
   canCopy: boolean
   onCopy: () => void
@@ -2746,12 +3018,120 @@ function PartyLine({
   const muted = 'text-muted-foreground'
   const balance = balanceOfRow(row)
 
+  /** A member line's cells (ADR-193): the person, in this group. */
+  function memberContent(c: PartyColumn, col: number): React.ReactNode {
+    const bad = problem?.field === c && 'text-destructive'
+    const owed = inGroup ?? 0
+    switch (c) {
+      case 'name':
+        return (
+          <span key={c} data-col={col} className={cn(cell, 'pl-7', bad)}>
+            <span aria-hidden className="mr-1.5 shrink-0 text-rule">
+              └
+            </span>
+            <span className="truncate">{row.name}</span>
+            {registered(row) && (
+              <span className="ml-2 shrink-0 text-xs text-muted-foreground">
+                有帳號
+              </span>
+            )}
+            {hasFriendPage(row) && (
+              <Link
+                to="/friends/$friendId"
+                params={{ friendId: rowIdOf(row.id) }}
+                tabIndex={-1}
+                aria-label={`打開和「${row.name}」的分帳`}
+                title={words('打開分帳（gx）')}
+                className="ml-auto flex shrink-0 items-center gap-0.5 pl-2 text-xs text-muted-foreground opacity-60 group-hover/row:opacity-100 hover:text-kraft"
+                onMouseDown={(e) => {
+                  e.stopPropagation()
+                  if (e.button === 0) onGo(col)
+                }}
+              >
+                分帳
+                <ArrowUpRightIcon className="size-3.5" />
+              </Link>
+            )}
+          </span>
+        )
+      case 'kind':
+        return (
+          <span
+            key={c}
+            data-col={col}
+            className={cn(cell, row.kind === 'person' && muted, bad)}
+          >
+            <Hinted
+              hint={words(
+                row.kind === 'friend'
+                  ? `${row.name} 是你的朋友，也在朋友裡；改成「成員」就只留在群組（i 從清單改）`
+                  : `${row.name} 只是群組的成員；改成「朋友」就能直接分帳，還是同一個人（i 從清單改）`,
+              )}
+            >
+              <span>{kindLabels[row.kind]}</span>
+            </Hinted>
+          </span>
+        )
+      case 'balance':
+        return (
+          <span
+            key={c}
+            data-col={col}
+            className={cn(
+              cell,
+              'amount justify-end',
+              owed > 0 ? 'text-positive' : owed < 0 ? 'amount-negative' : muted,
+            )}
+          >
+            <Hinted
+              hint={
+                owed > 0
+                  ? `群組欠 ${row.name} ${formatAmount(owed, minorUnits)}`
+                  : owed < 0
+                    ? `${row.name} 欠群組 ${formatAmount(-owed, minorUnits)}`
+                    : `${row.name} 在群組裡已結清`
+              }
+            >
+              <span className="truncate">{formatAmount(owed, minorUnits)}</span>
+            </Hinted>
+          </span>
+        )
+      case 'invite':
+      case 'becomes':
+        return content(c, col)
+      default:
+        return <span key={c} data-col={col} className={cell} />
+    }
+  }
+
   function content(c: PartyColumn, col: number): React.ReactNode {
     const bad = problem?.field === c && 'text-destructive'
     switch (c) {
       case 'name':
         return (
           <span key={c} data-col={col} className={cn(cell, bad)}>
+            {fold && (
+              // The mouse's za: the members as lines under the group.
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={fold.open ? '收合成員' : '展開成員'}
+                aria-expanded={fold.open}
+                title={words(fold.open ? '收合成員（za）' : '展開成員（za）')}
+                className="-ml-1 mr-1 shrink-0 rounded-sm text-muted-foreground hover:text-foreground"
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  if (e.button === 0) fold.onToggle()
+                }}
+              >
+                {fold.open ? (
+                  <ChevronDownIcon className="size-3.5" />
+                ) : (
+                  <ChevronRightIcon className="size-3.5" />
+                )}
+              </button>
+            )}
             <span className="truncate">{row.name}</span>
             {requestOf(row) && (
               <span className="ml-2 shrink-0 font-mono text-xs text-muted-foreground">
@@ -2905,11 +3285,11 @@ function PartyLine({
         )
       case 'becomes': {
         const text = becomesText(row, rows)
+        const target = (
+          row.base as { becomes?: PlaceholderTarget | null } | null
+        )?.becomes
         const waiting =
-          row.kind === 'friend' &&
-          !!(row.base as Friend | null)?.becomes &&
-          ((row.base as Friend).becomes?.waitingFriend ||
-            ((row.base as Friend).becomes?.waitingGroups.length ?? 0) > 0)
+          !!target && (target.waitingFriend || target.waitingGroups.length > 0)
         return (
           <span
             key={c}
@@ -3001,6 +3381,7 @@ function PartyLine({
         row.archived && !row.deleted && 'text-muted-foreground',
         ticked && 'bg-kraft/15',
         ticked !== null && 'cursor-text',
+        row.ref && !ticked && 'bg-muted/20',
       )}
       style={{
         top: index * ROW_HEIGHT,
@@ -3053,7 +3434,9 @@ function PartyLine({
         )}
         {marker}
       </span>
-      {partyColumns.map((c, col) => content(c, col))}
+      {partyColumns.map((c, col) =>
+        row.ref ? memberContent(c, col) : content(c, col),
+      )}
     </div>
   )
 }

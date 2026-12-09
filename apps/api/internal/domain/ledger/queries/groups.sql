@@ -24,7 +24,8 @@ select g.id, g.name, g.currency, (g.archived_at is not null)::boolean as archive
 -- name: ListGroupMembers :many
 -- The members of the groups, the admin first, with what each has paid and
 -- shared in the group's expenses (deleted ones left out).
-select gm.group_id, u.id as user_id, u.display_name, (u.username is null)::boolean as placeholder, gm.role, gm.pending,
+select gm.group_id, u.id as user_id, u.display_name, (u.username is null)::boolean as placeholder, u.created_by,
+       gm.role, gm.pending,
        coalesce((select sum(p.amount) from shared_expense_payers p
                    join shared_expenses se on se.id = p.expense_id
                   where se.group_id = gm.group_id and se.deleted_at is null and p.user_id = u.id), 0)::bigint as paid,

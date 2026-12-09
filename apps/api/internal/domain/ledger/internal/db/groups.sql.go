@@ -348,7 +348,8 @@ func (q *Queries) ListGroupInvites(ctx context.Context, userID uuid.UUID) ([]Lis
 }
 
 const listGroupMembers = `-- name: ListGroupMembers :many
-select gm.group_id, u.id as user_id, u.display_name, (u.username is null)::boolean as placeholder, gm.role, gm.pending,
+select gm.group_id, u.id as user_id, u.display_name, (u.username is null)::boolean as placeholder, u.created_by,
+       gm.role, gm.pending,
        coalesce((select sum(p.amount) from shared_expense_payers p
                    join shared_expenses se on se.id = p.expense_id
                   where se.group_id = gm.group_id and se.deleted_at is null and p.user_id = u.id), 0)::bigint as paid,
@@ -370,6 +371,7 @@ type ListGroupMembersRow struct {
 	UserID      uuid.UUID
 	DisplayName string
 	Placeholder bool
+	CreatedBy   uuid.NullUUID
 	Role        GroupRole
 	Pending     bool
 	Paid        int64
@@ -393,6 +395,7 @@ func (q *Queries) ListGroupMembers(ctx context.Context, groupIds []uuid.UUID) ([
 			&i.UserID,
 			&i.DisplayName,
 			&i.Placeholder,
+			&i.CreatedBy,
 			&i.Role,
 			&i.Pending,
 			&i.Paid,
