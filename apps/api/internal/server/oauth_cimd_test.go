@@ -47,7 +47,12 @@ func TestOAuthClientMetadataDocument(t *testing.T) {
 	url := func(path string) string { return site.URL + path }
 	docs["/claude.json"] = map[string]any{
 		"client_id": url("/claude.json"), "client_name": "Claude", "redirect_uris": []string{redirect},
-		"token_endpoint_auth_method": "none", "grant_types": []string{"authorization_code", "refresh_token"},
+		// As claude.ai's own document has it: a grant type not offered here.
+		"token_endpoint_auth_method": "none", "response_types": []string{"code"}, "client_uri": "https://claude.ai",
+		"grant_types": []string{"authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:jwt-bearer"},
+	}
+	docs["/implicit.json"] = map[string]any{
+		"client_id": url("/implicit.json"), "redirect_uris": []string{redirect}, "grant_types": []string{"implicit"},
 	}
 	docs["/stolen.json"] = map[string]any{"client_id": "https://claude.ai/oauth.json", "redirect_uris": []string{redirect}}
 	docs["/secret.json"] = map[string]any{
@@ -84,6 +89,7 @@ func TestOAuthClientMetadataDocument(t *testing.T) {
 		{url("/stolen.json"), "its own URL"},
 		{url("/secret.json"), "must be none"},
 		{url("/missing.json"), "answered 404"},
+		{url("/implicit.json"), "must include authorization_code"},
 		{"https://example.com", "no path"},
 	} {
 		rec := check(tc.clientID, redirect)
