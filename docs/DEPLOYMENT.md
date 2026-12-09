@@ -52,11 +52,12 @@ App 用 `X-Forwarded-For` 中最後一個不是內網位址的項目當作用戶
 
 本站在 `<FACTUAL_PUBLIC_URL>/api/mcp` 提供 MCP 伺服器（streamable HTTP），讓 Claude 讀取預算：每月的資金池和預算（含可動用）、帳戶、類別、明細、排程、信用卡帳單、貸款、目標和分帳。允許記帳的連線還能新增、修改、刪除交易，分配和移動預算，以及記分帳。
 
-**claude.ai、Claude 桌面和手機 App**：在 Claude 的「連接器」新增自訂連接器，網址填 `https://money.example.com/api/mcp`，不用填 client ID 或 secret。Claude 會自己登記，並把瀏覽器帶到本站的授權頁 `/oauth/authorize`：先登入，再按「允許」（可以取消勾選「也允許記帳」，只讓它讀取）。這要靠 OAuth，所以：
+**claude.ai、Claude 桌面和手機 App**：在 Claude 的「連接器」新增自訂連接器，網址填 `https://money.example.com/api/mcp`，不用填 client ID 或 secret。「OAuth 用戶端」選「Claude 的 OAuth 用戶端（CIMD）」或「自動註冊（DCR）」都可以：CIMD 由 claude.ai 上的說明文件證明它是 Claude，授權頁會顯示「已由 claude.ai 確認身分」；DCR 是 Claude 先向本站登記自己。之後 Claude 把瀏覽器帶到本站的授權頁 `/oauth/authorize`：先登入，再按「允許」（可以取消勾選「也允許記帳」，只讓它讀取）。這要靠 OAuth，所以：
 
 - `FACTUAL_PUBLIC_URL` 必須正是 Claude 連進來的那個 https 網址：授權伺服器的 issuer 和 MCP 的 resource 都由它決定，不一致時 Claude 會拒絕連線。
 - 反向代理要把 `/.well-known/oauth-protected-resource`、`/.well-known/oauth-authorization-server` 和 `/api/oauth/*` 也轉給 App（上面的設定是整個網站都轉，已經涵蓋）。
 - 站台必須能從網際網路連到：claude.ai 是從 Anthropic 的伺服器連過來，只在內網的站台只能用下面的 Claude Code。
+- 用 CIMD 時，本站要能連到 claude.ai（去讀它的說明文件）；只允許連往公開網址，不會被騙去讀內網。
 
 **Claude Code**：一樣可以直接 `claude mcp add --transport http factual https://money.example.com/api/mcp`，第一次使用時會開瀏覽器授權。也可以在「設定 → 使用者」自己那一列底下的「存取權杖」建立權杖（`fct_` 開頭，只會顯示一次，並自動複製連線指令），例如：
 

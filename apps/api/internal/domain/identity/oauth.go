@@ -24,6 +24,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -268,15 +269,7 @@ func (s *Service) checkAuthRequest(ctx context.Context, r api.OAuthRequest) (aut
 	if s.issuer == "" {
 		return authRequest{}, nil, apperr.New(http.StatusNotFound, "oauth_off", "OAuth is not set up on this server")
 	}
-	unknown := apperr.New(http.StatusBadRequest, "oauth_client_unknown", "no such client: connect again from the app")
-	id, err := uuid.Parse(r.ClientId)
-	if err != nil {
-		return authRequest{}, nil, unknown
-	}
-	client, err := s.q.GetOAuthClient(ctx, id)
-	if isNoRows(err) {
-		return authRequest{}, nil, unknown
-	}
+	client, err := s.authClient(ctx, strings.TrimSpace(r.ClientId))
 	if err != nil {
 		return authRequest{}, nil, err
 	}
@@ -305,6 +298,38 @@ func (s *Service) checkAuthRequest(ctx context.Context, r api.OAuthRequest) (aut
 		return ar, oauthError(0, "invalid_target", "the only resource here is "+s.Resource()), nil
 	}
 	return ar, nil, nil
+}
+
+// authClient is the client an authorization request names: a registered
+// one by its id, or one known by its metadata document (ADR-187).
+func (s *Service) authClient(ctx context.Context, clientID string) (db.OauthClient, error) {
+	if isDocumentClient(clientID) {
+		c, err := s.documentClient(ctx, clientID)
+		var de documentError
+		if errors.As(err, &de) {
+			return c, apperr.New(http.StatusBadRequest, "oauth_client_document", de.Error())
+		}
+		return c, err
+	}
+	unknown := apperr.New(http.StatusBadRequest, "oauth_client_unknown", "no such client: connect again from the app")
+	id, err := uuid.Parse(clientID)
+	if err != nil {
+		return db.OauthClient{}, unknown
+	}
+	c, err := s.q.GetOAuthClient(ctx, id)
+	if isNoRows(err) {
+		return c, unknown
+	}
+	return c, err
+}
+
+// verifiedBy is the site that vouches for a client: the host of its
+// metadata document; "" for a registered client, which names itself.
+func verifiedBy(c db.OauthClient) string {
+	if !c.MetadataUrl.Valid {
+		return ""
+	}
+	return redirectHost(c.MetadataUrl.String)
 }
 
 // isResource says whether a resource parameter (RFC 8707) names the MCP
@@ -343,6 +368,9 @@ func (h *Handlers) CheckOAuthRequest(ctx context.Context, req api.CheckOAuthRequ
 	}
 	out := api.OAuthCheck{
 		ClientName: ar.client.Name, RedirectHost: redirectHost(ar.redirect), Write: ar.write,
+	}
+	if by := verifiedBy(ar.client); by != "" {
+		out.VerifiedBy = &by
 	}
 	if oerr != nil {
 		r := h.s.errorRedirect(ar, oerr)
@@ -403,6 +431,15 @@ type TokenResponse struct {
 // oauthClient authenticates a client at the token and revocation endpoints.
 func (s *Service) oauthClient(ctx context.Context, clientID, secret string) (db.OauthClient, error) {
 	invalid := oauthError(http.StatusUnauthorized, "invalid_client", "unknown client or wrong secret")
+	if isDocumentClient(clientID) {
+		// Known since its authorization request read the document; it has
+		// no secret.
+		c, err := s.q.GetOAuthClientByURL(ctx, pgtype.Text{String: clientID, Valid: true})
+		if isNoRows(err) {
+			return c, invalid
+		}
+		return c, err
+	}
 	id, err := uuid.Parse(clientID)
 	if err != nil {
 		return db.OauthClient{}, invalid
@@ -474,6 +511,9 @@ func (s *Service) exchangeCode(ctx context.Context, client db.OauthClient, r Tok
 		return TokenResponse{}, invalidGrant("code_verifier does not match the code_challenge")
 	}
 	name := client.Name
+	if name == "" {
+		name = verifiedBy(client)
+	}
 	if name == "" {
 		name = redirectHost(code.RedirectUri)
 	}

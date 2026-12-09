@@ -6,6 +6,7 @@ package identity
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -24,12 +25,16 @@ type Service struct {
 	oidc *OIDC
 	// issuer turns OAuth on (SetIssuer, oauth.go); "" keeps it off.
 	issuer string
+	// documents reads OAuth clients' metadata documents (oauth_cimd.go).
+	documents *http.Client
 }
 
 // New builds the service on the app database. oidc may be nil: OIDC login is
 // then unavailable.
 func New(pool *pgxpool.Pool, cfg config.Auth, oidc *OIDC) *Service {
-	return &Service{pool: pool, q: db.New(pool), cfg: cfg, now: time.Now, oidc: oidc}
+	return &Service{
+		pool: pool, q: db.New(pool), cfg: cfg, now: time.Now, oidc: oidc, documents: documentHTTPClient(),
+	}
 }
 
 // Handlers are the domain's API operations.
