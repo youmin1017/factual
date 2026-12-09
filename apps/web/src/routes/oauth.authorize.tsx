@@ -182,8 +182,7 @@ function ConsentPage() {
               </Button>
             </div>
             <p className="mt-4 text-xs leading-5 text-muted-foreground">
-              之後可以在「設定 →
-              使用者」自己那一列的「存取權杖」裡改成只能讀取或撤銷。
+              之後可以在「設定 → Claude 連線」改成只能讀取或撤銷。
             </p>
           </>
         )

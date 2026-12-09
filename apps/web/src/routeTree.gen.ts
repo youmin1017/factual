@@ -22,6 +22,7 @@ import { Route as AppBBudgetIdRouteImport } from './routes/_app/b/$budgetId'
 import { Route as AppFriendsIndexRouteImport } from './routes/_app/friends/index'
 import { Route as AppFriendsFriendIdRouteImport } from './routes/_app/friends/$friendId'
 import { Route as AppGroupsGroupIdRouteImport } from './routes/_app/groups/$groupId'
+import { Route as AppSettingsConnectorRouteImport } from './routes/_app/settings/connector'
 import { Route as AppSettingsEditorRouteImport } from './routes/_app/settings/editor'
 import { Route as AppSettingsHolidaysRouteImport } from './routes/_app/settings/holidays'
 import { Route as AppSettingsOidcProvidersRouteImport } from './routes/_app/settings/oidc-providers'
@@ -97,6 +98,11 @@ const AppGroupsGroupIdRoute = AppGroupsGroupIdRouteImport.update({
   path: '/groups/$groupId',
   getParentRoute: () => AppRoute,
 } as any)
+const AppSettingsConnectorRoute = AppSettingsConnectorRouteImport.update({
+  id: '/settings/connector',
+  path: '/settings/connector',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppSettingsEditorRoute = AppSettingsEditorRouteImport.update({
   id: '/settings/editor',
   path: '/settings/editor',
@@ -163,6 +169,7 @@ export interface FileRoutesByFullPath {
   '/b/$budgetId': typeof AppBBudgetIdRouteWithChildren
   '/friends/$friendId': typeof AppFriendsFriendIdRoute
   '/groups/$groupId': typeof AppGroupsGroupIdRoute
+  '/settings/connector': typeof AppSettingsConnectorRoute
   '/settings/editor': typeof AppSettingsEditorRoute
   '/settings/holidays': typeof AppSettingsHolidaysRoute
   '/settings/oidc-providers': typeof AppSettingsOidcProvidersRoute
@@ -186,6 +193,7 @@ export interface FileRoutesByTo {
   '/': typeof AppIndexRoute
   '/friends/$friendId': typeof AppFriendsFriendIdRoute
   '/groups/$groupId': typeof AppGroupsGroupIdRoute
+  '/settings/connector': typeof AppSettingsConnectorRoute
   '/settings/editor': typeof AppSettingsEditorRoute
   '/settings/holidays': typeof AppSettingsHolidaysRoute
   '/settings/oidc-providers': typeof AppSettingsOidcProvidersRoute
@@ -212,6 +220,7 @@ export interface FileRoutesById {
   '/_app/b/$budgetId': typeof AppBBudgetIdRouteWithChildren
   '/_app/friends/$friendId': typeof AppFriendsFriendIdRoute
   '/_app/groups/$groupId': typeof AppGroupsGroupIdRoute
+  '/_app/settings/connector': typeof AppSettingsConnectorRoute
   '/_app/settings/editor': typeof AppSettingsEditorRoute
   '/_app/settings/holidays': typeof AppSettingsHolidaysRoute
   '/_app/settings/oidc-providers': typeof AppSettingsOidcProvidersRoute
@@ -238,6 +247,7 @@ export interface FileRouteTypes {
     | '/b/$budgetId'
     | '/friends/$friendId'
     | '/groups/$groupId'
+    | '/settings/connector'
     | '/settings/editor'
     | '/settings/holidays'
     | '/settings/oidc-providers'
@@ -261,6 +271,7 @@ export interface FileRouteTypes {
     | '/'
     | '/friends/$friendId'
     | '/groups/$groupId'
+    | '/settings/connector'
     | '/settings/editor'
     | '/settings/holidays'
     | '/settings/oidc-providers'
@@ -286,6 +297,7 @@ export interface FileRouteTypes {
     | '/_app/b/$budgetId'
     | '/_app/friends/$friendId'
     | '/_app/groups/$groupId'
+    | '/_app/settings/connector'
     | '/_app/settings/editor'
     | '/_app/settings/holidays'
     | '/_app/settings/oidc-providers'
@@ -401,6 +413,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppGroupsGroupIdRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/settings/connector': {
+      id: '/_app/settings/connector'
+      path: '/settings/connector'
+      fullPath: '/settings/connector'
+      preLoaderRoute: typeof AppSettingsConnectorRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/settings/editor': {
       id: '/_app/settings/editor'
       path: '/settings/editor'
@@ -503,6 +522,7 @@ interface AppRouteChildren {
   AppBBudgetIdRoute: typeof AppBBudgetIdRouteWithChildren
   AppFriendsFriendIdRoute: typeof AppFriendsFriendIdRoute
   AppGroupsGroupIdRoute: typeof AppGroupsGroupIdRoute
+  AppSettingsConnectorRoute: typeof AppSettingsConnectorRoute
   AppSettingsEditorRoute: typeof AppSettingsEditorRoute
   AppSettingsHolidaysRoute: typeof AppSettingsHolidaysRoute
   AppSettingsOidcProvidersRoute: typeof AppSettingsOidcProvidersRoute
@@ -517,6 +537,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppBBudgetIdRoute: AppBBudgetIdRouteWithChildren,
   AppFriendsFriendIdRoute: AppFriendsFriendIdRoute,
   AppGroupsGroupIdRoute: AppGroupsGroupIdRoute,
+  AppSettingsConnectorRoute: AppSettingsConnectorRoute,
   AppSettingsEditorRoute: AppSettingsEditorRoute,
   AppSettingsHolidaysRoute: AppSettingsHolidaysRoute,
   AppSettingsOidcProvidersRoute: AppSettingsOidcProvidersRoute,

@@ -678,7 +678,7 @@ export const userKeys: Array<KeyGroup> = [
       ],
       [
         'za',
-        '自己那一列底下：展開或收起「密碼」「第三方帳號」「存取權杖」（zo 全部展開）',
+        '自己那一列底下：展開或收起「密碼」「第三方帳號」（zo 兩個都展開）',
       ],
       ['x', '停用或啟用使用者（停用的會被登出、不能登入；不能停用自己）'],
       ['o O', '新增一條邀請連結（:w 儲存後複製）'],
@@ -689,22 +689,11 @@ export const userKeys: Array<KeyGroup> = [
     ],
   },
   {
-    title: '密碼、第三方帳號和存取權杖（自己那一列底下）',
+    title: '密碼和第三方帳號（自己那一列底下）',
     entries: [
       ['i', '輸入密碼（不會顯示、不存草稿）；Tab 到下一格'],
       ['dd', '清掉輸入的密碼；在已連結的帳號上：標記解除（:w 才解除）'],
       ['i Enter', '在還沒連結的帳號上：前往連結（要先 :w 或 :e!）'],
-      [
-        'o',
-        '在「存取權杖」裡：新增一個給 Claude 連線用的權杖（填名稱，:w 後產生並複製 Claude Code 的連線指令）',
-      ],
-      ['i', '在權杖上：改名稱'],
-      ['x', '在權杖上：允許記帳或改成只能讀取（新的權杖預設可以記帳）'],
-      ['yy', '在剛建立的權杖上：再複製一次連線指令（權杖只會顯示這一次）'],
-      [
-        'dd',
-        '在權杖上：標記撤銷（:w 才撤銷；再 dd 取消）；claude.ai 等用 OAuth 連進來的「連線」也是這樣撤銷',
-      ],
     ],
   },
   {
@@ -712,7 +701,7 @@ export const userKeys: Array<KeyGroup> = [
     entries: [
       [
         ':w',
-        '儲存（帳號名稱、密碼、解除連結、存取權杖、使用者和連結）；新的連結第一條自動複製',
+        '儲存（帳號名稱、密碼、解除連結、使用者和連結）；新的連結第一條自動複製',
       ],
       [':invite 備註', '新增一條邀請連結'],
       [':reset', '新增一條重設游標所在使用者密碼的連結'],
@@ -878,6 +867,53 @@ export const goalStandard: Array<Entry> = [
   ['右鍵', '標記達成、封存、冷靜期、打開連結'],
 ]
 
+/** The Claude 連線 page (ADR-190): tokens and connections. */
+export const connectorKeys: Array<KeyGroup> = [
+  {
+    title: '移動',
+    entries: [
+      ['j k', '下一個、上一個'],
+      ['h l', '左右一欄'],
+      ['gg G', '第一個、最後一個'],
+      ['V', '選取幾個（x、d 一起改）'],
+    ],
+  },
+  {
+    title: '修改',
+    entries: [
+      [
+        'o O',
+        '新增一個給 Claude Code 用的權杖：填名稱，:w 後產生，連線指令自動複製（權杖只顯示這一次）',
+      ],
+      ['i c Enter', '改名稱；在「可以記帳」上按 Enter 是切換'],
+      ['x', '允許記帳或改成只能讀取（新的權杖預設可以記帳）'],
+      [
+        'dd',
+        '撤銷（:w 才撤銷；再 dd 取消）；從 claude.ai 來的連線也是這樣撤銷',
+      ],
+      ['yy', '在剛建立的權杖上：再複製一次 Claude Code 的連線指令'],
+      ['u Ctrl-r', '復原、重做（撤銷後的權杖不能復原）'],
+    ],
+  },
+  {
+    title: '指令',
+    entries: [
+      [':w', '儲存'],
+      [':write / :readonly', '允許記帳、改成只能讀取（游標那一個或選取的）'],
+      [':e!', '放棄未儲存的變更'],
+      [':q', '離開'],
+    ],
+  },
+]
+
+/** What the Claude 連線 page adds in standard mode. */
+export const connectorStandard: Array<Entry> = [
+  ['點名稱', '改名稱'],
+  ['點「可以記帳」', '切換成只能讀取，再點一次允許記帳'],
+  ['Delete', '撤銷勾選的權杖或連線'],
+  ['右鍵', '新增權杖、複製連線指令'],
+]
+
 /** What the 分帳 page adds in standard mode. */
 export const splittingStandard: Array<Entry> = [
   ['Delete', '刪除勾選的朋友或群組'],
@@ -908,10 +944,8 @@ export const accountStandard: Array<Entry> = [
 export const userStandard: Array<Entry> = [
   ['Delete', '作廢勾選的連結、移除核准的 email'],
   ['點「啟用」', '停用或啟用使用者'],
-  ['點「密碼」前的箭頭', '展開密碼、第三方帳號和存取權杖'],
-  ['點「存取權杖」的「新增」', '建立給 Claude 連線用的權杖，並複製連線指令'],
-  ['點權杖的「可以記帳」', '切換成只能讀取，再點一次允許記帳'],
-  ['右鍵', '邀請、重設密碼的連結、核准 email、撤銷權杖'],
+  ['點「密碼」前的箭頭', '展開密碼和第三方帳號'],
+  ['右鍵', '邀請、重設密碼的連結、核准 email'],
 ]
 
 /** What the identity providers page adds in standard mode. */
@@ -939,6 +973,7 @@ const paneNames: Record<Pane, string> = {
   accounts: '帳戶',
   providers: '第三方登入',
   users: '使用者',
+  connector: 'Claude 連線',
   main: '其他頁面',
 }
 
