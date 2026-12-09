@@ -41,7 +41,7 @@ const mcpVersion = "1.1.0"
 
 const mcpInstructions = `Factual is a self-hosted envelope budget: income goes to a pool (資金池), allocations move it into envelopes (預算, one per expense category or pooled parent), and an envelope's balance carries over from month to month. 可動用 (available) is an envelope's balance less what its schedules and goals hold. Amounts are integers in the budget's minor units (minorUnits from list_budgets; TWD has 0, so 1200 is NT$1,200); negative activity is spending. Every budget tool takes budgetId and defaults to the caller's default budget.`
 
-const mcpReadOnly = ` This token only reads; nothing can be changed through it (its owner can allow writing on the MCP 連線 settings page).`
+const mcpReadOnly = ` This token only reads; nothing can be changed through it (its owner can allow writing on the MCP settings page).`
 
 const mcpWriting = ` Writing tools change the budget at once, as the pages' own save does, and cannot be undone from here: before recording, allocating or deleting, say what will be done and, when anything was guessed (an account, a category, an amount), ask first. Names of accounts, categories (paths as 飲食/外食), payees, friends and groups are matched as list_accounts, list_categories and get_splitting give them. A schedule's rule is an RRULE; a new schedule whose start is in the past posts what is due at once.`
 
