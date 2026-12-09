@@ -82,6 +82,12 @@ func (s *Service) Issuer() string {
 // Resource is the protected resource OAuth tokens are for: the MCP endpoint.
 func (s *Service) Resource() string { return s.issuer + apispec.BaseURL + "/mcp" }
 
+// TokenEndpoint and RevocationEndpoint are where clients get and revoke
+// tokens; a client assertion names one of them (or the issuer) as audience.
+func (s *Service) TokenEndpoint() string { return s.issuer + apispec.BaseURL + "/oauth/token" }
+
+func (s *Service) RevocationEndpoint() string { return s.issuer + apispec.BaseURL + "/oauth/revoke" }
+
 // OAuthError is an error answered as OAuth answers them (RFC 6749 5.2):
 // {"error": Code, "error_description": Description}.
 type OAuthError struct {
@@ -298,15 +304,17 @@ func (h *Handlers) AuthorizeOAuth(ctx context.Context, req api.AuthorizeOAuthReq
 
 // ---------- the token endpoint
 
-// TokenRequest is a token request's form. Clients are public: client_id
-// names one, no secret proves it (PKCE and the refresh token do).
+// TokenRequest is a token request's form. client_id names the client; a
+// client whose document says private_key_jwt proves itself with a signed
+// assertion (ADR-192), any other with nothing (PKCE and the refresh token
+// do); there are no client secrets.
 type TokenRequest struct {
+	ClientAuth
 	GrantType    string
 	Code         string
 	RedirectURI  string
 	CodeVerifier string
 	RefreshToken string
-	ClientID     string
 	Resource     string
 }
 
@@ -336,7 +344,7 @@ func (s *Service) Token(ctx context.Context, r TokenRequest) (TokenResponse, err
 	if s.issuer == "" {
 		return TokenResponse{}, oauthError(http.StatusNotFound, "invalid_request", "OAuth is not set up on this server")
 	}
-	client, err := s.oauthClient(ctx, r.ClientID)
+	client, err := s.authenticateClient(ctx, r.ClientAuth, []string{s.TokenEndpoint(), s.issuer})
 	if err != nil {
 		return TokenResponse{}, err
 	}
@@ -461,8 +469,9 @@ func tokenResponse(access, refresh string, write bool) TokenResponse {
 // Revoke answers the revocation endpoint (RFC 7009): the authorization an
 // access or refresh token of the client belongs to is deleted. An unknown
 // token is no error.
-func (s *Service) Revoke(ctx context.Context, clientID, token string) error {
-	client, err := s.oauthClient(ctx, clientID)
+func (s *Service) Revoke(ctx context.Context, auth ClientAuth, token string) error {
+	client, err := s.authenticateClient(ctx, auth,
+		[]string{s.RevocationEndpoint(), s.TokenEndpoint(), s.issuer})
 	if err != nil {
 		return err
 	}

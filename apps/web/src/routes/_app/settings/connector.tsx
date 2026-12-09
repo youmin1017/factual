@@ -74,6 +74,10 @@ function ConnectorPage() {
           設定 → 連接器 → 新增自訂連接器，貼上網址；「OAuth 用戶端」選「Claude
           的 OAuth 用戶端（CIMD）」
         </span>
+        <span className="text-muted-foreground">ChatGPT</span>
+        <span>
+          新增自訂的 MCP 連接器（要開啟開發者模式），貼上網址，驗證方式選 OAuth
+        </span>
         <span className="text-muted-foreground">Claude Code</span>
         <CopyLine text={mcpCommand(origin)} />
         <span className="text-muted-foreground">其他工具</span>

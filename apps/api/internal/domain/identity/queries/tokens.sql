@@ -45,12 +45,23 @@ update access_tokens set last_used_at = $2 where id = $1;
 select * from oauth_clients where metadata_url = $1;
 
 -- name: SaveOAuthClientDocument :one
--- A client's metadata document as last read (ADR-187).
-insert into oauth_clients (id, name, redirect_uris, metadata_url, fetched_at, created_at)
-values ($1, $2, $3, $4, $5, $5)
+-- A client's metadata document as last read (ADR-187, ADR-192).
+insert into oauth_clients (id, name, redirect_uris, metadata_url, fetched_at, created_at,
+                           auth_method, jwks_uri, jwks)
+values ($1, $2, $3, $4, $5, $5, $6, $7, $8)
 on conflict (metadata_url) do update
-   set name = excluded.name, redirect_uris = excluded.redirect_uris, fetched_at = excluded.fetched_at
+   set name = excluded.name, redirect_uris = excluded.redirect_uris, fetched_at = excluded.fetched_at,
+       auth_method = excluded.auth_method, jwks_uri = excluded.jwks_uri, jwks = excluded.jwks
 returning *;
+
+-- name: UseClientAssertion :execrows
+-- A client assertion's jti, taken once (ADR-192); 0 rows: seen before.
+insert into oauth_client_assertions (client_id, jti, expires_at)
+values ($1, $2, $3)
+on conflict do nothing;
+
+-- name: PruneClientAssertions :exec
+delete from oauth_client_assertions where expires_at < $1;
 
 -- name: CreateOAuthCode :exec
 insert into oauth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, can_write, expires_at)

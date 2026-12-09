@@ -18,6 +18,9 @@ type OauthClient struct {
 	CreatedAt    time.Time
 	MetadataUrl  string
 	FetchedAt    time.Time
+	AuthMethod   string
+	JwksUri      pgtype.Text
+	Jwks         pgtype.Text
 }
 
 type OidcProvider struct {

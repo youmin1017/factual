@@ -27,13 +27,15 @@ type Service struct {
 	issuer string
 	// documents reads OAuth clients' metadata documents (oauth_cimd.go).
 	documents *http.Client
+	// keys keeps OAuth clients' public keys read from their JWKS URL (oauth_jwt.go).
+	keys *keyCache
 }
 
 // New builds the service on the app database. oidc may be nil: OIDC login is
 // then unavailable.
 func New(pool *pgxpool.Pool, cfg config.Auth, oidc *OIDC) *Service {
 	return &Service{
-		pool: pool, q: db.New(pool), cfg: cfg, now: time.Now, oidc: oidc, documents: documentHTTPClient(),
+		pool: pool, q: db.New(pool), cfg: cfg, now: time.Now, oidc: oidc, documents: documentHTTPClient(), keys: newKeyCache(),
 	}
 }
 

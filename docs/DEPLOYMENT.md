@@ -65,6 +65,8 @@ App 用 `X-Forwarded-For` 中最後一個不是內網位址的項目當作用戶
 claude mcp add --transport http factual https://money.example.com/api/mcp --header "Authorization: Bearer fct_…"
 ```
 
+**ChatGPT**：在 ChatGPT 新增自訂的 MCP 連接器（要先在設定裡開啟開發者模式），網址填 `https://money.example.com/api/mcp`，驗證方式選 OAuth。ChatGPT 用它在 chatgpt.com 上的說明文件證明身分，換 token 時再用自己的私鑰簽名（private_key_jwt），授權頁會顯示「已由 chatgpt.com 確認身分」。本站要能連到 chatgpt.com 讀它的說明文件和公鑰。
+
 **其他 MCP 工具**（Cursor、VS Code 等）：在「設定 → MCP」建立權杖，在工具的 MCP 設定裡填上網址 `https://money.example.com/api/mcp`，並加上標頭 `Authorization: Bearer fct_…`。只支援 OAuth 的工具要支援 CIMD 才能連（本站不提供自動註冊）。
 
 權杖和授權都代表建立它的人，只在 `/api/mcp` 有效，看得到的和他在網頁上看得到的一樣；新權杖預設「可以記帳」，在「MCP」頁那一行按 `x`（標準模式點「可以記帳」）可改成「只能讀取」。用 OAuth 連進來的也列在同一頁，同樣可以改成只能讀取或撤銷。停用的使用者，權杖和授權也一起失效。反向代理要把 `Authorization` 標頭原樣轉給 App（Caddy 和上面的 nginx 設定都會）。

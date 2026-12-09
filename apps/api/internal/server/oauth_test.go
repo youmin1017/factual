@@ -119,7 +119,7 @@ func TestOAuthEndpoints(t *testing.T) {
 	_ = res.Body.Close()
 	if meta["issuer"] != base || meta["authorization_endpoint"] != base+"/oauth/authorize" ||
 		meta["token_endpoint"] != base+"/api/oauth/token" || res.Header.Get("Access-Control-Allow-Origin") != "*" ||
-		meta["registration_endpoint"] != nil || fmt.Sprint(meta["token_endpoint_auth_methods_supported"]) != "[none]" {
+		meta["registration_endpoint"] != nil || fmt.Sprint(meta["token_endpoint_auth_methods_supported"]) != "[none private_key_jwt]" {
 		t.Fatalf("server metadata %v", meta)
 	}
 	res, err = http.Get(base + "/.well-known/oauth-protected-resource/api/mcp")
