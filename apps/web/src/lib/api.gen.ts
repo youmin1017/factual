@@ -2236,6 +2236,8 @@ export interface components {
       redirectHost: string
       /** @description Whether the client asks to write (scope write, or no scope at all). */
       write: boolean
+      /** @description For a client known by its metadata document (ADR-187), the site that vouches for it (the document's host, e.g. claude.ai); absent for a registered client, whose name is its own word. */
+      verifiedBy?: string
       /** @description Present when the request is faulty but its redirect URI is known; the page goes there with the error at once. */
       redirect?: string
     }

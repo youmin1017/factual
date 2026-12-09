@@ -1,10 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, redirect } from '@tanstack/react-router'
-import { CircleAlertIcon, ShieldCheckIcon } from 'lucide-react'
+import { BadgeCheckIcon, CircleAlertIcon, ShieldCheckIcon } from 'lucide-react'
 import { useState } from 'react'
 import { Logo } from '#/components/logo'
 import { ThemeToggle } from '#/components/theme'
-import { Alert, AlertTitle } from '#/components/ui/alert'
+import { Alert, AlertDescription, AlertTitle } from '#/components/ui/alert'
 import { Button } from '#/components/ui/button'
 import { Checkbox } from '#/components/ui/checkbox'
 import { Label } from '#/components/ui/label'
@@ -48,6 +48,14 @@ function requestOf(query: string): Schemas['OAuthRequest'] {
     scope: opt('scope'),
     resource: opt('resource'),
   }
+}
+
+/** Why a client's metadata document was refused (ADR-187), as the API said it. */
+function documentReason(error: unknown): string {
+  const e = error as { code?: unknown; message?: unknown } | null
+  return e?.code === 'oauth_client_document' && typeof e.message === 'string'
+    ? e.message
+    : ''
 }
 
 function ConsentPage() {
@@ -113,6 +121,11 @@ function ConsentPage() {
             <Alert variant="destructive" role="alert" className="mt-4">
               <CircleAlertIcon />
               <AlertTitle>{apiErrorMessage(check.error)}</AlertTitle>
+              {documentReason(check.error) && (
+                <AlertDescription>
+                  {documentReason(check.error)}
+                </AlertDescription>
+              )}
             </Alert>
           ) : (
             info && (
@@ -130,6 +143,16 @@ function ConsentPage() {
                   </span>{' '}
                   讀取你的帳本：預算、帳戶、交易、排程、目標和分帳。
                 </p>
+                {info.verifiedBy && (
+                  <p className="mt-3 flex items-center gap-1.5 text-sm text-positive">
+                    <BadgeCheckIcon className="size-4" />
+                    已由{' '}
+                    <span className="font-mono font-medium">
+                      {info.verifiedBy}
+                    </span>{' '}
+                    確認身分
+                  </p>
+                )}
                 <p className="mt-3 rounded-md border border-rule bg-background px-3 py-2 text-sm">
                   允許後會回到{' '}
                   <span className="font-mono font-medium">

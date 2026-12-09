@@ -17,6 +17,8 @@ type OauthClient struct {
 	RedirectUris []string
 	SecretHash   []byte
 	CreatedAt    time.Time
+	MetadataUrl  pgtype.Text
+	FetchedAt    pgtype.Timestamptz
 }
 
 type OidcProvider struct {

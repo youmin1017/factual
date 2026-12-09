@@ -77,6 +77,7 @@ func (s *server) mountOAuth(e *echo.Echo) {
 			"token_endpoint_auth_methods_supported":          []string{"none", "client_secret_basic", "client_secret_post"},
 			"revocation_endpoint_auth_methods_supported":     []string{"none", "client_secret_basic", "client_secret_post"},
 			"code_challenge_methods_supported":               []string{"S256"},
+			"client_id_metadata_document_supported":          true,
 			"authorization_response_iss_parameter_supported": true,
 		})
 	}, openCORS, on)

@@ -1,6 +1,7 @@
 -- name: ListAccessTokens :many
 select t.id, t.name, t.created_at, t.last_used_at, t.can_write, t.client_id,
-       c.redirect_uris as client_redirect_uris
+       c.redirect_uris as client_redirect_uris,
+       c.metadata_url  as client_metadata_url
   from access_tokens t
   left join oauth_clients c on c.id = t.client_id
  where t.user_id = $1
@@ -45,9 +46,18 @@ insert into oauth_clients (id, name, redirect_uris, secret_hash, created_at)
 values ($1, $2, $3, $4, $5);
 
 -- name: GetOAuthClient :one
-select id, name, redirect_uris, secret_hash, created_at
-  from oauth_clients
- where id = $1;
+select * from oauth_clients where id = $1;
+
+-- name: GetOAuthClientByURL :one
+select * from oauth_clients where metadata_url = $1;
+
+-- name: SaveOAuthClientDocument :one
+-- A client's metadata document as last read (ADR-187).
+insert into oauth_clients (id, name, redirect_uris, metadata_url, fetched_at, created_at)
+values ($1, $2, $3, $4, $5, $5)
+on conflict (metadata_url) do update
+   set name = excluded.name, redirect_uris = excluded.redirect_uris, fetched_at = excluded.fetched_at
+returning *;
 
 -- name: CreateOAuthCode :exec
 insert into oauth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, can_write, expires_at)
@@ -80,7 +90,8 @@ delete from access_tokens
  where client_id = $1 and (token_hash = $2 or refresh_hash = $2);
 
 -- Codes past their ten minutes, authorizations whose refresh token ran out,
--- and clients registered a day ago that were never allowed.
+-- and clients registered (or read from their metadata document) a day ago
+-- that were never allowed.
 
 -- name: PruneOAuthCodes :exec
 delete from oauth_codes where expires_at < $1;

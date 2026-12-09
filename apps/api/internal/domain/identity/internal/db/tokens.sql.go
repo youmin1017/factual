@@ -204,9 +204,7 @@ func (q *Queries) GetAccessTokenByHash(ctx context.Context, tokenHash []byte) (G
 }
 
 const getOAuthClient = `-- name: GetOAuthClient :one
-select id, name, redirect_uris, secret_hash, created_at
-  from oauth_clients
- where id = $1
+select id, name, redirect_uris, secret_hash, created_at, metadata_url, fetched_at from oauth_clients where id = $1
 `
 
 func (q *Queries) GetOAuthClient(ctx context.Context, id uuid.UUID) (OauthClient, error) {
@@ -218,6 +216,27 @@ func (q *Queries) GetOAuthClient(ctx context.Context, id uuid.UUID) (OauthClient
 		&i.RedirectUris,
 		&i.SecretHash,
 		&i.CreatedAt,
+		&i.MetadataUrl,
+		&i.FetchedAt,
+	)
+	return i, err
+}
+
+const getOAuthClientByURL = `-- name: GetOAuthClientByURL :one
+select id, name, redirect_uris, secret_hash, created_at, metadata_url, fetched_at from oauth_clients where metadata_url = $1
+`
+
+func (q *Queries) GetOAuthClientByURL(ctx context.Context, metadataUrl pgtype.Text) (OauthClient, error) {
+	row := q.db.QueryRow(ctx, getOAuthClientByURL, metadataUrl)
+	var i OauthClient
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.RedirectUris,
+		&i.SecretHash,
+		&i.CreatedAt,
+		&i.MetadataUrl,
+		&i.FetchedAt,
 	)
 	return i, err
 }
@@ -258,7 +277,8 @@ func (q *Queries) GetOAuthGrantByRefresh(ctx context.Context, refreshHash []byte
 
 const listAccessTokens = `-- name: ListAccessTokens :many
 select t.id, t.name, t.created_at, t.last_used_at, t.can_write, t.client_id,
-       c.redirect_uris as client_redirect_uris
+       c.redirect_uris as client_redirect_uris,
+       c.metadata_url  as client_metadata_url
   from access_tokens t
   left join oauth_clients c on c.id = t.client_id
  where t.user_id = $1
@@ -274,6 +294,7 @@ type ListAccessTokensRow struct {
 	CanWrite           bool
 	ClientID           pgtype.UUID
 	ClientRedirectUris []string
+	ClientMetadataUrl  pgtype.Text
 }
 
 func (q *Queries) ListAccessTokens(ctx context.Context, userID uuid.UUID) ([]ListAccessTokensRow, error) {
@@ -293,6 +314,7 @@ func (q *Queries) ListAccessTokens(ctx context.Context, userID uuid.UUID) ([]Lis
 			&i.CanWrite,
 			&i.ClientID,
 			&i.ClientRedirectUris,
+			&i.ClientMetadataUrl,
 		); err != nil {
 			return nil, err
 		}
@@ -322,7 +344,8 @@ delete from oauth_codes where expires_at < $1
 `
 
 // Codes past their ten minutes, authorizations whose refresh token ran out,
-// and clients registered a day ago that were never allowed.
+// and clients registered (or read from their metadata document) a day ago
+// that were never allowed.
 func (q *Queries) PruneOAuthCodes(ctx context.Context, expiresAt time.Time) error {
 	_, err := q.db.Exec(ctx, pruneOAuthCodes, expiresAt)
 	return err
@@ -383,6 +406,44 @@ func (q *Queries) RevokeOAuthToken(ctx context.Context, arg RevokeOAuthTokenPara
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const saveOAuthClientDocument = `-- name: SaveOAuthClientDocument :one
+insert into oauth_clients (id, name, redirect_uris, metadata_url, fetched_at, created_at)
+values ($1, $2, $3, $4, $5, $5)
+on conflict (metadata_url) do update
+   set name = excluded.name, redirect_uris = excluded.redirect_uris, fetched_at = excluded.fetched_at
+returning id, name, redirect_uris, secret_hash, created_at, metadata_url, fetched_at
+`
+
+type SaveOAuthClientDocumentParams struct {
+	ID           uuid.UUID
+	Name         string
+	RedirectUris []string
+	MetadataUrl  pgtype.Text
+	FetchedAt    pgtype.Timestamptz
+}
+
+// A client's metadata document as last read (ADR-187).
+func (q *Queries) SaveOAuthClientDocument(ctx context.Context, arg SaveOAuthClientDocumentParams) (OauthClient, error) {
+	row := q.db.QueryRow(ctx, saveOAuthClientDocument,
+		arg.ID,
+		arg.Name,
+		arg.RedirectUris,
+		arg.MetadataUrl,
+		arg.FetchedAt,
+	)
+	var i OauthClient
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.RedirectUris,
+		&i.SecretHash,
+		&i.CreatedAt,
+		&i.MetadataUrl,
+		&i.FetchedAt,
+	)
+	return i, err
 }
 
 const takeOAuthCode = `-- name: TakeOAuthCode :one
