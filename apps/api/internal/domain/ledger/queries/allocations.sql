@@ -11,13 +11,14 @@ with alloc as (
      where al.budget_id = sqlc.arg(budget_id) and al.month <= sqlc.arg(month)::date
      group by al.category_id
 ), act as (
+    -- As the budget counts entries: history before an account's opening
+    -- balance is part of it (ADR-199).
     select e.category_id,
-           coalesce(sum(e.amount) filter (where t.date >= sqlc.arg(month)::date), 0)::bigint as activity,
-           coalesce(sum(e.amount) filter (where t.date < sqlc.arg(month)::date), 0)::bigint as before
-      from entries e
-      join transactions t on t.id = e.transaction_id
+           coalesce(sum(e.amount) filter (where e.date >= sqlc.arg(month)::date), 0)::bigint as activity,
+           coalesce(sum(e.amount) filter (where e.date < sqlc.arg(month)::date), 0)::bigint as before
+      from budget_entries e
      where e.budget_id = sqlc.arg(budget_id) and e.category_id is not null
-       and t.date < (sqlc.arg(month)::date + interval '1 month')
+       and e.date < (sqlc.arg(month)::date + interval '1 month')
      group by e.category_id
 )
 select c.id as category_id,
@@ -31,22 +32,21 @@ select c.id as category_id,
    and (a.category_id is not null or x.category_id is not null);
 
 -- name: GetMonthIncome :one
--- Income recorded in the month; it went to the pool (ADR-025).
+-- Income recorded in the month; it went to the pool (ADR-025). Counted as
+-- the budget counts entries (ADR-199).
 select coalesce(sum(e.amount), 0)::bigint
-  from entries e
-  join transactions t on t.id = e.transaction_id
+  from budget_entries e
   join categories c on c.id = e.category_id
  where e.budget_id = sqlc.arg(budget_id) and c.kind = 'income'
-   and t.date >= sqlc.arg(month)::date and t.date < (sqlc.arg(month)::date + interval '1 month');
+   and e.date >= sqlc.arg(month)::date and e.date < (sqlc.arg(month)::date + interval '1 month');
 
 -- name: ListIncomeMonth :many
 -- The month's income per income category, for the income lines.
 select e.category_id as category_id, sum(e.amount)::bigint as received
-  from entries e
-  join transactions t on t.id = e.transaction_id
+  from budget_entries e
   join categories c on c.id = e.category_id
  where e.budget_id = sqlc.arg(budget_id) and c.kind = 'income'
-   and t.date >= sqlc.arg(month)::date and t.date < (sqlc.arg(month)::date + interval '1 month')
+   and e.date >= sqlc.arg(month)::date and e.date < (sqlc.arg(month)::date + interval '1 month')
  group by e.category_id;
 
 -- name: GetPool :one

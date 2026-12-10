@@ -29,11 +29,10 @@ func (q *Queries) DeleteAllocation(ctx context.Context, arg DeleteAllocationPara
 
 const getMonthIncome = `-- name: GetMonthIncome :one
 select coalesce(sum(e.amount), 0)::bigint
-  from entries e
-  join transactions t on t.id = e.transaction_id
+  from budget_entries e
   join categories c on c.id = e.category_id
  where e.budget_id = $1 and c.kind = 'income'
-   and t.date >= $2::date and t.date < ($2::date + interval '1 month')
+   and e.date >= $2::date and e.date < ($2::date + interval '1 month')
 `
 
 type GetMonthIncomeParams struct {
@@ -41,7 +40,8 @@ type GetMonthIncomeParams struct {
 	Month    time.Time
 }
 
-// Income recorded in the month; it went to the pool (ADR-025).
+// Income recorded in the month; it went to the pool (ADR-025). Counted as
+// the budget counts entries (ADR-199).
 func (q *Queries) GetMonthIncome(ctx context.Context, arg GetMonthIncomeParams) (int64, error) {
 	row := q.db.QueryRow(ctx, getMonthIncome, arg.BudgetID, arg.Month)
 	var column_1 int64
@@ -69,13 +69,14 @@ with alloc as (
      where al.budget_id = $1 and al.month <= $2::date
      group by al.category_id
 ), act as (
+    -- As the budget counts entries: history before an account's opening
+    -- balance is part of it (ADR-199).
     select e.category_id,
-           coalesce(sum(e.amount) filter (where t.date >= $2::date), 0)::bigint as activity,
-           coalesce(sum(e.amount) filter (where t.date < $2::date), 0)::bigint as before
-      from entries e
-      join transactions t on t.id = e.transaction_id
+           coalesce(sum(e.amount) filter (where e.date >= $2::date), 0)::bigint as activity,
+           coalesce(sum(e.amount) filter (where e.date < $2::date), 0)::bigint as before
+      from budget_entries e
      where e.budget_id = $1 and e.category_id is not null
-       and t.date < ($2::date + interval '1 month')
+       and e.date < ($2::date + interval '1 month')
      group by e.category_id
 )
 select c.id as category_id,
@@ -132,11 +133,10 @@ func (q *Queries) ListEnvelopeMonth(ctx context.Context, arg ListEnvelopeMonthPa
 
 const listIncomeMonth = `-- name: ListIncomeMonth :many
 select e.category_id as category_id, sum(e.amount)::bigint as received
-  from entries e
-  join transactions t on t.id = e.transaction_id
+  from budget_entries e
   join categories c on c.id = e.category_id
  where e.budget_id = $1 and c.kind = 'income'
-   and t.date >= $2::date and t.date < ($2::date + interval '1 month')
+   and e.date >= $2::date and e.date < ($2::date + interval '1 month')
  group by e.category_id
 `
 
@@ -146,7 +146,7 @@ type ListIncomeMonthParams struct {
 }
 
 type ListIncomeMonthRow struct {
-	CategoryID uuid.NullUUID
+	CategoryID uuid.UUID
 	Received   int64
 }
 

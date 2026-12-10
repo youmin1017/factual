@@ -287,7 +287,9 @@ func (h *Handlers) SaveSchedules(ctx context.Context, req api.SaveSchedulesReque
 	}
 	isCategory := make(map[uuid.UUID]bool, len(cats))
 	for _, c := range cats {
-		isCategory[c.ID] = true
+		// A balance adjustment keeps a balance (ADR-200); a schedule posts
+		// ordinary transactions.
+		isCategory[c.ID] = c.SystemKey.String != balanceAdjustmentKey
 	}
 	ids := make([]uuid.UUID, 0, len(b.Upserts)+len(b.Deletes))
 	for _, u := range b.Upserts {
@@ -1021,9 +1023,7 @@ func envelopeOf(cats []db.ListCategoriesRow) map[uuid.UUID]uuid.UUID {
 	return out
 }
 
-// monthTargets is every envelope's target for the month (ADR-086): its
-// base, the overspending it carried in (ADR-198), its schedules' shares
-// and its goals' asks.
+// monthTargets is every envelope's target for the month (ADR-086).
 func monthTargets(ctx context.Context, f *budgetFacts, month time.Time) ([]api.EnvelopeTarget, error) {
 	cats, err := f.categories(ctx)
 	if err != nil {
@@ -1046,20 +1046,6 @@ func monthTargets(ctx context.Context, f *budgetFacts, month time.Time) ([]api.E
 			base := c.BudgetBase.Int64
 			t.Base = &base
 			t.Total += base
-		}
-	}
-
-	// Overspending carried in is made good first (ADR-198): the target asks
-	// it back on top of what the month itself needs.
-	carried, _, err := f.envelopeMoney(ctx, month)
-	if err != nil {
-		return nil, err
-	}
-	for env, c := range carried {
-		if c < 0 && envelopes[env] {
-			t := target(env)
-			t.Overspent = -c
-			t.Total += -c
 		}
 	}
 

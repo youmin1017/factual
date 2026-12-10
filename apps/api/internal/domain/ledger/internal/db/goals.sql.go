@@ -123,12 +123,11 @@ func (q *Queries) ListGoals(ctx context.Context, budgetID uuid.UUID) ([]ListGoal
 }
 
 const monthlyTotals = `-- name: MonthlyTotals :many
-select date_trunc('month', t.date)::date as month, c.kind as kind, sum(e.amount)::bigint as amount
-  from entries e
-  join transactions t on t.id = e.transaction_id
+select date_trunc('month', e.date)::date as month, c.kind as kind, sum(e.amount)::bigint as amount
+  from budget_entries e
   join categories c on c.id = e.category_id
  where e.budget_id = $1 and not c.is_system
-   and t.date >= $2::date and t.date < $3::date
+   and e.date >= $2::date and e.date < $3::date
  group by 1, 2
  order by 1, 2
 `
@@ -147,7 +146,8 @@ type MonthlyTotalsRow struct {
 
 // What was recorded in expense and income categories per month in
 // [from, to), for the average spending and typical income of ADR-092/094.
-// Opening balances (system categories) are left out.
+// Opening balances and adjustments (system categories) are left out, and
+// with them what was recorded before an account's opening (ADR-199).
 func (q *Queries) MonthlyTotals(ctx context.Context, arg MonthlyTotalsParams) ([]MonthlyTotalsRow, error) {
 	rows, err := q.db.Query(ctx, monthlyTotals, arg.BudgetID, arg.FromDate, arg.ToDate)
 	if err != nil {

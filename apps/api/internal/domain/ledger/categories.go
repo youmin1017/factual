@@ -341,5 +341,9 @@ func categoryResponse(r db.GetCategoryRow) api.Category {
 		base := r.BudgetBase.Int64
 		c.BudgetBase = &base
 	}
+	if r.SystemKey.Valid {
+		key := api.CategorySystemKey(r.SystemKey.String)
+		c.SystemKey = &key
+	}
 	return c
 }

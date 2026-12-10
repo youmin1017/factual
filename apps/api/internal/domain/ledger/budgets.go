@@ -18,6 +18,11 @@ import (
 // accounts go to the pool like any other money coming in.
 const openingBalanceKey = "opening_balance"
 
+// balanceAdjustmentKey identifies the system category balance adjustments
+// (kept balances that are not the opening, ADR-150) are recorded in: an
+// income category too, of its own so they can be told apart (ADR-200).
+const balanceAdjustmentKey = "balance_adjustment"
+
 // starterCategories are offered when a budget is created: a common set to
 // rename and prune rather than an empty page.
 var starterCategories = []struct {
@@ -97,12 +102,19 @@ func (h *Handlers) CreateBudget(ctx context.Context, req api.CreateBudgetRequest
 // seedCategories creates the system categories every budget needs and,
 // when asked, the starter set.
 func seedCategories(ctx context.Context, q *db.Queries, budgetID uuid.UUID, starter bool) error {
-	_, err := q.CreateCategory(ctx, db.CreateCategoryParams{
-		BudgetID: budgetID, Name: "期初餘額", Kind: db.CategoryKindIncome,
-		IsSystem: true, SystemKey: pgtype.Text{String: openingBalanceKey, Valid: true},
-	})
-	if err != nil || !starter {
-		return err
+	for _, sc := range []struct{ name, key string }{
+		{"期初餘額", openingBalanceKey},
+		{"餘額調整", balanceAdjustmentKey},
+	} {
+		if _, err := q.CreateCategory(ctx, db.CreateCategoryParams{
+			BudgetID: budgetID, Name: sc.name, Kind: db.CategoryKindIncome,
+			IsSystem: true, SystemKey: pgtype.Text{String: sc.key, Valid: true},
+		}); err != nil {
+			return err
+		}
+	}
+	if !starter {
+		return nil
 	}
 	for _, group := range starterCategories {
 		// Expense groups share one budget among their subcategories (ADR-061).

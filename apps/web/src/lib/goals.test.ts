@@ -34,6 +34,7 @@ function category(
     kind: 'expense',
     pooled: true,
     isSystem: false,
+    systemKey: null,
     sortOrder: 0,
     archived: false,
     budgetBase: null,
@@ -77,6 +78,7 @@ const refs = new Map<string, CategoryRef>(
       kind: id === 'salary' ? 'income' : 'expense',
       archived: false,
       isSystem: false,
+      systemKey: null,
     },
   ]),
 )

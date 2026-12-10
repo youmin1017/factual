@@ -149,8 +149,13 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 		return nil, err
 	}
 	isCategory := make(map[uuid.UUID]bool, len(cats))
+	// The system categories kept balances are recorded in (ADR-200).
+	system := map[string]uuid.UUID{}
 	for _, c := range cats {
 		isCategory[c.ID] = true
+		if c.SystemKey.Valid {
+			system[c.SystemKey.String] = c.ID
+		}
 	}
 
 	var orders []api.DayOrder
@@ -176,6 +181,7 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 	var sharedIDs []uuid.UUID
 	// Opening balances and adjustments that keep a balance (ADR-150).
 	anchored := map[uuid.UUID]bool{}
+	opening := map[uuid.UUID]bool{}
 	for _, o := range owners {
 		owner[o.ID] = o.BudgetID
 		if o.SharedExpenseID.Valid && o.BudgetID == budgetID {
@@ -184,6 +190,9 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 		}
 		if o.AnchorBalance.Valid && o.BudgetID == budgetID {
 			anchored[o.ID] = true
+		}
+		if o.IsOpening && o.BudgetID == budgetID {
+			opening[o.ID] = true
 		}
 	}
 	shapes, err := h.s.q.ListTransactionShapes(ctx, sharedIDs)
@@ -200,7 +209,6 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 		return nil, err
 	}
 	seen := make(map[uuid.UUID]bool, len(ids))
-	var openingCategory uuid.UUID
 	// u shares its entries with b.Upserts, so a category set here is saved.
 	for _, u := range b.Upserts {
 		if seen[u.Id] {
@@ -228,16 +236,21 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 				continue
 			}
 			if onBudget[u.Entries[0].AccountId] {
-				if openingCategory == uuid.Nil {
-					if openingCategory, err = h.s.q.GetSystemCategory(ctx, db.GetSystemCategoryParams{
-						BudgetID: budgetID, SystemKey: pgtype.Text{String: openingBalanceKey, Valid: true},
-					}); err != nil {
-						return nil, err
-					}
+				// What it adds goes to the pool: an opening balance in 期初餘額,
+				// an adjustment in 餘額調整 (ADR-200).
+				key := balanceAdjustmentKey
+				if opening[u.Id] {
+					key = openingBalanceKey
 				}
-				// What it adds goes to the pool, as an opening balance does.
-				u.Entries[0].CategoryId = &openingCategory
+				category, ok := system[key]
+				if !ok {
+					category = system[openingBalanceKey]
+				}
+				u.Entries[0].CategoryId = &category
 			}
+		} else if adjustment, ok := system[balanceAdjustmentKey]; ok && usesCategory(u, adjustment) {
+			probs.add(u.Id, "category", "adjustment_category", "餘額調整 is the category of a kept balance: send anchorBalance")
+			continue
 		}
 		validateTransaction(&probs, u, onBudget, isCategory)
 	}
@@ -461,6 +474,16 @@ func checkAnchor(p *problems, u api.TransactionInput, byHand, anchorable map[uui
 		return false
 	}
 	return true
+}
+
+// usesCategory reports whether an entry of the transaction is in the category.
+func usesCategory(u api.TransactionInput, category uuid.UUID) bool {
+	for _, e := range u.Entries {
+		if e.CategoryId != nil && *e.CategoryId == category {
+			return true
+		}
+	}
+	return false
 }
 
 // rememberCategory keeps the participant's category of a shared expense's

@@ -33,6 +33,7 @@ function category(
     kind: 'expense',
     pooled: true,
     isSystem: false,
+    systemKey: null,
     sortOrder,
     archived: false,
     budgetBase: null,
@@ -123,14 +124,7 @@ assert.equal(
   15000,
 )
 assert.deepEqual(shownNov.targets, [
-  {
-    categoryId: 'food',
-    base: 2000,
-    total: 2000,
-    overspent: 0,
-    schedules: [],
-    goals: [],
-  },
+  { categoryId: 'food', base: 2000, total: 2000, schedules: [], goals: [] },
 ])
 const shownDec = overlay(dec, b, saved)
 assert.equal(

@@ -35,12 +35,12 @@ delete from goals where budget_id = $1 and id = $2;
 -- name: MonthlyTotals :many
 -- What was recorded in expense and income categories per month in
 -- [from, to), for the average spending and typical income of ADR-092/094.
--- Opening balances (system categories) are left out.
-select date_trunc('month', t.date)::date as month, c.kind as kind, sum(e.amount)::bigint as amount
-  from entries e
-  join transactions t on t.id = e.transaction_id
+-- Opening balances and adjustments (system categories) are left out, and
+-- with them what was recorded before an account's opening (ADR-199).
+select date_trunc('month', e.date)::date as month, c.kind as kind, sum(e.amount)::bigint as amount
+  from budget_entries e
   join categories c on c.id = e.category_id
  where e.budget_id = sqlc.arg(budget_id) and not c.is_system
-   and t.date >= sqlc.arg(from_date)::date and t.date < sqlc.arg(to_date)::date
+   and e.date >= sqlc.arg(from_date)::date and e.date < sqlc.arg(to_date)::date
  group by 1, 2
  order by 1, 2;

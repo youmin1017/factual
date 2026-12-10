@@ -135,6 +135,7 @@ export function createCategory(
     // Expense categories share their budget unless told otherwise (ADR-061).
     pooled: kind === 'expense' ? (input.pooled ?? true) : false,
     isSystem: false,
+    systemKey: null,
     sortOrder: last,
     archived: input.archived ?? false,
     budgetBase: null,
@@ -271,7 +272,6 @@ export function overlay(
         categoryId: c.id,
         base: c.budgetBase,
         total: c.budgetBase,
-        overspent: 0,
         schedules: [],
         goals: [],
       })

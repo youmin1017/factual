@@ -37,7 +37,7 @@ select t.id, t.date, t.note, e.account_id, (e.category_id is not null)::boolean 
  where t.id = any(sqlc.arg(ids)::uuid[]);
 
 -- name: ListCategoryRefs :many
-select id, is_system from categories where budget_id = $1;
+select id, is_system, system_key from categories where budget_id = $1;
 
 -- name: GetTransactionOwners :many
 -- The budget of each existing transaction among the ids.

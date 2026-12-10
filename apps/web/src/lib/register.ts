@@ -87,6 +87,8 @@ export interface CategoryRef {
   kind: 'expense' | 'income'
   archived: boolean
   isSystem: boolean
+  /** Which system category: 期初餘額 or 餘額調整 (ADR-200). */
+  systemKey?: Schemas['Category']['systemKey']
 }
 
 export interface PayeeRef {
@@ -299,7 +301,7 @@ export function anchorOf(row: Row): number | null {
  * balance `balance` at the end of `date`. Its amount is what the account's
  * rows up to then leave; the server works it out again when saved and keeps
  * it in step afterwards. On a budget account it goes to the pool, in the
- * opening-balance category.
+ * 餘額調整 category (ADR-200).
  */
 export function adjustmentRow(
   id: string,
@@ -316,12 +318,11 @@ export function adjustmentRow(
     )
     .reduce((sum, r) => sum + r.amount, 0)
   const amount = balance - through
-  const pool = [...ctx.categories.values()].find((c) => c.isSystem)
   return {
     ...newRow(id, date, accountId),
     payee: '餘額調整',
     categoryId: ctx.accounts.get(accountId)?.onBudget
-      ? (pool?.id ?? null)
+      ? (adjustmentCategory(ctx)?.id ?? null)
       : null,
     amount,
     cleared: 'cleared',
@@ -333,6 +334,101 @@ export function adjustmentRow(
 /** A balance adjustment (餘額調整): a kept balance that is not the opening. */
 export function isAdjustment(row: Row): boolean {
   return Boolean(row.anchor) && !row.base?.isOpening
+}
+
+/** The system category balance adjustments are in (ADR-200). */
+export function adjustmentCategory(ctx: Context): CategoryRef | null {
+  return (
+    [...ctx.categories.values()].find(
+      (c) => c.systemKey === 'balance_adjustment',
+    ) ?? null
+  )
+}
+
+/**
+ * Why picking 餘額調整 as a row's category cannot make it a balance
+ * adjustment (ADR-200), or null when it can: one amount, no transfer or
+ * split, on a budget account whose balance is kept by hand, and not a row
+ * a schedule or a shared expense keeps.
+ */
+export function adjustmentBlocked(row: Row, ctx: Context): string | null {
+  if (row.anchor) return row.base?.isOpening ? '期初餘額不能改成餘額調整' : null
+  if (row.planned) return '預定的交易不能改成餘額調整'
+  if (row.splits) return '拆分的交易不能改成餘額調整'
+  if (row.transferTo) return '轉帳不能改成餘額調整'
+  if (row.base?.sharedExpenseId)
+    return '分帳產生的交易不能改成餘額調整，請到分帳頁面修改'
+  if (row.base?.scheduleId || row.plan)
+    return '排程或分期的交易不能改成餘額調整'
+  const account = ctx.accounts.get(row.accountId)
+  if (!account?.onBudget || account.splitting)
+    return '只有預算內的現金、銀行和信用卡帳戶能調整餘額'
+  return null
+}
+
+/**
+ * The row made a balance adjustment by picking 餘額調整 as its category
+ * (ADR-200): its amount is the adjustment, and from then on it keeps the
+ * balance its account has at the end of its day with it (ADR-150), as a
+ * `:balance` row does; or why it cannot be.
+ */
+export function asAdjustment(
+  row: Row,
+  rows: Array<Row>,
+  ctx: Context,
+): Row | string {
+  const blocked = adjustmentBlocked(row, ctx)
+  if (blocked) return blocked
+  if (row.anchor) return row
+  const category = adjustmentCategory(ctx)
+  if (!category) return '這個帳本沒有「餘額調整」類別'
+  const through = rows
+    .filter(
+      (r) =>
+        r.key !== row.key &&
+        r.accountId === row.accountId &&
+        !r.deleted &&
+        !r.planned &&
+        r.date <= row.date,
+    )
+    .reduce((sum, r) => sum + r.amount, 0)
+  return {
+    ...row,
+    payee: row.payee.trim() || '餘額調整',
+    categoryId: category.id,
+    cleared: 'cleared',
+    locked: 'opening',
+    anchor: { balance: through + row.amount, amount: row.amount },
+  }
+}
+
+/**
+ * Each account's opening day among the rows (ADR-199): the latest opening
+ * balance that keeps a balance.
+ */
+export function openedOn(rows: Array<Row>): Map<string, string> {
+  const out = new Map<string, string>()
+  for (const r of rows) {
+    if (!r.base?.isOpening || !r.anchor || r.deleted) continue
+    const day = out.get(r.accountId)
+    if (!day || r.date > day) out.set(r.accountId, r.date)
+  }
+  return out
+}
+
+/**
+ * Whether a row is history (ADR-199): dated before its account's opening
+ * balance, which already holds it, so its category is not spent from (it
+ * counts as part of the opening).
+ */
+export function beforeOpening(row: Row, opened: Map<string, string>): boolean {
+  const day = opened.get(row.accountId)
+  return (
+    day !== undefined &&
+    row.date < day &&
+    !row.base?.isOpening &&
+    (row.categoryId !== null || Boolean(row.splits))
+  )
 }
 
 export function rowKey(id: string, accountId: string): string {
@@ -1121,6 +1217,8 @@ export const problemMessages: Record<string, string> = {
     '這筆是分帳產生的交易：只能核對、換類別、改備註和收付款對象，其他的請到分帳頁修改（:e! 還原）',
   anchor_shape: '期初餘額和餘額調整只能是一個帳戶的一筆，不能拆分或轉帳',
   anchor_account: '只有現金、銀行、信用卡和投資帳戶能設定餘額',
+  adjustment_category:
+    '「餘額調整」類別只用來固定餘額：在類別選它會把這筆變成餘額調整',
 }
 
 export function problemColumn(field: string): Column | null {
@@ -1430,6 +1528,7 @@ export function categoryRefs(
         kind: c.kind,
         archived: archivedOf(c),
         isSystem: c.isSystem,
+        systemKey: c.systemKey,
       },
     ]),
   )

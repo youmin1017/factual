@@ -26,6 +26,7 @@ function cat(
     kind: 'expense',
     pooled: true,
     isSystem: false,
+    systemKey: null,
     archived: false,
     sortOrder: 0,
     budgetBase: null,
@@ -40,7 +41,11 @@ const categories = [
   cat('fixed', '固定', null, { pooled: false, sortOrder: 1 }),
   cat('insurance', '車險', 'fixed', { budgetBase: 2000, archived: true }),
   cat('salary', '薪水', null, { kind: 'income', pooled: false }),
-  cat('opening', '期初餘額', null, { kind: 'income', isSystem: true }),
+  cat('opening', '期初餘額', null, {
+    kind: 'income',
+    isSystem: true,
+    systemKey: 'opening_balance',
+  }),
 ]
 const lines = budgetLines(categories, [], { all: true })
 const line = (id: string) => {

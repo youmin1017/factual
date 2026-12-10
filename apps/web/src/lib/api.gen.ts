@@ -2360,14 +2360,9 @@ export interface components {
       categoryId: string
       /**
        * Format: int64
-       * @description base plus overspent plus the schedules' and the goals' amounts.
+       * @description base plus the schedules' and the goals' amounts.
        */
       total: number
-      /**
-       * Format: int64
-       * @description What the envelope carried in below 0, made good this month first (ADR-198); 0 when it carried none.
-       */
-      overspent: number
       /** Format: int64 */
       base: number | null
       schedules: components['schemas']['ScheduleShare'][]
@@ -2701,6 +2696,12 @@ export interface components {
       pooled: boolean
       /** @description Created by the app (e.g. opening balances); cannot be changed. */
       isSystem: boolean
+      /**
+       * @description Which system category it is: 期初餘額 (opening balances) or 餘額調整
+       *     (balance adjustments, ADR-200); null for the budget's own.
+       * @enum {string|null}
+       */
+      systemKey: 'opening_balance' | 'balance_adjustment' | null
       /** Format: int32 */
       sortOrder: number
       archived: boolean

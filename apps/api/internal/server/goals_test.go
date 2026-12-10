@@ -79,10 +79,13 @@ func TestGoals(t *testing.T) {
 	badminton := mk(&hobby.Id, "羽球", api.CategoryKindExpense)
 	salary := mk(nil, "薪資", api.CategoryKindIncome)
 
+	// October is recorded on an account opened at zero, which has no
+	// opening balance to hold it (ADR-199).
+	cash := createAccount(t, admin, f.budget, accountInput("現金", api.NewAccountKindCash, true, 0))
 	october := func(d int) openapi_types.Date { return date(2026, time.October, d) }
 	wantStatus(t, save(admin, f.budget, []api.TransactionInput{
-		{Id: uuid.New(), Date: october(20), Entries: []api.EntryInput{entry(f.bank.Id, &f.food.Id, -1500)}},
-		{Id: uuid.New(), Date: october(25), Entries: []api.EntryInput{entry(f.bank.Id, &salary.Id, 40000)}},
+		{Id: uuid.New(), Date: october(20), Entries: []api.EntryInput{entry(cash.Id, &f.food.Id, -1500)}},
+		{Id: uuid.New(), Date: october(25), Entries: []api.EntryInput{entry(cash.Id, &salary.Id, 40000)}},
 		{Id: uuid.New(), Date: day(3), Entries: []api.EntryInput{entry(f.card.Id, &f.food.Id, -1200)}},
 	}), http.StatusOK)
 	if code := allocate(admin, f.budget, "2026-11", map[uuid.UUID]int64{hobby.Id: 5000, f.food.Id: 3000}); code != http.StatusNoContent {
@@ -169,8 +172,7 @@ func TestGoals(t *testing.T) {
 	if tg := nov[hobby.Id]; tg.Total != 800 || len(tg.Goals) != 1 || tg.Goals[0].GoalId != phones.Id {
 		t.Fatalf("hobby target = %+v", tg)
 	}
-	// Food also asks back the 1,500 October overspent (ADR-198).
-	if tg := nov[f.food.Id]; tg.Total != 1500+2000+10000+4500 || len(tg.Goals) != 2 || tg.Goals[0].GoalId != trip.Id {
+	if tg := nov[f.food.Id]; tg.Total != 2000+10000+4500 || len(tg.Goals) != 2 || tg.Goals[0].GoalId != trip.Id {
 		t.Fatalf("food target = %+v", tg)
 	}
 	// Goals made in November ask nothing before it.
@@ -229,10 +231,13 @@ func TestSpokenFor(t *testing.T) {
 	decode(t, rec, &insurance)
 
 	// A yearly 1,200 on 3/15 spread over the year before it (this year's
-	// is posted when saved), and 3,000 on the 25th budgeted in full.
+	// is posted when saved), and 3,000 on the 25th budgeted in full. The
+	// yearly is paid from an account opened at zero: the bank's opening
+	// balance would hold this year's (ADR-199).
+	cash := createAccount(t, admin, f.budget, accountInput("現金", api.NewAccountKindCash, true, 0))
 	yearly := api.ScheduleInput{
 		Id: uuid.New(), Source: "每年 3/15", Rule: "FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=15",
-		Start: date(2026, time.March, 15), HolidayShift: api.NoShift, Payee: "保費", AccountId: f.bank.Id,
+		Start: date(2026, time.March, 15), HolidayShift: api.NoShift, Payee: "保費", AccountId: cash.Id,
 		CategoryId: &insurance.Id, Amount: -1200, BudgetMode: api.BudgetModeSpread,
 	}
 	mustSaveSchedules(t, admin, f.budget, yearly,
@@ -261,9 +266,8 @@ func TestSpokenFor(t *testing.T) {
 	if held == nil || held.Schedules != 3800 || held.Goals != 1000 {
 		t.Fatalf("spoken for = %+v", nov.SpokenFor)
 	}
-	// The target: the 1,200 overspent before (ADR-198), 100 of the yearly,
-	// the 3,000 and the goal's 500.
-	if tg := monthTargetsOf(t, admin, f.budget, "2026-11")[insurance.Id]; tg.Overspent != 1200 || tg.Total != 1200+100+3000+500 {
+	// The target: 100 of the yearly, the 3,000 and the goal's 500.
+	if tg := monthTargetsOf(t, admin, f.budget, "2026-11")[insurance.Id]; tg.Total != 100+3000+500 {
 		t.Fatalf("target = %+v", tg)
 	}
 	list, goals := listGoals(t, admin, f.budget)

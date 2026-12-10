@@ -81,16 +81,18 @@ func TestEnvelopesPerMonth(t *testing.T) {
 
 	nov, env := budgetMonth(t, admin, f.budget, "2026-11")
 	// The pool is not per month: December's allocation has left it too. The
-	// October fuel was before the bank's opening balance, which keeps its
-	// 50,000 and so brings 500 more into the pool (ADR-150).
-	if nov.Month != "2026-11" || nov.Pool != 50500+40000-3000-2000-10000-1000 || nov.Income != 90500 {
+	// October fuel was before the bank's opening balance, which holds it: it
+	// is part of the opening on its day, not spent from an envelope
+	// (ADR-199), so the opening brings its 50,000 as typed.
+	if nov.Month != "2026-11" || nov.Pool != 50000+40000-3000-2000-10000-1000 || nov.Income != 90000 {
 		t.Fatalf("november = %+v", nov)
 	}
 	if e := env[f.food.Id]; e.Allocated != 3000 || e.Activity != -1200 || e.Carried != 0 {
 		t.Fatalf("food = %+v", e)
 	}
-	// Activity stays on the category it was recorded in; October's carries in.
-	if e := env[fuel.Id]; e.Allocated != 0 || e.Activity != -300 || e.Carried != -500 {
+	// Activity stays on the category it was recorded in; October's is
+	// history and carries nothing in.
+	if e := env[fuel.Id]; e.Allocated != 0 || e.Activity != -300 || e.Carried != 0 {
 		t.Fatalf("fuel = %+v", e)
 	}
 	if e := env[transport.Id]; e.Allocated != 2000 || e.Activity != 0 {
@@ -115,7 +117,7 @@ func TestEnvelopesPerMonth(t *testing.T) {
 		t.Fatalf("food in December = %+v", e)
 	}
 	_, oct := budgetMonth(t, admin, f.budget, "2026-10")
-	if _, ok := oct[f.food.Id]; ok || oct[fuel.Id].Activity != -500 {
+	if _, ok := oct[f.food.Id]; ok || oct[fuel.Id].Activity != 0 {
 		t.Fatalf("october = %+v", oct)
 	}
 

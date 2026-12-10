@@ -67,9 +67,17 @@ func TestOpeningBalanceKeepsItsBalance(t *testing.T) {
 	if amount, _ := keptAmount(t, admin, f.budget, f.bank, opening.Id); amount != 54000 {
 		t.Fatalf("opening amount = %d, want 54000", amount)
 	}
-	// The pool got the larger opening; the envelope paid the expense.
-	if s := summary(t, admin, f.budget); s.OnBudgetBalance != 50000 || s.Pool+s.EnvelopeBalance != 50000 {
+	// It is history (ADR-199): it is not taken from its envelope, and the
+	// pool gets the opening balance as it was typed, the expense counted in
+	// it on the opening's day.
+	if s := summary(t, admin, f.budget); s.OnBudgetBalance != 50000 || s.Pool != 50000 || s.EnvelopeBalance != 0 {
 		t.Fatalf("summary = %+v", s)
+	}
+	if oct, envs := budgetMonth(t, admin, f.budget, "2026-10"); envs[f.food.Id].Activity != 0 || oct.Income != 0 {
+		t.Fatalf("october = %+v", oct)
+	}
+	if nov, envs := budgetMonth(t, admin, f.budget, "2026-11"); envs[f.food.Id].Carried != 0 || nov.Income != 50000 {
+		t.Fatalf("november = %+v", nov)
 	}
 
 	// Later spending counts as before; one on the opening day too.
@@ -79,6 +87,9 @@ func TestOpeningBalanceKeepsItsBalance(t *testing.T) {
 	}), http.StatusOK)
 	if got := accountBalance(t, admin, f.budget, f.bank); got != 49000 {
 		t.Fatalf("balance after a same-day expense = %d, want 49000", got)
+	}
+	if _, envs := budgetMonth(t, admin, f.budget, "2026-11"); envs[f.food.Id].Activity != -1000 {
+		t.Fatalf("november food = %+v, want the same-day expense only", envs[f.food.Id])
 	}
 
 	// Typing another amount moves the balance it keeps by the difference
@@ -120,8 +131,30 @@ func TestBalanceAdjustment(t *testing.T) {
 		t.Fatalf("balance = %d, want 45000", got)
 	}
 	amount, tx := keptAmount(t, admin, f.budget, f.bank, adjust)
-	if amount != 45000-50000+300 || tx.IsOpening || tx.Entries[0].CategoryId == nil {
+	// An adjustment has a system category of its own (ADR-200); the
+	// opening keeps 期初餘額.
+	system := map[uuid.UUID]api.CategorySystemKey{}
+	var adjustment uuid.UUID
+	for _, c := range listCategories(t, admin, f.budget) {
+		if c.SystemKey != nil {
+			system[c.Id] = *c.SystemKey
+			if *c.SystemKey == api.BalanceAdjustment {
+				adjustment = c.Id
+			}
+		}
+	}
+	if amount != 45000-50000+300 || tx.IsOpening || tx.Entries[0].CategoryId == nil || system[*tx.Entries[0].CategoryId] != api.BalanceAdjustment {
 		t.Fatalf("adjustment = %d, %+v", amount, tx)
+	}
+	if opening := register(t, admin, f.budget, f.bank)[0]; system[*opening.Entries[0].CategoryId] != api.OpeningBalance {
+		t.Fatalf("opening = %+v", opening)
+	}
+	// The category is for kept balances only.
+	plain := uuid.New()
+	if probs := wantProblems(t, save(admin, f.budget, []api.TransactionInput{
+		{Id: plain, Date: day(10), Entries: []api.EntryInput{entry(f.bank.Id, &adjustment, 100)}},
+	})); probs[plain].Code != "adjustment_category" {
+		t.Fatalf("problems = %+v", probs)
 	}
 
 	// Something forgotten before it is absorbed; something after it counts.
@@ -132,9 +165,34 @@ func TestBalanceAdjustment(t *testing.T) {
 	if got := accountBalance(t, admin, f.budget, f.bank); got != 44900 {
 		t.Fatalf("balance = %d, want 44900", got)
 	}
+	// Unlike before the opening, what is absorbed by an adjustment still
+	// comes out of its envelope (ADR-199): the adjustment explained less.
+	if _, envs := budgetMonth(t, admin, f.budget, "2026-11"); envs[f.food.Id].Activity != -300-700-100 {
+		t.Fatalf("november food = %+v", envs[f.food.Id])
+	}
 	// The opening balance still keeps its own: before it nothing changed.
 	if amount, _ := keptAmount(t, admin, f.budget, f.bank, register(t, admin, f.budget, f.bank)[0].Id); amount != 50000 {
 		t.Fatalf("opening amount = %d, want 50000", amount)
+	}
+
+	// A transaction already saved becomes an adjustment when the register
+	// picks 餘額調整 for it (ADR-200): its amount is the change, and from
+	// then on it keeps the balance.
+	tip := uuid.New()
+	wantStatus(t, save(admin, f.budget, []api.TransactionInput{
+		{Id: tip, Date: day(11), Payee: "差額", Entries: []api.EntryInput{entry(f.bank.Id, &f.food.Id, 50)}},
+	}), http.StatusOK)
+	wantStatus(t, save(admin, f.budget, []api.TransactionInput{
+		{Id: tip, Date: day(11), Payee: "差額", AnchorBalance: ptr(int64(44950)), Entries: []api.EntryInput{entry(f.bank.Id, &adjustment, 50)}},
+	}), http.StatusOK)
+	if amount, tx := keptAmount(t, admin, f.budget, f.bank, tip); amount != 50 || tx.AnchorBalance == nil || system[*tx.Entries[0].CategoryId] != api.BalanceAdjustment {
+		t.Fatalf("made an adjustment = %d, %+v", amount, tx)
+	}
+	wantStatus(t, save(admin, f.budget, []api.TransactionInput{
+		{Id: uuid.New(), Date: day(9), Payee: "補記", Entries: []api.EntryInput{entry(f.bank.Id, &f.food.Id, -200)}},
+	}), http.StatusOK)
+	if got := accountBalance(t, admin, f.budget, f.bank); got != 44950 {
+		t.Fatalf("balance after an earlier expense = %d, want 44950", got)
 	}
 
 	// Only one entry, and only on accounts whose balance is kept by hand.

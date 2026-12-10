@@ -99,8 +99,9 @@ func TestBudgetSetup(t *testing.T) {
 		return
 	}
 	starter := listCategories(t, admin, first)
-	if system, other := countSystem(starter); system != 1 || other != 24 {
-		t.Fatalf("starter budget has %d system and %d other categories, want 1 and 24", system, other)
+	// 期初餘額 and 餘額調整 (ADR-200).
+	if system, other := countSystem(starter); system != 2 || other != 24 {
+		t.Fatalf("starter budget has %d system and %d other categories, want 2 and 24", system, other)
 	}
 	// Expense categories share their budget by default; income ones cannot.
 	for _, c := range starter {
@@ -108,8 +109,8 @@ func TestBudgetSetup(t *testing.T) {
 			t.Fatalf("starter category %q (%s) pooled = %v", c.Name, c.Kind, c.Pooled)
 		}
 	}
-	if system, other := countSystem(listCategories(t, admin, second)); system != 1 || other != 0 {
-		t.Fatalf("empty budget has %d system and %d other categories, want 1 and 0", system, other)
+	if system, other := countSystem(listCategories(t, admin, second)); system != 2 || other != 0 {
+		t.Fatalf("empty budget has %d system and %d other categories, want 2 and 0", system, other)
 	}
 
 	rec = admin.do(http.MethodPut, budgetPath(first, ""), api.BudgetUpdate{Name: "家用"})
@@ -233,7 +234,7 @@ func TestAccountsAndOpeningBalances(t *testing.T) {
 	_, err := hs.pool.Exec(context.Background(), `
 		with t as (insert into transactions (budget_id, date) values ($1, '2026-11-02') returning id)
 		insert into entries (budget_id, transaction_id, account_id, category_id, amount)
-		select $1, t.id, $2, c.id, -300 from t, categories c where c.budget_id = $1 and c.is_system`,
+		select $1, t.id, $2, c.id, -300 from t, categories c where c.budget_id = $1 and c.system_key = 'opening_balance'`,
 		budget.Id, bank.Id)
 	if err != nil {
 		t.Fatal(err)

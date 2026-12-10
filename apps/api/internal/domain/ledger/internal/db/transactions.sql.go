@@ -129,12 +129,13 @@ func (q *Queries) ListAccountRefs(ctx context.Context, budgetID uuid.UUID) ([]Li
 }
 
 const listCategoryRefs = `-- name: ListCategoryRefs :many
-select id, is_system from categories where budget_id = $1
+select id, is_system, system_key from categories where budget_id = $1
 `
 
 type ListCategoryRefsRow struct {
-	ID       uuid.UUID
-	IsSystem bool
+	ID        uuid.UUID
+	IsSystem  bool
+	SystemKey pgtype.Text
 }
 
 func (q *Queries) ListCategoryRefs(ctx context.Context, budgetID uuid.UUID) ([]ListCategoryRefsRow, error) {
@@ -146,7 +147,7 @@ func (q *Queries) ListCategoryRefs(ctx context.Context, budgetID uuid.UUID) ([]L
 	var items []ListCategoryRefsRow
 	for rows.Next() {
 		var i ListCategoryRefsRow
-		if err := rows.Scan(&i.ID, &i.IsSystem); err != nil {
+		if err := rows.Scan(&i.ID, &i.IsSystem, &i.SystemKey); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

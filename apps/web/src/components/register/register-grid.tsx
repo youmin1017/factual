@@ -39,9 +39,13 @@ import { formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
 import { useStandardMode } from '#/lib/preferences'
 import {
+  adjustmentBlocked,
+  adjustmentCategory,
   adjustmentRow,
   amountCellText,
   anchorOf,
+  asAdjustment,
+  beforeOpening,
   bufferRows,
   categoryMode,
   evalAmount,
@@ -57,6 +61,7 @@ import {
   moveInDay,
   multiColumns,
   newRow,
+  openedOn,
   orderOnly,
   parseDate,
   parseTsv,
@@ -583,6 +588,8 @@ export function RegisterGrid({
   }
   /** Every plan known here, by purchase: as read, then as changed here. */
   const plans = new Map(savedInstallments)
+  // Each account's opening day: rows before it are history (ADR-199).
+  const openings = openedOn(rows)
   for (const row of rows) {
     if (!row.plan) continue
     const plan = installmentOf(row)
@@ -1680,8 +1687,13 @@ export function RegisterGrid({
       return rankCell([...named, ...transfers], edit, own, (s) => s.value)
     }
     if (column === 'category') {
+      // 餘額調整 makes the row a balance adjustment (ADR-200), offered
+      // where it can be one; the other system categories are not picked.
+      const adjustment = adjustmentCategory(ctx)
       const usable = [...ctx.categories.values()].filter(
-        (c) => !c.isSystem && !c.archived,
+        (c) =>
+          (!c.isSystem && !c.archived) ||
+          (c.id === adjustment?.id && !adjustmentBlocked(current, ctx)),
       )
       const found: Array<Suggestion> = rankCell(
         usable,
@@ -1691,7 +1703,12 @@ export function RegisterGrid({
       ).map((c) => ({
         value: c.path,
         label: c.path,
-        hint: c.kind === 'income' ? '收入' : undefined,
+        hint:
+          c.id === adjustment?.id
+            ? '固定這天結束時的餘額'
+            : c.kind === 'income'
+              ? '收入'
+              : undefined,
       }))
       // Splitting is offered last, and first when asked for by name.
       const split: Suggestion = {
@@ -1781,6 +1798,23 @@ export function RegisterGrid({
         if (!value) {
           patch.categoryId = null
           break
+        }
+        const adjustment = adjustmentCategory(ctx)
+        if (
+          adjustment &&
+          (value === adjustment.path || value === adjustment.name)
+        ) {
+          // The balance it keeps is read from every row of the account.
+          if (match) return '篩選時不能改成餘額調整：先取消篩選（:nofilter）'
+          const made = asAdjustment(row, rows, ctx)
+          if (typeof made === 'string') return made
+          return {
+            payee: made.payee,
+            categoryId: made.categoryId,
+            cleared: made.cleared,
+            locked: made.locked,
+            anchor: made.anchor,
+          }
         }
         const found = findCategory(value, ctx.categories.values())
         if (!found) return `找不到類別「${value}」：請從清單選，或輸入完整路徑`
@@ -3612,6 +3646,7 @@ export function RegisterGrid({
                         }}
                         installment={installmentOf(row) ?? null}
                         period={installmentPeriod(row, plans)}
+                        history={beforeOpening(row, openings)}
                         movedTo={
                           shown.has(row.accountId)
                             ? null
@@ -3837,6 +3872,7 @@ function RowView({
   movedTo,
   installment,
   period,
+  history,
   layout,
   status,
   problem,
@@ -3861,6 +3897,8 @@ function RowView({
   installment: Installment | null
   /** Which period of a plan it is: the purchase, or one its schedule posted (ADR-175). */
   period: { n: number; of: number | null } | null
+  /** Dated before its account's opening balance, which holds it (ADR-199). */
+  history: boolean
   layout: Layout
   status: RowStatus
   problem: RowProblem | undefined
@@ -4019,12 +4057,17 @@ function RowView({
             data-col={col}
             className={cn(
               cell,
-              (row.locked || mode === 'none') && 'text-muted-foreground',
+              (row.locked || mode === 'none' || history) &&
+                'text-muted-foreground',
               isCardPayment(row, ctx) && 'text-kraft',
               problem?.field === 'category' && 'text-destructive',
             )}
             title={
-              row.splits || categoryShown !== category ? category : undefined
+              history
+                ? `${category ?? ''}：在期初餘額之前，已含在期初餘額裡，不從預算扣`
+                : row.splits || categoryShown !== category
+                  ? category
+                  : undefined
             }
           >
             {(row.splits || row.locked === 'foreign') && (

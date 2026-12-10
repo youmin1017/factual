@@ -57,7 +57,7 @@ func (h *Handlers) GetBudgetMonth(ctx context.Context, req api.GetBudgetMonthReq
 	}
 	incomes := make([]api.IncomeMonth, 0, len(incomeRows))
 	for _, r := range incomeRows {
-		incomes = append(incomes, api.IncomeMonth{CategoryId: r.CategoryID.UUID, Received: r.Received})
+		incomes = append(incomes, api.IncomeMonth{CategoryId: r.CategoryID, Received: r.Received})
 	}
 	targets, err := monthTargets(ctx, f, month)
 	if err != nil {

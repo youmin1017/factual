@@ -123,7 +123,7 @@ func (q *Queries) DeleteCategory(ctx context.Context, arg DeleteCategoryParams) 
 }
 
 const getCategory = `-- name: GetCategory :one
-select id, parent_id, name, kind, pooled, is_system, sort_order, (archived_at is not null)::boolean as archived, budget_base, labels
+select id, parent_id, name, kind, pooled, is_system, sort_order, (archived_at is not null)::boolean as archived, budget_base, labels, system_key
   from categories
  where budget_id = $1 and id = $2
 `
@@ -144,6 +144,7 @@ type GetCategoryRow struct {
 	Archived   bool
 	BudgetBase pgtype.Int8
 	Labels     []string
+	SystemKey  pgtype.Text
 }
 
 func (q *Queries) GetCategory(ctx context.Context, arg GetCategoryParams) (GetCategoryRow, error) {
@@ -160,6 +161,7 @@ func (q *Queries) GetCategory(ctx context.Context, arg GetCategoryParams) (GetCa
 		&i.Archived,
 		&i.BudgetBase,
 		&i.Labels,
+		&i.SystemKey,
 	)
 	return i, err
 }
@@ -210,7 +212,7 @@ func (q *Queries) GetSystemCategory(ctx context.Context, arg GetSystemCategoryPa
 }
 
 const listCategories = `-- name: ListCategories :many
-select id, parent_id, name, kind, pooled, is_system, sort_order, (archived_at is not null)::boolean as archived, budget_base, labels
+select id, parent_id, name, kind, pooled, is_system, sort_order, (archived_at is not null)::boolean as archived, budget_base, labels, system_key
   from categories
  where budget_id = $1
  order by is_system, sort_order, name
@@ -227,6 +229,7 @@ type ListCategoriesRow struct {
 	Archived   bool
 	BudgetBase pgtype.Int8
 	Labels     []string
+	SystemKey  pgtype.Text
 }
 
 func (q *Queries) ListCategories(ctx context.Context, budgetID uuid.UUID) ([]ListCategoriesRow, error) {
@@ -249,6 +252,7 @@ func (q *Queries) ListCategories(ctx context.Context, budgetID uuid.UUID) ([]Lis
 			&i.Archived,
 			&i.BudgetBase,
 			&i.Labels,
+			&i.SystemKey,
 		); err != nil {
 			return nil, err
 		}

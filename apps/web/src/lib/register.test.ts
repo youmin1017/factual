@@ -1,8 +1,11 @@
 // Run with `pnpm test`; dependency-free like money.test.ts.
 import assert from 'node:assert/strict'
 import {
+  adjustmentBlocked,
   adjustmentRow,
   anchorOf,
+  asAdjustment,
+  beforeOpening,
   bufferRows,
   categoryMode,
   evalAmount,
@@ -17,6 +20,7 @@ import {
   matchScore,
   moveInDay,
   newRow,
+  openedOn,
   orderOnly,
   parseDate,
   parseTsv,
@@ -447,6 +451,30 @@ assert.deepEqual(
           kind: 'income',
           archived: false,
           isSystem: true,
+          systemKey: 'opening_balance',
+        },
+      ],
+      [
+        'adjust',
+        {
+          id: 'adjust',
+          path: '餘額調整',
+          name: '餘額調整',
+          kind: 'income',
+          archived: false,
+          isSystem: true,
+          systemKey: 'balance_adjustment',
+        },
+      ],
+      [
+        food,
+        {
+          id: food,
+          path: '飲食',
+          name: '飲食',
+          kind: 'expense',
+          archived: false,
+          isSystem: false,
         },
       ],
     ]),
@@ -472,8 +500,9 @@ assert.deepEqual(
   // A transaction keeping nothing sends no balance.
   assert.equal(toInput(lunchRow, ctx).anchorBalance, undefined)
 
-  // :balance makes the balance at the day's end what it says, in the pool's
-  // category on a budget account, from the rows of that account up to then.
+  // :balance makes the balance at the day's end what it says, in the 餘額調整
+  // category on a budget account (ADR-200), from the rows of that account up
+  // to then.
   const account = [
     { ...newRow('c', '2026-11-12', bank), amount: -100 },
     { ...newRow('l', '2026-11-10', bank), amount: -300 },
@@ -489,7 +518,7 @@ assert.deepEqual(
     withPool,
   )
   assert.equal(adjust.amount, 45000 - 54000 + 300)
-  assert.equal(adjust.categoryId, 'pool')
+  assert.equal(adjust.categoryId, 'adjust')
   assert.equal(adjust.payee, '餘額調整')
   assert.equal(isAdjustment(adjust), true)
   assert.equal(isBlankNew(adjust), false)
@@ -503,6 +532,70 @@ assert.deepEqual(
     runningBalances([account[0], adjust, account[1], kept]),
     [44900, 45000, 53700, 54000],
   )
+
+  // Picking 餘額調整 as a row's category makes it an adjustment (ADR-200):
+  // its amount is the change, the balance it keeps the day's end with it.
+  const tip = { ...newRow('t', '2026-11-10', bank), amount: 500 }
+  const made = asAdjustment(tip, [...account, tip], withPool)
+  assert.ok(typeof made !== 'string')
+  assert.equal(made.categoryId, 'adjust')
+  assert.equal(made.payee, '餘額調整')
+  assert.equal(made.locked, 'opening')
+  assert.equal(isAdjustment(made), true)
+  assert.equal(anchorOf(made), 54000 - 300 + 500)
+  assert.equal(toInput(made, withPool).anchorBalance, 54200)
+  // A payee typed stays; typing another amount moves the balance kept.
+  const named = asAdjustment({ ...tip, payee: '對帳' }, account, withPool)
+  assert.ok(typeof named !== 'string')
+  assert.equal(named.payee, '對帳')
+  assert.equal(anchorOf({ ...made, amount: 800 }), 54500)
+  // Not a transfer, a split, a 預定 row, an opening or a row splitting
+  // keeps, nor on an account off budget or splitting's.
+  assert.equal(
+    adjustmentBlocked({ ...tip, transferTo: card }, withPool),
+    '轉帳不能改成餘額調整',
+  )
+  assert.ok(adjustmentBlocked(kept, withPool))
+  assert.ok(
+    adjustmentBlocked(
+      { ...newRow('o', '2026-11-10', loan), amount: 1 },
+      withPool,
+    ),
+  )
+  const friend = {
+    ...withPool,
+    accounts: new Map([
+      ...withPool.accounts,
+      [
+        'f',
+        {
+          id: 'f',
+          name: '小明',
+          onBudget: true,
+          closed: false,
+          splitting: 'friend' as const,
+        },
+      ],
+    ]),
+  }
+  assert.ok(adjustmentBlocked(newRow('fr', '2026-11-10', 'f'), friend))
+  assert.equal(adjustmentBlocked(made, withPool), null)
+  assert.equal(asAdjustment(tip, account, ctx), '這個帳本沒有「餘額調整」類別')
+
+  // Rows before the account's opening balance are history (ADR-199): their
+  // categories are not spent from.
+  const opened = openedOn([...account, tip])
+  assert.equal(opened.get(bank), '2026-11-01')
+  assert.equal(opened.get(card), undefined)
+  const old = {
+    ...newRow('old', '2026-10-30', bank),
+    categoryId: food,
+    amount: -1698,
+  }
+  assert.equal(beforeOpening(old, opened), true)
+  assert.equal(beforeOpening({ ...old, date: '2026-11-01' }, opened), false)
+  assert.equal(beforeOpening({ ...old, accountId: card }, opened), false)
+  assert.equal(beforeOpening(kept, opened), false)
 }
 
 // Categories by path, or by a name that is unique.

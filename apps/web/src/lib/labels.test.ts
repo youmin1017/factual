@@ -33,6 +33,7 @@ function cat(
     kind: 'expense',
     pooled: true,
     isSystem: false,
+    systemKey: null,
     archived: false,
     sortOrder: 0,
     budgetBase: null,
