@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Amount } from '#/components/amount'
 import { StatementSummary } from '#/components/cards/statement-summary'
 import { LoanSummary } from '#/components/loans/loan-summary'
@@ -123,6 +123,8 @@ function RegisterPage() {
   const phone = useIsMobile()
   /** Bumped when the loan's terms or alignment changed its register. */
   const [stamp, setStamp] = useState(0)
+  /** The filter field in the heading, which the grid's `/` goes to. */
+  const filterInput = useRef<HTMLInputElement>(null)
 
   const failed = [accounts, categories, payees, register, upcoming].find(
     (r) => r.isError,
@@ -184,6 +186,34 @@ function RegisterPage() {
     matcher: match,
     error: parsed && 'error' in parsed ? parsed.error : null,
   }
+  /** The filter bar: completed from this budget's names (ADR-194). */
+  const filterBar = (className?: string, onLeave?: () => void) => (
+    <FilterBar
+      key={q}
+      className={className}
+      text={q}
+      error={filter.error}
+      summary={
+        match
+          ? matchedTotal(match, register.data, new Set(view.accounts))
+          : null
+      }
+      minorUnits={budget.minorUnits}
+      sources={{
+        categories: categories.data
+          .filter((c) => !c.archived)
+          .map((c) => ctx.categories.get(c.id)?.path ?? c.name),
+        labels: [...new Set(categories.data.flatMap((c) => c.labels))],
+        accounts: accounts.data.filter((a) => !a.closed).map((a) => a.name),
+        payees: payees.data
+          .toSorted((a, b) => b.transactionCount - a.transactionCount)
+          .map((p) => p.name),
+      }}
+      onApply={onFilter}
+      onLeave={onLeave}
+      inputRef={filterInput}
+    />
+  )
   /** Applies a query: it goes into the address, so it is kept and linked. */
   function onFilter(text: string): string | null {
     if (text) {
@@ -220,20 +250,7 @@ function RegisterPage() {
         }
         filter={{
           on: match !== null && !match.empty,
-          bar: (
-            <FilterBar
-              key={q}
-              text={q}
-              error={filter.error}
-              summary={
-                match
-                  ? matchedTotal(match, register.data, new Set(view.accounts))
-                  : null
-              }
-              minorUnits={budget.minorUnits}
-              onApply={onFilter}
-            />
-          ),
+          bar: filterBar(),
         }}
       />
     )
@@ -252,9 +269,9 @@ function RegisterPage() {
     members.reduce((total, a) => total + pick(a), 0)
 
   return (
-    <div className="flex h-full flex-col gap-4">
-      <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-2 border-b pb-4">
-        <div className="min-w-0">
+    <div className="flex h-full flex-col gap-3">
+      <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-2 border-b pb-1">
+        <div className="min-w-0 flex-1">
           <h1 className="truncate text-2xl font-semibold">
             {group ? group.title : account?.name}
           </h1>
@@ -264,6 +281,12 @@ function RegisterPage() {
               : account &&
                 `${accountKindLabel(account.kind)}・${account.onBudget ? '預算內' : '預算外'}`}
           </p>
+          {members.length > 0 &&
+            filterBar('mt-1.5 max-w-3xl', () =>
+              document
+                .querySelector<HTMLElement>('[data-pane="register"]')
+                ?.focus({ preventScroll: true }),
+            )}
         </div>
         <dl className="flex gap-8 text-right">
           <div>
@@ -316,6 +339,7 @@ function RegisterPage() {
           key={`${viewKey}\n${q}`}
           filter={filter}
           onFilter={onFilter}
+          filterInput={filterInput}
           budgetId={budget.id}
           view={view}
           ctx={ctx}

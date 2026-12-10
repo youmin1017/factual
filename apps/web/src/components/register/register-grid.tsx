@@ -38,7 +38,6 @@ import { setEditorStatus } from '#/lib/editorStatus'
 import { formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
 import { useStandardMode } from '#/lib/preferences'
-import { matchedTotal } from '#/lib/query'
 import {
   adjustmentRow,
   amountCellText,
@@ -88,7 +87,6 @@ import {
 import { textWidth } from '#/lib/text-width'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from './cell-editor'
-import { FilterBar } from './filter-bar'
 import { KeyHelp, registerKeys, registerStandard } from './key-help'
 import { SplitEditor } from './split-editor'
 import { useKeyFeed } from './use-key-feed'
@@ -286,6 +284,8 @@ interface Props {
   filter?: { text: string; matcher: Matcher | null; error: string | null }
   /** Applies a filter query ('' clears it); an error message, or null. */
   onFilter?: (text: string) => string | null
+  /** The page's filter field, which `/` goes to. */
+  filterInput?: React.RefObject<HTMLInputElement | null>
 }
 
 // Version 3: rows carry their key and account (ADR-071). Older drafts are dropped.
@@ -380,6 +380,7 @@ export function RegisterGrid({
   stamp = 0,
   filter,
   onFilter,
+  filterInput,
 }: Props) {
   const key = draftKey(budgetId, view.key)
   /** The register's inner width: the text columns grow to fill it. */
@@ -402,7 +403,6 @@ export function RegisterGrid({
    * the filter changes, though an edit took them out of it.
    */
   const match = filter?.matcher && !filter.matcher.empty ? filter.matcher : null
-  const filterRef = useRef<HTMLInputElement>(null)
   function visible(list: Array<Row>, before?: Array<Row>): Array<Row> {
     if (!match) return list
     const kept = new Set(before?.map((r) => r.id))
@@ -512,20 +512,6 @@ export function RegisterGrid({
     rows.filter((_, i) => statuses[i] !== 'clean').map((r) => r.id),
   ).size
   const balances = runningBalances(rows, shown)
-  /** What the filter keeps, as saved: its transactions and their total. */
-  const filterSummary = match
-    ? matchedTotal(
-        match,
-        [
-          ...new Map(
-            rows.flatMap((r) =>
-              r.base && !r.planned ? [[r.id, r.base] as const] : [],
-            ),
-          ).values(),
-        ],
-        shown,
-      )
-    : null
   const current = rows.at(cursor.row)
   /** Whether the cursor is on its row's detail line (ADR-167). */
   const atDetail =
@@ -2742,8 +2728,8 @@ export function RegisterGrid({
       case '/':
         return done(() => {
           if (visual) endVisual()
-          filterRef.current?.focus()
-          filterRef.current?.select()
+          filterInput?.current?.focus()
+          filterInput?.current?.select()
         })
       case '<C-s>':
       case '<D-s>':
@@ -3371,18 +3357,6 @@ export function RegisterGrid({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {onFilter && (
-        <FilterBar
-          className="mb-2"
-          text={filter?.text ?? ''}
-          error={filter?.error ?? null}
-          summary={filterSummary}
-          minorUnits={ctx.minorUnits}
-          onApply={onFilter}
-          onLeave={() => gridRef.current?.focus({ preventScroll: true })}
-          inputRef={filterRef}
-        />
-      )}
       {standard && (
         <StandardBar
           onHelp={() => setHelp(true)}

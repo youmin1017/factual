@@ -508,3 +508,194 @@ export function activityQuery(
 ): string {
   return `${queryWord(field, value)} date:${month}`
 }
+
+// ---------- completion
+
+/** What the filter bar completes values from: the budget's own names. */
+export interface QuerySources {
+  /** Category paths, `飲食/外食`. */
+  categories: Array<string>
+  labels: Array<string>
+  accounts: Array<string>
+  payees: Array<string>
+}
+
+export interface Completion {
+  /** The word put in place of the one at the caret. */
+  word: string
+  /** What the list shows. */
+  label: string
+  /** What it is (類別, 帳戶...), or what a field or date word means. */
+  hint: string
+  /** A field name: the value is typed next, so no space follows it. */
+  field: boolean
+}
+
+/** Where a word of the text starts and ends, quotes included. */
+function spans(text: string): Array<{ start: number; end: number }> {
+  const out: Array<{ start: number; end: number }> = []
+  let start = -1
+  let quoted = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '"') quoted = !quoted
+    const space = !quoted && /\s/.test(ch)
+    if (!space && start < 0) start = i
+    if (space && start >= 0) {
+      out.push({ start, end: i })
+      start = -1
+    }
+  }
+  if (start >= 0) out.push({ start, end: text.length })
+  return out
+}
+
+const fieldHint: Record<Exclude<Field, 'text'>, string> = {
+  cat: '類別（含子類別）',
+  label: '標籤',
+  kind: '支出或收入類別',
+  acct: '帳戶',
+  payee: '收付款對象',
+  note: '備註',
+  date: '日期',
+  amt: '金額，例如 amt:>500',
+}
+
+/** The date words and periods offered after `date:`, today first. */
+function dateWords(today: Date): Array<[word: string, hint: string]> {
+  const y = today.getFullYear()
+  const m = today.getMonth() + 1
+  const last = m === 1 ? `${y - 1}-12` : `${y}-${pad(m - 1)}`
+  return [
+    ['thismonth', '本月'],
+    ['lastmonth', '上個月'],
+    ['thisyear', '今年'],
+    ['lastyear', '去年'],
+    ['today', '今天'],
+    ['yesterday', '昨天'],
+    [`${y}-${pad(m)}`, '本月'],
+    [last, '上個月'],
+    [`${y}Q${Math.ceil(m / 3)}`, '這一季'],
+    [`${y}`, '今年'],
+    [`${last}..`, '上個月到現在'],
+  ]
+}
+
+/** Names starting with `v` first, then those with it inside; case ignored. */
+function ranked(names: Array<string>, v: string): Array<string> {
+  const q = lower(v)
+  const seen = new Set<string>()
+  const starts: Array<string> = []
+  const inside: Array<string> = []
+  for (const n of names) {
+    if (seen.has(n)) continue
+    seen.add(n)
+    const l = lower(n)
+    if (l.startsWith(q)) starts.push(n)
+    else if (l.includes(q)) inside.push(n)
+  }
+  return [...starts, ...inside]
+}
+
+/** At most this many completions are listed. */
+const MAX_COMPLETIONS = 12
+
+/**
+ * The completions of the word at `caret` (ADR-194): field names while it
+ * has no colon, with the budget's names it matches as `cat:…`, `payee:…`
+ * and so on; after a field, its values. `from`/`to` is the word replaced,
+ * a `-` or `not:` in front of it kept.
+ */
+export function queryCompletions(
+  text: string,
+  caret: number,
+  sources: QuerySources,
+  today: Date = new Date(),
+): { from: number; to: number; options: Array<Completion> } {
+  const span = spans(text).find((s) => s.start <= caret && caret <= s.end)
+  const from = span?.start ?? caret
+  const to = span?.end ?? caret
+  let word = text.slice(from, to)
+  let prefix = ''
+  if (word.startsWith('not:')) prefix = 'not:'
+  else if (word[0] === '-') prefix = '-'
+  word = word.slice(prefix.length)
+  const at = (options: Array<Completion>) => ({
+    from: from + prefix.length,
+    to,
+    options: options.filter((o) => o.word !== word).slice(0, MAX_COMPLETIONS),
+  })
+
+  const valuesOf = (
+    field: Exclude<Field, 'text'>,
+    v: string,
+  ): Array<Completion> => {
+    const of = (names: Array<string>, hint: string) =>
+      ranked(names, v).map((n) => ({
+        word: queryWord(field, n),
+        label: queryWord(field, n),
+        hint,
+        field: false,
+      }))
+    switch (field) {
+      case 'cat':
+        // A parent before what is under it; otherwise in the tree's order.
+        return of(
+          sources.categories.toSorted(
+            (a, b) => a.split('/').length - b.split('/').length,
+          ),
+          '類別',
+        )
+      case 'label':
+        return of(sources.labels, '標籤')
+      case 'acct':
+        return of(sources.accounts, '帳戶')
+      case 'payee':
+        return of(sources.payees, '收付款對象')
+      case 'kind':
+        return [
+          ['expense', '所有支出類別'],
+          ['income', '所有收入類別'],
+        ]
+          .filter(([k]) => k.startsWith(lower(v)))
+          .map(([k, hint]) => ({
+            word: `kind:${k}`,
+            label: `kind:${k}`,
+            hint,
+            field: false,
+          }))
+      case 'date':
+        return dateWords(today)
+          .filter(([d]) => d.startsWith(lower(v)))
+          .map(([d, hint]) => ({
+            word: `date:${d}`,
+            label: `date:${d}`,
+            hint,
+            field: false,
+          }))
+      default:
+        return []
+    }
+  }
+
+  const m = /^([^:]+):(.*)$/.exec(word)
+  const field = m ? fieldOf.get(m[1].toLowerCase()) : undefined
+  if (m && field) return at(valuesOf(field, m[2].replaceAll('"', '')))
+
+  // No field yet: the fields its start names, then the names it matches.
+  const fields = (Object.keys(FIELD_NAMES) as Array<Exclude<Field, 'text'>>)
+    .filter((f) => word === '' || f.startsWith(lower(word)))
+    .map((f) => ({
+      word: `${f}:`,
+      label: `${f}:`,
+      hint: fieldHint[f],
+      field: true,
+    }))
+  const names =
+    word === ''
+      ? []
+      : (['cat', 'payee', 'acct', 'label'] as const).flatMap((f) =>
+          valuesOf(f, word),
+        )
+  return at([...fields, ...names])
+}
