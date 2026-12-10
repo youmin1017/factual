@@ -53,6 +53,7 @@ export function PhoneRegister({
   ctx,
   transactions,
   withPlan,
+  filter,
 }: {
   budget: Budget
   viewKey: string
@@ -64,6 +65,8 @@ export function PhoneRegister({
   transactions: Array<Transaction>
   /** Purchases with an instalment plan (ADR-171). */
   withPlan: ReadonlySet<string>
+  /** The filter bar, when the page has one (ADR-194); `transactions` are those it keeps. */
+  filter?: { bar: React.ReactNode; on: boolean }
 }) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -203,12 +206,15 @@ export function PhoneRegister({
             已核對 <Amount value={cleared} minorUnits={budget.minorUnits} />
           </span>
         </div>
+        {filter && <div className="mt-3">{filter.bar}</div>}
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         {days.length === 0 && (
           <p className="px-4 py-10 text-center text-sm text-muted-foreground">
-            還沒有交易。按下方的 ＋ 記一筆。
+            {filter?.on
+              ? '沒有符合篩選的交易。'
+              : '還沒有交易。按下方的 ＋ 記一筆。'}
           </p>
         )}
         {days.map((day) => (

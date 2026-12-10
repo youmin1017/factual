@@ -85,6 +85,37 @@ export const registerKeys: Array<KeyGroup> = [
     ],
   },
   {
+    title: '篩選',
+    entries: [
+      [
+        '/',
+        '到上面的篩選列：打條件，Enter 套用，Esc 回到明細；網址會記住，可以加書籤',
+      ],
+      [':filter cat:飲食 date:thismonth', '篩選交易（同 /）'],
+      [':nofilter', '取消篩選'],
+      [
+        'cat:飲食 label:車',
+        '類別（寫路徑或名稱，含子類別）、標籤、kind:expense 或 kind:income（所有支出或收入類別）；帳戶 acct:台新、對象 payee:全聯、備註 note:晚餐',
+      ],
+      [
+        'date:2026-11',
+        '日、月、季（2026Q3）、年，或範圍 2026-01..2026-03（含結尾）、2026-11..；也可以寫 today yesterday thismonth lastmonth thisyear lastyear',
+      ],
+      [
+        'amt:>500',
+        '金額：> >= < <= =；不寫正負號比大小，寫了才比正負（amt:<0 是支出）',
+      ],
+      [
+        '-cat:轉帳  全聯',
+        '前面加 - 是排除；沒有欄位的字找對象、備註、類別和帳戶。同一個欄位寫兩次是「或」，不同欄位要同時符合',
+      ],
+      [
+        '累計',
+        '篩選時最後一欄是篩出來的交易由舊到新的累計；上方的合計只算符合條件的分錄（cat: 時就是那個類別的花費）。篩選時不能調整順序和餘額',
+      ],
+    ],
+  },
+  {
     title: '餘額',
     entries: [
       [
@@ -162,6 +193,10 @@ export const budgetKeys: Array<KeyGroup> = [
       ['Ctrl-d Ctrl-u', '往下、往上半頁'],
       ['5j', '數字加移動：往下 5 個'],
       ['gt gT', '往後、往前一個月'],
+      [
+        'gx',
+        '看游標那個月這個類別（含子類別）或標籤的交易：打開預算內帳戶的明細並篩選（Ctrl-o 回來）；點花費的金額也可以',
+      ],
     ],
   },
   {
@@ -849,6 +884,7 @@ export const registerStandard: Array<Entry> = [
 /** What the budget page adds in standard mode. */
 export const budgetStandard: Array<Entry> = [
   ['點分配', '改游標那個月的分配'],
+  ['點花費', '看那個月這個類別（或標籤、整個支出或收入）的交易'],
   ['點類別名稱', '改名'],
   [
     '點 ▸',

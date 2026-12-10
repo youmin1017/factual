@@ -40,6 +40,7 @@ import {
   DropdownMenuTrigger,
 } from '#/components/ui/dropdown-menu'
 import {
+  LABEL_LINE,
   afterSubtree,
   available,
   categoryNodes,
@@ -76,6 +77,7 @@ import {
 import { amountInputValue, formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
 import { useStandardMode } from '#/lib/preferences'
+import { activityQuery } from '#/lib/query'
 import { evalAmount, parseTsv, toTsv } from '#/lib/register'
 import { plainWords } from '#/lib/standard'
 import { cn } from '#/lib/utils'
@@ -239,6 +241,7 @@ export function BudgetGrid({
   onSave,
   onDiscard,
   edited,
+  onOpenActivity,
 }: {
   /** The months shown, each with the same lines (`pageMonths`). */
   months: Array<MonthLines>
@@ -277,6 +280,8 @@ export function BudgetGrid({
   onDiscard: () => void
   /** Changes whenever the buffer does (standard mode saves each change). */
   edited: unknown
+  /** Opens the transactions of a query (`gx`: a line's 活動, ADR-194). */
+  onOpenActivity?: (query: string) => void
 }) {
   const gridRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -2067,6 +2072,31 @@ export function BudgetGrid({
     setCol(stepCol(back ? -1 : 1))
   }
 
+  // ---------- the transactions behind a line (ADR-194)
+
+  /** The query of a line's 活動 in a month (the cursor's); null for a heading. */
+  function activityOf(line: BudgetLine, of = month): string | null {
+    if (line.id.startsWith(LABEL_LINE))
+      return activityQuery('label', line.name, of)
+    // 支出 and 收入: every category of the kind.
+    if (line.kind === 'section') return activityQuery('kind', line.section, of)
+    if (line.kind === 'label' || !line.category) return null
+    return activityQuery('cat', line.path, of)
+  }
+
+  /**
+   * gx, or a click on the 花費 amount (as Actual Budget's): the register of
+   * every on-budget account, filtered to the line in the month.
+   */
+  function openActivity(line: BudgetLine, of = month) {
+    const query = activityOf(line, of)
+    if (!query) return say('游標移到類別或標籤上，再按 gx 看那個月的交易')
+    if (!onOpenActivity) return
+    if (statuses.get(line.id) === 'new')
+      return say('這個類別還沒儲存，還沒有交易')
+    onOpenActivity(query)
+  }
+
   // ---------- the context menu (both modes)
 
   function lineMenu() {
@@ -2106,6 +2136,11 @@ export function BudgetGrid({
         <ContextMenuItem onSelect={menuDo(pasteFromMenu)}>
           貼上{keys('p', 'Ctrl-V')}
         </ContextMenuItem>
+        {one && onOpenActivity && activityOf(one) && (
+          <ContextMenuItem onSelect={menuDo(() => openActivity(one))}>
+            查看{monthName}的交易{keys('gx')}
+          </ContextMenuItem>
+        )}
         {env.length > 0 && (
           <>
             <ContextMenuItem onSelect={menuDo(() => clearAllocations(sel))}>
@@ -2529,6 +2564,8 @@ export function BudgetGrid({
               op === 'za' ? undefined : op === 'zo',
             ),
         )
+      if (op === 'gx' && !visual)
+        return done(() => current && openActivity(current))
       if (op === 'gt') return done(() => onMonth(count))
       if (op === 'gT') return done(() => onMonth(-count))
       if (op === 'gv' && !visual) {
@@ -3003,6 +3040,11 @@ export function BudgetGrid({
                     {i === draftAt && draftRow}
                     <LineView
                       cells={months.map((m) => m.lines[i] ?? line)}
+                      onActivity={
+                        onOpenActivity && activityOf(line)
+                          ? (m) => openActivity(line, months[m].month)
+                          : undefined
+                      }
                       index={i}
                       columns={columns}
                       active={i === row && !draft && !setting}
@@ -3221,6 +3263,7 @@ function MonthHeads({ short }: { short: boolean }) {
 
 function LineView({
   cells,
+  onActivity,
   index,
   columns,
   active,
@@ -3242,6 +3285,8 @@ function LineView({
 }: {
   /** The line in each month shown (same category, that month's numbers). */
   cells: Array<BudgetLine>
+  /** Opens the transactions behind the 花費 of the month at that index. */
+  onActivity?: (month: number) => void
   index: number
   columns: string
   active: boolean
@@ -3460,10 +3505,42 @@ function LineView({
           onPick={(e, onAllocation) =>
             pick(e, m, onAllocation, onAllocation && envelope && !e.shiftKey)
           }
+          onActivity={onActivity && (() => onActivity(m))}
           column={m}
         />
       ))}
     </div>
+  )
+}
+
+/**
+ * A 花費 amount that opens its transactions when clicked (ADR-194), as
+ * Actual Budget's: the click is the amount's, not the cell's, so the
+ * cursor stays.
+ */
+function ActivityLink({
+  onClick,
+  children,
+}: {
+  onClick: () => void
+  children: React.ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      tabIndex={-1}
+      title="查看這個月的交易"
+      onMouseDown={(e) => {
+        e.preventDefault()
+        e.stopPropagation()
+      }}
+      onClick={(e) => {
+        if (e.button === 0) onClick()
+      }}
+      className="cursor-pointer rounded-sm decoration-muted-foreground underline-offset-4 hover:underline"
+    >
+      {children}
+    </button>
   )
 }
 
@@ -3478,6 +3555,7 @@ function MonthCells({
   standard,
   column,
   onPick,
+  onActivity,
 }: {
   cell: BudgetLine
   minorUnits: number
@@ -3498,6 +3576,8 @@ function MonthCells({
   onPick: (e: React.MouseEvent, cell: boolean) => void
   /** The month's column, for the line's context menu. */
   column: Column
+  /** Opens the transactions behind the 花費 (a click on it, ADR-194). */
+  onActivity?: () => void
 }) {
   const { member, income, envelope, incomeHead, labelHead } = kind
   if (labelHead)
@@ -3576,7 +3656,16 @@ function MonthCells({
           </span>
         ) : (
           // A subcategory with nothing spent stays quiet.
-          !((member || income) && cell.activity === 0) && (
+          !((member || income) && cell.activity === 0) &&
+          (onActivity && cell.activity !== 0 ? (
+            <ActivityLink onClick={onActivity}>
+              <Amount
+                value={cell.activity}
+                minorUnits={minorUnits}
+                className={cn(income && cell.activity > 0 && 'text-positive')}
+              />
+            </ActivityLink>
+          ) : (
             <Amount
               value={cell.activity}
               minorUnits={minorUnits}
@@ -3585,7 +3674,7 @@ function MonthCells({
                 income && cell.activity > 0 && 'text-positive',
               )}
             />
-          )
+          ))
         )}
       </span>
       <span
@@ -3595,11 +3684,21 @@ function MonthCells({
         data-col={column}
       >
         {incomeHead ? (
-          <Amount
-            value={cell.activity}
-            minorUnits={minorUnits}
-            className="font-normal text-positive"
-          />
+          onActivity && cell.activity !== 0 ? (
+            <ActivityLink onClick={onActivity}>
+              <Amount
+                value={cell.activity}
+                minorUnits={minorUnits}
+                className="font-normal text-positive"
+              />
+            </ActivityLink>
+          ) : (
+            <Amount
+              value={cell.activity}
+              minorUnits={minorUnits}
+              className="font-normal text-positive"
+            />
+          )
         ) : (
           !member &&
           !income && (

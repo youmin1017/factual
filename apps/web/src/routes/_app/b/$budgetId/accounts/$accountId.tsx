@@ -5,6 +5,7 @@ import { Amount } from '#/components/amount'
 import { StatementSummary } from '#/components/cards/statement-summary'
 import { LoanSummary } from '#/components/loans/loan-summary'
 import { PhoneRegister } from '#/components/phone/phone-register'
+import { FilterBar } from '#/components/register/filter-bar'
 import { RegisterGrid } from '#/components/register/register-grid'
 import { useIsMobile } from '#/hooks/use-mobile'
 import { api } from '#/lib/api'
@@ -20,19 +21,33 @@ import {
   statementsQuery,
   upcomingQuery,
 } from '#/lib/budget'
+import { labelsOf } from '#/lib/labels'
 import { useKeymap } from '#/lib/preferences'
+import { matchedTotal, matcher, parseQuery } from '#/lib/query'
 import { categoryRefs } from '#/lib/register'
 import type {
   RegisterData,
   RegisterView,
 } from '#/components/register/register-grid'
 import type { Account } from '#/lib/budget'
+import type { Matcher } from '#/lib/query'
 import type { Context } from '#/lib/register'
 
+interface RegisterSearch {
+  /** The filter's query (ADR-194): `cat:飲食 date:2026-11`. */
+  q?: string
+}
+
 // One account's register, or a group's (ADR-071): /accounts/all,
-// /accounts/on-budget and /accounts/off-budget.
+// /accounts/on-budget and /accounts/off-budget; `?q=` filters it.
 export const Route = createFileRoute('/_app/b/$budgetId/accounts/$accountId')({
   staticData: { crumb: '帳戶明細', wide: true },
+  validateSearch: (search: Record<string, unknown>): RegisterSearch => ({
+    q:
+      typeof search.q === 'string' && search.q.trim() !== ''
+        ? search.q
+        : undefined,
+  }),
   component: RegisterPage,
 })
 
@@ -86,6 +101,7 @@ function registerQuery(budgetId: string, viewKey: string) {
 function RegisterPage() {
   const { budget } = Route.useRouteContext()
   const { accountId: viewKey } = Route.useParams()
+  const { q = '' } = Route.useSearch()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
 
@@ -109,7 +125,7 @@ function RegisterPage() {
   const [stamp, setStamp] = useState(0)
 
   const failed = [accounts, categories, payees, register, upcoming].find(
-    (q) => q.isError,
+    (r) => r.isError,
   )
   if (failed) {
     return (
@@ -150,7 +166,42 @@ function RegisterPage() {
     multi: group !== null,
   }
 
+  // The filter (ADR-194), read against this budget's names.
+  const parsed = q ? parseQuery(q) : null
+  const match: Matcher | null =
+    parsed && !('error' in parsed)
+      ? matcher(parsed, {
+          categories: ctx.categories,
+          labels: new Map(
+            categories.data.map((c) => [c.id, labelsOf(categories.data, c.id)]),
+          ),
+          accounts: ctx.accounts,
+          minorUnits: budget.minorUnits,
+        })
+      : null
+  const filter = {
+    text: q,
+    matcher: match,
+    error: parsed && 'error' in parsed ? parsed.error : null,
+  }
+  /** Applies a query: it goes into the address, so it is kept and linked. */
+  function onFilter(text: string): string | null {
+    if (text) {
+      const p = parseQuery(text)
+      if ('error' in p) return p.error
+    }
+    void navigate({
+      to: '/b/$budgetId/accounts/$accountId',
+      params: { budgetId: budget.id, accountId: viewKey },
+      search: text ? { q: text } : {},
+    })
+    return null
+  }
+
   if (phone) {
+    const kept = match
+      ? register.data.filter((t) => match.transaction(t))
+      : register.data
     return (
       <PhoneRegister
         budget={budget}
@@ -159,7 +210,7 @@ function RegisterPage() {
         accounts={accounts.data}
         shown={view.accounts}
         ctx={ctx}
-        transactions={register.data}
+        transactions={kept}
         withPlan={
           new Set(
             (schedules.data ?? []).flatMap((sc) =>
@@ -167,6 +218,23 @@ function RegisterPage() {
             ),
           )
         }
+        filter={{
+          on: match !== null && !match.empty,
+          bar: (
+            <FilterBar
+              key={q}
+              text={q}
+              error={filter.error}
+              summary={
+                match
+                  ? matchedTotal(match, register.data, new Set(view.accounts))
+                  : null
+              }
+              minorUnits={budget.minorUnits}
+              onApply={onFilter}
+            />
+          ),
+        }}
       />
     )
   }
@@ -244,7 +312,10 @@ function RegisterPage() {
         </p>
       ) : (
         <RegisterGrid
-          key={viewKey}
+          // A filter reads the register again (its drafts are kept).
+          key={`${viewKey}\n${q}`}
+          filter={filter}
+          onFilter={onFilter}
           budgetId={budget.id}
           view={view}
           ctx={ctx}
