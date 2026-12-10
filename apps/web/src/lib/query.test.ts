@@ -7,10 +7,11 @@ import {
   parseAmountTest,
   parseDates,
   parseQuery,
+  queryCompletions,
   queryWord,
   words,
 } from './query.ts'
-import type { Query, QueryContext } from './query.ts'
+import type { Query, QueryContext, QuerySources } from './query.ts'
 import type { Transaction } from './register'
 
 const today = new Date(2026, 11, 10) // 2026-12-10
@@ -275,5 +276,66 @@ assert.equal(
 )
 assert.equal(queryWord('cat', '日常 用品'), 'cat:"日常 用品"')
 assert.deepEqual(q(queryWord('cat', '日常 用品')).terms[0].value, '日常 用品')
+
+// ---------- completion
+
+const sources: QuerySources = {
+  categories: ['飲食', '飲食/外食', '飲食/食材', '交通/加油', '日常 用品'],
+  labels: ['車'],
+  accounts: ['台新銀行', '國泰 CUBE'],
+  payees: ['全聯', '全家', '八方雲集'],
+}
+const words_ = (text: string, caret = text.length) =>
+  queryCompletions(text, caret, sources, today).options.map((o) => o.word)
+
+assert.deepEqual(
+  words_('').slice(0, 3),
+  ['cat:', 'label:', 'kind:'],
+  'every field when nothing is typed',
+)
+assert.deepEqual(words_('da'), ['date:'])
+assert.ok(queryCompletions('da', 2, sources, today).options[0].field)
+assert.deepEqual(words_('cat:飲'), [
+  'cat:飲食',
+  'cat:飲食/外食',
+  'cat:飲食/食材',
+])
+assert.deepEqual(words_('cat:外'), ['cat:飲食/外食'], 'inside a path too')
+assert.deepEqual(
+  queryCompletions(
+    'cat:fix',
+    7,
+    { ...sources, categories: ['Fixed/Car', 'Fixed'] },
+    today,
+  ).options.map((o) => o.word),
+  ['cat:Fixed', 'cat:Fixed/Car'],
+  'a parent first',
+)
+assert.deepEqual(words_('cat:日常'), ['cat:"日常 用品"'], 'quoted with a space')
+assert.deepEqual(words_('payee:全'), ['payee:全聯', 'payee:全家'])
+assert.deepEqual(words_('kind:'), ['kind:expense', 'kind:income'])
+assert.deepEqual(words_('date:this'), ['date:thismonth', 'date:thisyear'])
+assert.deepEqual(words_('date:2026-1').slice(0, 2), [
+  'date:2026-12',
+  'date:2026-11',
+])
+assert.deepEqual(words_('amt:'), [], 'amounts are typed')
+assert.deepEqual(
+  words_('全'),
+  ['payee:全聯', 'payee:全家'],
+  'a bare word offers the names it matches',
+)
+assert.deepEqual(
+  words_('cat:飲食'),
+  ['cat:飲食/外食', 'cat:飲食/食材'],
+  'not itself',
+)
+// The word at the caret, a negation kept.
+const mid = queryCompletions('cat:飲 date:2026-11', 5, sources, today)
+assert.deepEqual([mid.from, mid.to], [0, 5])
+const neg = queryCompletions('-pay', 4, sources, today)
+assert.deepEqual([neg.from, neg.to, neg.options[0].word], [1, 4, 'payee:'])
+const after = queryCompletions('cat:飲食 ', 7, sources, today)
+assert.deepEqual([after.from, after.to], [7, 7], 'a new word after a space')
 
 console.log('query: ok')

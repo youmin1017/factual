@@ -91,6 +91,10 @@ export const registerKeys: Array<KeyGroup> = [
         '/',
         '到上面的篩選列：打條件，Enter 套用，Esc 回到明細；網址會記住，可以加書籤',
       ],
+      [
+        'Tab ↓ ↑',
+        '篩選列會列出欄位、類別、帳戶、對象、標籤和日期：Tab 或 ↓ ↑ 選，Enter 採用（只剩一個時 Tab 直接採用）',
+      ],
       [':filter cat:飲食 date:thismonth', '篩選交易（同 /）'],
       [':nofilter', '取消篩選'],
       [
