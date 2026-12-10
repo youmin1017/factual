@@ -37,7 +37,7 @@ import (
 )
 
 // mcpVersion is the connector's version as MCP clients see it.
-const mcpVersion = "1.1.0"
+const mcpVersion = "1.2.0"
 
 const mcpInstructions = `Factual is a self-hosted envelope budget: income goes to a pool (資金池), allocations move it into envelopes (預算, one per expense category or pooled parent), and an envelope's balance carries over from month to month. 可動用 (available) is an envelope's balance less what its schedules and goals hold. Amounts are integers in the budget's minor units (minorUnits from list_budgets; TWD has 0, so 1200 is NT$1,200); negative activity is spending. Every budget tool takes budgetId and defaults to the caller's default budget.`
 
@@ -379,6 +379,7 @@ func newMCPServer(m *mcpCaller, cache *mcp.SchemaCache, write bool) *mcp.Server 
 		"The shared expenses with one friend or in one group, newest first: who paid, how it was divided and the caller's side."),
 		answer(m.expenses))
 
+	addVimTools(srv, m, write)
 	if write {
 		addWriteTools(srv, m)
 	}

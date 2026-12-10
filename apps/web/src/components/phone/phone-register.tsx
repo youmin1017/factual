@@ -24,7 +24,9 @@ import {
   toggleCleared,
 } from '#/lib/quick-entry'
 import {
+  beforeOpening,
   isoDate,
+  openedOn,
   problemMessages,
   rowsFromTransactions,
   splittingProblem,
@@ -80,6 +82,8 @@ export function PhoneRegister({
 
   const multi = shown.length !== 1
   const rows = cardRows(rowsFromTransactions(transactions, shown))
+  // Each account's opening day: cards before it are history (ADR-199).
+  const openings = openedOn(rows)
   const days = cardDays(rows.slice(0, limit))
   const members = accounts.filter((a) => shown.includes(a.id))
   const balance = members.reduce((s, a) => s + a.balance, 0)
@@ -242,7 +246,13 @@ export function PhoneRegister({
                 }}
                 className="border-b border-rule"
               >
-                <Card row={row} ctx={ctx} multi={multi} budget={budget} />
+                <Card
+                  row={row}
+                  ctx={ctx}
+                  multi={multi}
+                  budget={budget}
+                  history={beforeOpening(row, openings)}
+                />
               </SwipeRow>
             ))}
           </section>
@@ -333,11 +343,14 @@ function Card({
   ctx,
   multi,
   budget,
+  history,
 }: {
   row: Row
   ctx: Context
   multi: boolean
   budget: Budget
+  /** Dated before its account's opening balance, which holds it (ADR-199). */
+  history: boolean
 }) {
   const other = row.transferTo ? ctx.accounts.get(row.transferTo) : null
   const category = row.categoryId ? ctx.categories.get(row.categoryId) : null
@@ -376,6 +389,14 @@ function Card({
           {row.base?.needsReview && (
             <span className="shrink-0 rounded-full bg-kraft/20 px-1.5 text-[0.65rem] leading-4 text-kraft">
               待確認
+            </span>
+          )}
+          {history && (
+            <span
+              className="shrink-0 rounded-full bg-muted px-1.5 text-[0.65rem] leading-4 text-muted-foreground"
+              title="在期初餘額之前，已含在期初餘額裡，不從預算扣"
+            >
+              期初前
             </span>
           )}
         </div>

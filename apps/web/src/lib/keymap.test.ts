@@ -4,6 +4,7 @@ import {
   InsertMapper,
   NormalMapper,
   TIMEOUT_MS,
+  VISUAL_PREFIXES,
   forPane,
   keyOf,
   parseKeymap,
@@ -91,6 +92,38 @@ const loop = new NormalMapper(
   parseKeymap('nnoremap j k\nnnoremap k j').keymap.normal,
 )
 assert.deepEqual(loop.feed('j'), ['k'])
+
+// The key after a command prefix is read as typed (Vim's `gg`, `za`,
+// `<C-w>h`): with `gt` mapped, `gg` runs at once instead of waiting for the
+// timeout, and `gx` is not taken by a mapping of `x`.
+const tabs = new NormalMapper(
+  parseKeymap('nnoremap gt :next<CR>\nnnoremap x dd\nnnoremap h 0').keymap
+    .normal,
+)
+assert.deepEqual(tabs.feed('g'), [])
+assert.equal(tabs.waiting, true)
+assert.deepEqual(tabs.feed('g'), ['g', 'g'])
+assert.equal(tabs.waiting, false)
+assert.deepEqual(tabs.feed('g'), [])
+assert.deepEqual(tabs.feed('t'), [':', 'n', 'e', 'x', 't', '<CR>'])
+assert.deepEqual(tabs.feed('g'), [])
+assert.deepEqual(tabs.feed('x'), ['g', 'x'])
+assert.deepEqual(tabs.feed('x'), ['d', 'd'])
+assert.deepEqual(tabs.feed('<C-w>'), ['<C-w>'])
+assert.deepEqual(tabs.feed('h'), ['h'])
+assert.deepEqual(tabs.feed('h'), ['0'])
+// A prefix flushed at the timeout still takes the next key as typed.
+assert.deepEqual(tabs.feed('g'), [])
+assert.deepEqual(tabs.flush(), ['g'])
+assert.deepEqual(tabs.feed('x'), ['x'])
+assert.deepEqual(tabs.feed('x'), ['d', 'd'])
+// In visual mode d acts by itself: the next key is mapped as usual.
+const visualTabs = new NormalMapper(
+  parseKeymap('vnoremap x y').keymap.visual,
+  VISUAL_PREFIXES,
+)
+assert.deepEqual(visualTabs.feed('d'), ['d'])
+assert.deepEqual(visualTabs.feed('x'), ['y'])
 
 // ---------- insert mode
 const insert = new InsertMapper(keymap.insert)

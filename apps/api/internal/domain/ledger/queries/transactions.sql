@@ -43,6 +43,15 @@ select id, is_system, system_key from categories where budget_id = $1;
 -- The budget of each existing transaction among the ids.
 select id, budget_id, is_opening, shared_expense_id, anchor_balance from transactions where id = any(sqlc.arg(ids)::uuid[]);
 
+-- name: AccountBalanceThrough :one
+-- The account's balance at the end of the day without one transaction: what
+-- a balance adjustment picked as a category keeps with its amount (ADR-204).
+select coalesce(sum(e.amount), 0)::bigint
+  from entries e
+  join transactions t on t.id = e.transaction_id
+ where e.account_id = sqlc.arg(account_id) and t.date <= sqlc.arg(date)::date
+   and t.id <> sqlc.arg(id);
+
 -- name: SetTransactionAnchor :exec
 -- The balance the transaction keeps (ADR-150); its amount follows on commit.
 update transactions set anchor_balance = sqlc.narg(anchor_balance)

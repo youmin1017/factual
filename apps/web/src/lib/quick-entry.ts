@@ -8,6 +8,7 @@
  */
 import { amountInputValue } from './money.ts'
 import {
+  adjustmentCategory,
   evalAmount,
   lineCategoryMode,
   newRow,
@@ -208,23 +209,41 @@ function keepCategory(e: QuickEntry, ctx: Context): QuickEntry {
 }
 
 /**
+ * Whether the entry may be a balance adjustment, by picking 餘額調整 as its
+ * category (ADR-204): no transfer, on a budget account whose balance is kept
+ * by hand (or none picked yet). The server works out the balance it keeps.
+ */
+export function canAdjust(e: QuickEntry, ctx: Context): boolean {
+  if (e.transferTo) return false
+  if (e.accountId === null) return true
+  const account = ctx.accounts.get(e.accountId)
+  return Boolean(account?.onBudget) && !account?.splitting
+}
+
+/**
  * Categories to pick from, best first: those matching the query; with no
  * query, the kind the direction usually takes (expense going out, income
- * coming in) before the other, each in the budget's order.
+ * coming in) before the other, each in the budget's order. With `entry`,
+ * 餘額調整 comes last where the entry may be an adjustment (ADR-204).
  */
 export function categoryChoices(
   ctx: Context,
   direction: Direction,
   query: string,
+  entry: QuickEntry | null = null,
 ): Array<CategoryRef> {
   const usable = [...ctx.categories.values()].filter(
     (c) => !c.isSystem && !c.archived,
   )
-  if (query.trim()) return rank(usable, query, (c) => c.path)
+  const adjustment =
+    entry && canAdjust(entry, ctx) ? adjustmentCategory(ctx) : null
+  const extra = adjustment ? [adjustment] : []
+  if (query.trim()) return rank([...usable, ...extra], query, (c) => c.path)
   const first = direction === 'out' ? 'expense' : 'income'
   return [
     ...usable.filter((c) => c.kind === first),
     ...usable.filter((c) => c.kind !== first),
+    ...extra,
   ]
 }
 

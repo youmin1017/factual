@@ -4,6 +4,7 @@ import {
   InsertMapper,
   NormalMapper,
   TIMEOUT_MS,
+  VISUAL_PREFIXES,
   forPane,
   isPrintable,
   keyOf,
@@ -30,7 +31,7 @@ export function useKeyFeed(
     [keymap, pane],
   )
   const visual = useMemo(
-    () => new NormalMapper(forPane(keymap.visual, pane)),
+    () => new NormalMapper(forPane(keymap.visual, pane), VISUAL_PREFIXES),
     [keymap, pane],
   )
   const insert = useMemo(

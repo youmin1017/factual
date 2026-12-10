@@ -149,12 +149,21 @@ func TestBalanceAdjustment(t *testing.T) {
 	if opening := register(t, admin, f.budget, f.bank)[0]; system[*opening.Entries[0].CategoryId] != api.OpeningBalance {
 		t.Fatalf("opening = %+v", opening)
 	}
-	// The category is for kept balances only.
-	plain := uuid.New()
-	if probs := wantProblems(t, save(admin, f.budget, []api.TransactionInput{
-		{Id: plain, Date: day(10), Entries: []api.EntryInput{entry(f.bank.Id, &adjustment, 100)}},
-	})); probs[plain].Code != "adjustment_category" {
-		t.Fatalf("problems = %+v", probs)
+	// Picked as a category without a balance (the phone, the connector), it
+	// keeps the balance its account has at the end of its day with its
+	// amount, worked out by the server (ADR-204).
+	picked := uuid.New()
+	wantStatus(t, save(admin, f.budget, []api.TransactionInput{
+		{Id: picked, Date: day(12), Entries: []api.EntryInput{entry(f.card.Id, &adjustment, -250)}},
+	}), http.StatusOK)
+	if amount, tx := keptAmount(t, admin, f.budget, f.card, picked); amount != -250 || tx.AnchorBalance == nil || *tx.AnchorBalance != -250 {
+		t.Fatalf("picked adjustment = %d, %+v", amount, tx)
+	}
+	wantStatus(t, save(admin, f.budget, []api.TransactionInput{
+		{Id: uuid.New(), Date: day(11), Payee: "便利商店", Entries: []api.EntryInput{entry(f.card.Id, &f.principal.Id, -100)}},
+	}), http.StatusOK)
+	if got := accountBalance(t, admin, f.budget, f.card); got != -250 {
+		t.Fatalf("card after an earlier expense = %d, want -250", got)
 	}
 
 	// Something forgotten before it is absorbed; something after it counts.

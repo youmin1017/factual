@@ -347,16 +347,41 @@ export function keyOf(e: KeyEventLike): Key | null {
 }
 
 /**
+ * Keys that take the next key as part of their command (`gg`, `za`, `dd`,
+ * `<C-w>h`): as in Vim, that next key is read as typed, never mapped, so
+ * `gg` runs at once even when a mapping starts with `g`. In visual mode
+ * `d`, `y`, `<` and `>` act on the selection by themselves.
+ */
+export const NORMAL_PREFIXES: ReadonlySet<Key> = new Set([
+  'g',
+  'z',
+  'd',
+  'y',
+  '<',
+  '>',
+  '<C-w>',
+])
+export const VISUAL_PREFIXES: ReadonlySet<Key> = new Set(['g', 'z', '<C-w>'])
+
+/**
  * Normal mode: collects keys while they could still become a mapping, and
  * hands back the keys to run (the mapping's right-hand side, or the typed
- * keys when no mapping matches).
+ * keys when no mapping matches). The key after a command prefix
+ * (`prefixes`) is never mapped.
  */
 export class NormalMapper {
   private pending: Array<Key> = []
   private maps: Array<Mapping>
+  private prefixes: ReadonlySet<Key>
+  /** The next key completes a prefix's command: it is not mapped. */
+  private raw = false
 
-  constructor(maps: Array<Mapping>) {
+  constructor(
+    maps: Array<Mapping>,
+    prefixes: ReadonlySet<Key> = NORMAL_PREFIXES,
+  ) {
     this.maps = maps
+    this.prefixes = prefixes
   }
 
   /** Whether keys are waiting for more (or for the timeout). */
@@ -364,11 +389,26 @@ export class NormalMapper {
     return this.pending.length > 0
   }
 
+  /** Hands keys on to run, noting whether the last starts a command. */
+  private emit(out: Array<Key>, keys: Array<Key>) {
+    for (const k of keys) {
+      if (this.raw) this.raw = false
+      else if (this.prefixes.has(k)) this.raw = true
+      out.push(k)
+    }
+  }
+
   feed(key: Key): Array<Key> {
     const out: Array<Key> = []
     let buffer = [...this.pending, key]
     this.pending = []
     while (buffer.length > 0) {
+      if (this.raw) {
+        // What a prefix reads to complete its command, as typed.
+        this.emit(out, [buffer[0]])
+        buffer = buffer.slice(1)
+        continue
+      }
       const longer = this.maps.some(
         (m) => m.lhs.length > buffer.length && startsWith(m.lhs, buffer),
       )
@@ -378,12 +418,12 @@ export class NormalMapper {
       }
       const exact = this.maps.find((m) => sameKeys(m.lhs, buffer))
       if (exact) {
-        out.push(...exact.rhs)
+        this.emit(out, exact.rhs)
         break
       }
       // No mapping starts with these keys: the first one is itself, and the
       // rest are looked at again.
-      out.push(buffer[0])
+      this.emit(out, [buffer[0]])
       buffer = buffer.slice(1)
     }
     return out
@@ -394,7 +434,9 @@ export class NormalMapper {
     const buffer = this.pending
     this.pending = []
     const exact = this.maps.find((m) => sameKeys(m.lhs, buffer))
-    return exact ? [...exact.rhs] : buffer
+    const out: Array<Key> = []
+    this.emit(out, exact ? exact.rhs : buffer)
+    return out
   }
 }
 

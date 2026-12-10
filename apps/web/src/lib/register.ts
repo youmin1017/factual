@@ -1217,8 +1217,6 @@ export const problemMessages: Record<string, string> = {
     '這筆是分帳產生的交易：只能核對、換類別、改備註和收付款對象，其他的請到分帳頁修改（:e! 還原）',
   anchor_shape: '期初餘額和餘額調整只能是一個帳戶的一筆，不能拆分或轉帳',
   anchor_account: '只有現金、銀行、信用卡和投資帳戶能設定餘額',
-  adjustment_category:
-    '「餘額調整」類別只用來固定餘額：在類別選它會把這筆變成餘額調整',
 }
 
 export function problemColumn(field: string): Column | null {

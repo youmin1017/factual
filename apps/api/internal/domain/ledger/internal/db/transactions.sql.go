@@ -13,6 +13,29 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const accountBalanceThrough = `-- name: AccountBalanceThrough :one
+select coalesce(sum(e.amount), 0)::bigint
+  from entries e
+  join transactions t on t.id = e.transaction_id
+ where e.account_id = $1 and t.date <= $2::date
+   and t.id <> $3
+`
+
+type AccountBalanceThroughParams struct {
+	AccountID uuid.UUID
+	Date      time.Time
+	ID        uuid.UUID
+}
+
+// The account's balance at the end of the day without one transaction: what
+// a balance adjustment picked as a category keeps with its amount (ADR-204).
+func (q *Queries) AccountBalanceThrough(ctx context.Context, arg AccountBalanceThroughParams) (int64, error) {
+	row := q.db.QueryRow(ctx, accountBalanceThrough, arg.AccountID, arg.Date, arg.ID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const deleteEntriesOf = `-- name: DeleteEntriesOf :exec
 delete from entries where budget_id = $1 and transaction_id = $2
 `

@@ -284,15 +284,17 @@ export function useListKeys(
     const list = event.currentTarget
     window.clearTimeout(state.current.timer)
     const keys = mapper.feed(key)
+    // Keys settled run even while later ones wait (the first g of gg when a
+    // mapping starts with g).
+    let used = false
+    for (const k of keys) used = run(k, list) || used
     if (mapper.waiting) {
       event.preventDefault()
       state.current.timer = window.setTimeout(() => {
         for (const k of mapper.flush()) run(k, list)
-      }, TIMEOUT_MS)
+      }, keymap.timeoutlen ?? TIMEOUT_MS)
       return
     }
-    let used = false
-    for (const k of keys) used = run(k, list) || used
     // Unmapped keys the list does not use (Tab, F5...) keep their default.
     if (used || keys.length !== 1 || keys[0] !== key) event.preventDefault()
   }

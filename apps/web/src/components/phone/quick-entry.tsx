@@ -524,11 +524,27 @@ function EntryForm({
   }
 
   function categoryOptions(query: string): Array<PickerOption> {
-    return categoryChoices(ctx, entry.direction, query).map((c) => ({
-      id: c.id,
-      label: c.path,
-      group: query ? undefined : c.kind === 'income' ? '收入' : '支出',
-    }))
+    // 餘額調整 makes it a balance adjustment (ADR-204), not a shared expense.
+    return categoryChoices(
+      ctx,
+      entry.direction,
+      query,
+      shared ? null : entry,
+    ).map((c) => {
+      const adjustment = c.systemKey === 'balance_adjustment'
+      return {
+        id: c.id,
+        label: c.path,
+        hint: adjustment ? '固定這天結束時的餘額' : undefined,
+        group: query
+          ? undefined
+          : adjustment
+            ? '調整餘額'
+            : c.kind === 'income'
+              ? '收入'
+              : '支出',
+      }
+    })
   }
 
   function accountOptions(query: string): Array<PickerOption> {

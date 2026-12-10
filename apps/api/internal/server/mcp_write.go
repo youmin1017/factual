@@ -100,7 +100,7 @@ func addWriteTools(srv *mcp.Server, m *mcpCaller) {
 	}
 
 	mcp.AddTool(srv, writes("add_transactions", "Record transactions",
-		"Record one or more transactions, as the register does: spending (negative amount) or income (positive) on an account with its payee and category, a transfer between two accounts, or an amount divided over categories. All are saved or none. Returns them as saved, with their ids.", false),
+		"Record one or more transactions, as the register does: spending (negative amount) or income (positive) on an account with its payee and category, a transfer between two accounts, or an amount divided over categories. The category 餘額調整 makes one a balance adjustment: its amount is the change, and from then on it keeps the balance the account has at the end of its day (one account, no transfer or split). All are saved or none. Returns them as saved, with their ids.", false),
 		answer(m.addTransactions))
 
 	mcp.AddTool(srv, writes("update_transaction", "Change a transaction",

@@ -1,6 +1,7 @@
 // Run with `pnpm test`; dependency-free like register.test.ts.
 import assert from 'node:assert/strict'
 import {
+  canAdjust,
   cardDays,
   cardRows,
   categoryChoices,
@@ -161,6 +162,38 @@ assert.equal(payeeChoices(payees, '全家').fresh, null)
 
 // ---------- picking
 const blank = newEntry('t1', '2026-12-08', bank)
+
+// 餘額調整 is offered last where the entry may be a balance adjustment
+// (ADR-204): not a transfer, not on an account splitting keeps.
+{
+  const withAdjust: Context = {
+    ...ctx,
+    categories: new Map([
+      ...ctx.categories,
+      cat('adj', '餘額調整', 'income', {
+        isSystem: true,
+        systemKey: 'balance_adjustment',
+      }),
+    ]),
+  }
+  assert.deepEqual(
+    categoryChoices(withAdjust, 'out', '', blank).map((c) => c.id),
+    [food, salary, 'adj'],
+  )
+  assert.deepEqual(
+    categoryChoices(withAdjust, 'in', '餘額', blank).map((c) => c.id),
+    ['adj'],
+  )
+  // Not without an entry (a shared expense), a transfer or a friend's account.
+  assert.deepEqual(
+    categoryChoices(withAdjust, 'out', '').map((c) => c.id),
+    [food, salary],
+  )
+  assert.equal(canAdjust({ ...blank, transferTo: cash }, withAdjust), false)
+  assert.equal(canAdjust({ ...blank, accountId: friend }, withAdjust), false)
+  assert.equal(canAdjust({ ...blank, accountId: loan }, withAdjust), false)
+  assert.equal(canAdjust({ ...blank, accountId: null }, withAdjust), true)
+}
 assert.equal(isBlankEntry(blank), true)
 assert.equal(needsCategory(blank, ctx), true)
 

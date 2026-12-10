@@ -209,6 +209,8 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 		return nil, err
 	}
 	seen := make(map[uuid.UUID]bool, len(ids))
+	// Adjustments picked as a category, their balance worked out when written.
+	keepsBalance := map[uuid.UUID]bool{}
 	// u shares its entries with b.Upserts, so a category set here is saved.
 	for _, u := range b.Upserts {
 		if seen[u.Id] {
@@ -249,8 +251,17 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 				u.Entries[0].CategoryId = &category
 			}
 		} else if adjustment, ok := system[balanceAdjustmentKey]; ok && usesCategory(u, adjustment) {
-			probs.add(u.Id, "category", "adjustment_category", "餘額調整 is the category of a kept balance: send anchorBalance")
-			continue
+			// Picked as a category without a balance (the phone, the
+			// connector): it keeps the balance its account has at the end of
+			// its day with it, worked out when it is written (ADR-204).
+			if !checkAnchor(&probs, u, onBudget, anchorable) {
+				continue
+			}
+			if !onBudget[u.Entries[0].AccountId] {
+				probs.add(u.Id, "category", "category_not_allowed", "entries on tracking accounts have no category")
+				continue
+			}
+			keepsBalance[u.Id] = true
 		}
 		validateTransaction(&probs, u, onBudget, isCategory)
 	}
@@ -339,6 +350,19 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 				if err != nil {
 					return err
 				}
+			}
+			// An adjustment picked as a category keeps the balance its account
+			// has at the end of its day with its amount (ADR-204), from what is
+			// written so far.
+			if keepsBalance[u.Id] {
+				through, err := q.AccountBalanceThrough(ctx, db.AccountBalanceThroughParams{
+					AccountID: u.Entries[0].AccountId, Date: u.Date.Time, ID: u.Id,
+				})
+				if err != nil {
+					return err
+				}
+				kept := through + u.Entries[0].Amount
+				u.AnchorBalance = &kept
 			}
 			// The amount just written follows the balance when committed
 			// (the transactions_anchors and entries_anchors triggers).
