@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -34,6 +35,7 @@ import {
 } from '#/lib/budget-month'
 import { amountInputValue, formatAmount } from '#/lib/money'
 import { coverAllocation, phoneBudgetItems } from '#/lib/phone-budget'
+import { activityQuery } from '#/lib/query'
 import { padValue, pressPad, showExpression } from '#/lib/quick-entry'
 import { cn } from '#/lib/utils'
 import type { Budget } from '#/lib/budget'
@@ -274,6 +276,7 @@ export function PhoneBudget({
           key={editing.id}
           line={editing}
           month={month}
+          budgetId={budget.id}
           minorUnits={mu}
           busy={busy}
           onClose={() => setEditing(null)}
@@ -378,6 +381,7 @@ function Fact({
 function AllocationSheet({
   line,
   month,
+  budgetId,
   minorUnits,
   busy,
   onClose,
@@ -385,6 +389,7 @@ function AllocationSheet({
 }: {
   line: BudgetLine
   month: string
+  budgetId: string
   minorUnits: number
   busy: boolean
   onClose: () => void
@@ -394,6 +399,7 @@ function AllocationSheet({
     line.allocated === 0 ? '' : amountInputValue(line.allocated, minorUnits),
   )
   const [problem, setProblem] = useState<string | null>(null)
+  const navigate = useNavigate()
   const value = text === '' ? 0 : padValue(text, minorUnits)
   const money = (n: number) => formatAmount(n, minorUnits)
   const cover = coverAllocation(line)
@@ -447,7 +453,29 @@ function AllocationSheet({
         </SheetHeader>
         <dl className="grid grid-cols-3 gap-y-1 px-4 pb-2 text-xs">
           <Cell label="上月結轉" value={money(line.carried)} />
-          <Cell label="本月花費" value={money(-line.activity)} />
+          <div>
+            <dt className="text-muted-foreground">本月花費</dt>
+            <dd className="amount">
+              {line.activity !== 0 ? (
+                // The transactions behind it, as on the desktop (ADR-194).
+                <button
+                  type="button"
+                  className="underline decoration-muted-foreground underline-offset-4"
+                  onClick={() =>
+                    void navigate({
+                      to: '/b/$budgetId/accounts/$accountId',
+                      params: { budgetId, accountId: 'on-budget' },
+                      search: { q: activityQuery('cat', line.path, month) },
+                    })
+                  }
+                >
+                  {money(-line.activity)}
+                </button>
+              ) : (
+                money(-line.activity)
+              )}
+            </dd>
+          </div>
           <Cell label="餘額" value={money(line.balance)} />
         </dl>
         <div className="px-5 pb-1 text-right">

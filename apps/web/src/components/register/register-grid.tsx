@@ -38,6 +38,7 @@ import { setEditorStatus } from '#/lib/editorStatus'
 import { formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
 import { useStandardMode } from '#/lib/preferences'
+import { matchedTotal } from '#/lib/query'
 import {
   adjustmentRow,
   amountCellText,
@@ -87,11 +88,13 @@ import {
 import { textWidth } from '#/lib/text-width'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from './cell-editor'
+import { FilterBar } from './filter-bar'
 import { KeyHelp, registerKeys, registerStandard } from './key-help'
 import { SplitEditor } from './split-editor'
 import { useKeyFeed } from './use-key-feed'
 import type { CardStatements } from '#/lib/card'
 import type { Key, Keymap } from '#/lib/keymap'
+import type { Matcher } from '#/lib/query'
 import type {
   Column,
   Context,
@@ -276,6 +279,13 @@ interface Props {
    * unsaved changes.
    */
   stamp?: number
+  /**
+   * The filter in force (ADR-194): its query, read (null when it could not
+   * be) or why not. Absent for every transaction.
+   */
+  filter?: { text: string; matcher: Matcher | null; error: string | null }
+  /** Applies a filter query ('' clears it); an error message, or null. */
+  onFilter?: (text: string) => string | null
 }
 
 // Version 3: rows carry their key and account (ADR-071). Older drafts are dropped.
@@ -348,6 +358,12 @@ function initialRows(
 /** The `:` commands of the page, from its `?` reference. */
 const COMMANDS = commandsOf(registerKeys)
 
+/**
+ * Days are numbered from every transaction of the day (ADR-178), and a
+ * filter hides some of them.
+ */
+const FILTERED_ORDER = '篩選時不能調整順序：先取消篩選（:nofilter）'
+
 export function RegisterGrid({
   budgetId,
   view,
@@ -362,6 +378,8 @@ export function RegisterGrid({
   installments: savedInstallments,
 
   stamp = 0,
+  filter,
+  onFilter,
 }: Props) {
   const key = draftKey(budgetId, view.key)
   /** The register's inner width: the text columns grow to fill it. */
@@ -378,9 +396,32 @@ export function RegisterGrid({
   )
   const { columns } = layout
   const shown = new Set(view.accounts)
-  const [init] = useState(() =>
-    initialRows({ transactions, upcoming }, view.accounts, readDraft(key)),
-  )
+  /**
+   * The filter's test (ADR-194): the rows of the transactions in it, rows
+   * with unsaved changes and new rows are shown, and rows shown stay until
+   * the filter changes, though an edit took them out of it.
+   */
+  const match = filter?.matcher && !filter.matcher.empty ? filter.matcher : null
+  const filterRef = useRef<HTMLInputElement>(null)
+  function visible(list: Array<Row>, before?: Array<Row>): Array<Row> {
+    if (!match) return list
+    const kept = new Set(before?.map((r) => r.id))
+    return list.filter(
+      (r) =>
+        !r.base ||
+        kept.has(r.id) ||
+        rowStatus(r, ctx) !== 'clean' ||
+        match.transaction(r.base),
+    )
+  }
+  const [init] = useState(() => {
+    const made = initialRows(
+      { transactions, upcoming },
+      view.accounts,
+      readDraft(key),
+    )
+    return { ...made, rows: visible(made.rows) }
+  })
   const [rows, setRows] = useState<Array<Row>>(init.rows)
   // The register opens at its top left, as a buffer does.
   const [cursor, setCursor] = useState({
@@ -471,6 +512,20 @@ export function RegisterGrid({
     rows.filter((_, i) => statuses[i] !== 'clean').map((r) => r.id),
   ).size
   const balances = runningBalances(rows, shown)
+  /** What the filter keeps, as saved: its transactions and their total. */
+  const filterSummary = match
+    ? matchedTotal(
+        match,
+        [
+          ...new Map(
+            rows.flatMap((r) =>
+              r.base && !r.planned ? [[r.id, r.base] as const] : [],
+            ),
+          ).values(),
+        ],
+        shown,
+      )
+    : null
   const current = rows.at(cursor.row)
   /** Whether the cursor is on its row's detail line (ADR-167). */
   const atDetail =
@@ -1002,6 +1057,7 @@ export function RegisterGrid({
    * cursor (and a visual selection) follow. :w saves the order.
    */
   function moveRows(keys: Array<string>, step: number) {
+    if (match) return say(FILTERED_ORDER, 'error')
     const chosen = new Set(keys)
     const ids = new Set(rows.filter((r) => chosen.has(r.key)).map((r) => r.id))
     const all = new Set(rows.filter((r) => ids.has(r.id)).map((r) => r.key))
@@ -1262,6 +1318,7 @@ export function RegisterGrid({
         cut.current.has(s.id) && rows.every((r) => r.id !== s.id || r.deleted),
     )
     if (back.length > 0) {
+      if (match) return say(FILTERED_ORDER, 'error')
       const put = putBack(rows, back, cursor.row, after, ctx, shown)
       change(put.rows)
       setCursor((c) => ({ ...c, row: put.at }))
@@ -2037,7 +2094,7 @@ export function RegisterGrid({
             rowStatus(r, ctx) !== 'clean' &&
             sentRows.get(r.key) !== JSON.stringify(r),
         )
-        const next = initialRows(fresh, view.accounts, left).rows
+        const next = visible(initialRows(fresh, view.accounts, left).rows, now)
         setRows(next)
         setProblems(found)
         // The cursor stays on its row, wherever saving put it.
@@ -2049,7 +2106,10 @@ export function RegisterGrid({
         setSavedAt(Date.now())
         return true
       }
-      const next = bufferRows(fresh.transactions, fresh.upcoming, view.accounts)
+      const next = visible(
+        bufferRows(fresh.transactions, fresh.upcoming, view.accounts),
+        latest.current,
+      )
       writeDraft(key, [])
       history.current = { undo: [], redo: [] }
       setRows(next)
@@ -2099,7 +2159,10 @@ export function RegisterGrid({
   }
 
   function discard() {
-    const fresh = bufferRows(transactions, upcoming, view.accounts)
+    const fresh = visible(
+      bufferRows(transactions, upcoming, view.accounts),
+      rows,
+    )
     writeDraft(key, [])
     change(fresh)
     setProblems(new Map())
@@ -2129,7 +2192,7 @@ export function RegisterGrid({
   async function refresh() {
     const fresh = await reload()
     const kept = rows.filter((r) => rowStatus(r, ctx) !== 'clean')
-    const next = initialRows(fresh, view.accounts, kept).rows
+    const next = visible(initialRows(fresh, view.accounts, kept).rows, rows)
     history.current = { undo: [], redo: [] }
     setRows(next)
     setCursor((c) => ({ ...c, row: clamp(c.row, next.length) }))
@@ -2448,6 +2511,9 @@ export function RegisterGrid({
     if (!date) return say(`看不懂的日期：${args[0]}`, 'error')
     const balance = evalAmount(args.at(-1) ?? '', ctx.minorUnits)
     if (balance === null) return say(`看不懂的金額：${args.at(-1)}`, 'error')
+    // The adjustment is what the balance lacks, read from every row.
+    if (match)
+      return say('篩選時不能調整餘額：先取消篩選（:nofilter）', 'error')
     const near = rows.at(cursor.row)
     const accountId = view.multi ? near?.accountId : view.accounts[0]
     if (!accountId) return say('先把游標移到要調整的帳戶的交易上', 'error')
@@ -2512,6 +2578,10 @@ export function RegisterGrid({
     } else if (/^winc(md)? [hjkl]$/.test(cmd)) {
       const dir = windowDirection(cmd.slice(-1))
       if (dir) movePane(dir, gridRef.current)
+    } else if (/^filter(\s|$)/.test(cmd)) {
+      applyFilter(cmd.slice(6).trim())
+    } else if (cmd === 'nofilter' || cmd === 'nofil') {
+      applyFilter('')
     } else if (cmd === 'sp' || cmd === 'split') {
       openSplit(cursor.row)
     } else if (/^\d+$/.test(cmd)) {
@@ -2519,6 +2589,13 @@ export function RegisterGrid({
     } else if (cmd) {
       say(`不認得的指令：${cmd}`, 'error')
     }
+  }
+
+  /** :filter and :nofilter (ADR-194): the page reads the register again. */
+  function applyFilter(text: string) {
+    if (!onFilter) return
+    const problem = onFilter(text)
+    if (problem) say(problem, 'error')
   }
 
   // ---------- keys (named as Vim writes them; mappings come first, ADR-070)
@@ -2662,6 +2739,12 @@ export function RegisterGrid({
         })
       case '?':
         return done(() => setHelp(true))
+      case '/':
+        return done(() => {
+          if (visual) endVisual()
+          filterRef.current?.focus()
+          filterRef.current?.select()
+        })
       case '<C-s>':
       case '<D-s>':
         return done(() => {
@@ -3288,6 +3371,18 @@ export function RegisterGrid({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {onFilter && (
+        <FilterBar
+          className="mb-2"
+          text={filter?.text ?? ''}
+          error={filter?.error ?? null}
+          summary={filterSummary}
+          minorUnits={ctx.minorUnits}
+          onApply={onFilter}
+          onLeave={() => gridRef.current?.focus({ preventScroll: true })}
+          inputRef={filterRef}
+        />
+      )}
       {standard && (
         <StandardBar
           onHelp={() => setHelp(true)}
@@ -3424,13 +3519,22 @@ export function RegisterGrid({
                   <span
                     role="columnheader"
                     className="flex items-center justify-end px-2"
+                    title={
+                      match
+                        ? '篩選時是篩出來的交易由舊到新的累計，不是帳戶餘額'
+                        : undefined
+                    }
                   >
-                    餘額
+                    {match ? '累計' : '餘額'}
                   </span>
                 </div>
 
                 {rows.length === 0 &&
-                  (standard ? (
+                  (match ? (
+                    <p className="px-4 py-6 text-sm text-muted-foreground">
+                      沒有符合篩選的交易。
+                    </p>
+                  ) : standard ? (
                     <p className="px-4 py-6 text-sm text-muted-foreground">
                       還沒有交易。按下方的「新增交易」，或從試算表複製幾列貼上。
                     </p>

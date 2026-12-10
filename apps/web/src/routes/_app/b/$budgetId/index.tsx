@@ -458,6 +458,13 @@ function BudgetPage() {
         onSave={edits.save}
         onDiscard={edits.discard}
         edited={edits.buffer}
+        onOpenActivity={(q) =>
+          void navigate({
+            to: '/b/$budgetId/accounts/$accountId',
+            params: { budgetId: budget.id, accountId: 'on-budget' },
+            search: { q },
+          })
+        }
       />
     </div>
   )
