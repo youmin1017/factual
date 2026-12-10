@@ -249,9 +249,11 @@ func (h *Handlers) ListGoals(ctx context.Context, req api.ListGoalsRequestObject
 	if err != nil {
 		return nil, err
 	}
+	// What each month asks: bases and schedules, not goals, nor the
+	// overspending made good once (ADR-198).
 	var base int64
 	for _, t := range targets {
-		base += t.Total
+		base += t.Total - t.Overspent
 		for _, g := range t.Goals {
 			base -= g.Amount
 		}

@@ -1021,7 +1021,9 @@ func envelopeOf(cats []db.ListCategoriesRow) map[uuid.UUID]uuid.UUID {
 	return out
 }
 
-// monthTargets is every envelope's target for the month (ADR-086).
+// monthTargets is every envelope's target for the month (ADR-086): its
+// base, the overspending it carried in (ADR-198), its schedules' shares
+// and its goals' asks.
 func monthTargets(ctx context.Context, f *budgetFacts, month time.Time) ([]api.EnvelopeTarget, error) {
 	cats, err := f.categories(ctx)
 	if err != nil {
@@ -1044,6 +1046,20 @@ func monthTargets(ctx context.Context, f *budgetFacts, month time.Time) ([]api.E
 			base := c.BudgetBase.Int64
 			t.Base = &base
 			t.Total += base
+		}
+	}
+
+	// Overspending carried in is made good first (ADR-198): the target asks
+	// it back on top of what the month itself needs.
+	carried, _, err := f.envelopeMoney(ctx, month)
+	if err != nil {
+		return nil, err
+	}
+	for env, c := range carried {
+		if c < 0 && envelopes[env] {
+			t := target(env)
+			t.Overspent = -c
+			t.Total += -c
 		}
 	}
 

@@ -44,6 +44,7 @@ const lines = [
       categoryId: 'car',
       base: 600,
       total: 600,
+      overspent: 0,
       schedules: [],
       goals: [],
     },

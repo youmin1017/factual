@@ -2360,9 +2360,14 @@ export interface components {
       categoryId: string
       /**
        * Format: int64
-       * @description base plus the schedules' and the goals' amounts.
+       * @description base plus overspent plus the schedules' and the goals' amounts.
        */
       total: number
+      /**
+       * Format: int64
+       * @description What the envelope carried in below 0, made good this month first (ADR-198); 0 when it carried none.
+       */
+      overspent: number
       /** Format: int64 */
       base: number | null
       schedules: components['schemas']['ScheduleShare'][]

@@ -271,6 +271,7 @@ export function overlay(
         categoryId: c.id,
         base: c.budgetBase,
         total: c.budgetBase,
+        overspent: 0,
         schedules: [],
         goals: [],
       })

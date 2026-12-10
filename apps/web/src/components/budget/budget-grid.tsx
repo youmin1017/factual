@@ -3635,7 +3635,11 @@ function MonthCells({
             className="flex items-center gap-1.5"
             title={
               cell.target
-                ? `目標 ${formatAmount(cell.target.total, minorUnits)}`
+                ? `目標 ${formatAmount(cell.target.total, minorUnits)}${
+                    cell.target.overspent > 0
+                      ? `（含補回超支 ${formatAmount(cell.target.overspent, minorUnits)}）`
+                      : ''
+                  }`
                 : undefined
             }
           >

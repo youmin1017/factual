@@ -271,6 +271,7 @@ assert.equal(monthLabel('2026-03'), '2026 年 3 月')
       {
         categoryId: 'food',
         total: 6500,
+        overspent: 0,
         base: 5000,
         schedules: [{ scheduleId: 's1', amount: 1500 }],
         goals: [],
@@ -278,12 +279,20 @@ assert.equal(monthLabel('2026-03'), '2026 年 3 月')
       {
         categoryId: 'rent',
         total: 12000,
+        overspent: 0,
         base: null,
         schedules: [],
         goals: [],
       },
       // An archived envelope with a target still shows.
-      { categoryId: 'old', total: 300, base: 300, schedules: [], goals: [] },
+      {
+        categoryId: 'old',
+        total: 300,
+        overspent: 0,
+        base: 300,
+        schedules: [],
+        goals: [],
+      },
     ],
   }
   const withTargets = pageLines(categories, month)
@@ -342,6 +351,7 @@ assert.equal(monthLabel('2026-03'), '2026 年 3 月')
         {
           categoryId: 'food',
           total: 3000 + 800,
+          overspent: 0,
           base: 3000,
           schedules: [],
           goals: [{ goalId: 'phones', amount: 800 }],
@@ -349,6 +359,7 @@ assert.equal(monthLabel('2026-03'), '2026 年 3 月')
         {
           categoryId: 'rent',
           total: 10000 + 2000,
+          overspent: 0,
           base: null,
           schedules: [{ scheduleId: 'rent', amount: 10000 }],
           goals: [{ goalId: 'trip', amount: 2000 }],
@@ -357,6 +368,7 @@ assert.equal(monthLabel('2026-03'), '2026 年 3 月')
         {
           categoryId: 'power',
           total: 600,
+          overspent: 0,
           base: 600,
           schedules: [],
           goals: [],
@@ -515,6 +527,7 @@ assert.equal(monthLabel('2026-03'), '2026 年 3 月')
   const target = {
     categoryId: food.id,
     total: 1000,
+    overspent: 0,
     base: 1000,
     schedules: [],
     goals: [],
@@ -588,6 +601,55 @@ assert.equal(monthLabel('2026-03'), '2026 年 3 月')
   // Settings lines under Car carry what Tyres takes from above.
   assert.deepEqual(shown([guidesBelow(guides, 1)]), ['through@2 through@3'])
   assert.deepEqual(shown([guidesBelow(guides, 4)]), [''])
+}
+
+// A target asks back the overspending carried in (ADR-198).
+{
+  const insurance = (carried: number, overspent: number) =>
+    budgetLines(
+      categories,
+      [{ categoryId: 'rent', allocated: 3396, activity: 0, carried }],
+      {
+        targets: [
+          {
+            categoryId: 'rent',
+            total: 1698 + overspent,
+            overspent,
+            base: null,
+            schedules: [{ scheduleId: 's', amount: 1698 }],
+            goals: [],
+          },
+        ],
+        spokenFor: [{ categoryId: 'rent', schedules: 1698, goals: 0 }],
+      },
+    ).find((l) => l.id === 'rent')
+  // Two instalments paid before anything was allocated, the third ahead:
+  // 3,396 makes good the two, and the target says 1,698 is still missing.
+  const car = insurance(-3396, 3396)
+  assert.equal(car?.target?.total, 5094)
+  assert.ok(car)
+  assert.ok(offTarget(car) && car.allocated < 5094)
+  assert.equal(envelopeState(car), 'short')
+  // Worked out again from what is carried as shown (an earlier month's
+  // allocation waiting in the buffer), not from what the server said.
+  assert.equal(insurance(-1000, 3396)?.target?.total, 2698)
+  assert.equal(insurance(500, 3396)?.target?.total, 1698)
+  // Overspending alone makes a target, and :fill makes it good first.
+  const bare = budgetLines(categories, [
+    { categoryId: 'power', allocated: 0, activity: 0, carried: -500 },
+  ]).find((l) => l.id === 'power')
+  assert.deepEqual(
+    bare?.target && [bare.target.total, bare.target.overspent],
+    [500, 500],
+  )
+  assert.deepEqual(
+    fillPlan(bare ? [bare] : [], { pool: 300 }).set.map((f) => f.amount),
+    [300],
+  )
+  assert.equal(
+    budgetLines(categories, []).find((l) => l.id === 'power')?.target,
+    null,
+  )
 }
 
 console.log('budget-month: ok')

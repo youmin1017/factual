@@ -138,6 +138,36 @@ function childrenByParent(
 }
 
 /**
+ * A target asking back the overspending an envelope carried in (ADR-198),
+ * worked out again from what it carries as shown: the server's comes from
+ * what was saved, and an allocation waiting in the buffer for an earlier
+ * month changes it. Null when nothing is asked.
+ */
+export function withOverspent(
+  target: EnvelopeTarget | null,
+  categoryId: string,
+  carried: number,
+): EnvelopeTarget | null {
+  const overspent = Math.max(0, -carried)
+  const t = target ?? {
+    categoryId,
+    total: 0,
+    base: null,
+    overspent: 0,
+    schedules: [],
+    goals: [],
+  }
+  if (t.overspent === overspent) return target
+  const next = { ...t, overspent, total: t.total - t.overspent + overspent }
+  const asks =
+    next.overspent > 0 ||
+    next.base !== null ||
+    next.schedules.length > 0 ||
+    next.goals.length > 0
+  return asks ? next : null
+}
+
+/**
  * The expense lines in tree order: every expense category that is not a
  * system one. Archived categories show only while they still hold or moved
  * money this month, unless `showArchived`.
@@ -213,6 +243,8 @@ export function budgetLines(
     Object.assign(line, sums, {
       balance: sums.carried + sums.allocated + sums.activity,
     })
+    if (kind === 'envelope')
+      line.target = withOverspent(line.target, line.id, sums.carried)
     // Members show what was spent in them; the envelope holds the rest.
     if (kind === 'member') {
       line.allocated = 0
@@ -687,7 +719,10 @@ export function fillPlan(
     give(
       line,
       null,
-      (t.base ?? 0) + t.schedules.reduce((s, x) => s + x.amount, 0),
+      // What was overspent is made good first (ADR-198).
+      t.overspent +
+        (t.base ?? 0) +
+        t.schedules.reduce((s, x) => s + x.amount, 0),
     )
   }
   const goals = envelopes

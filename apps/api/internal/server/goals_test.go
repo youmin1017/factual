@@ -169,7 +169,8 @@ func TestGoals(t *testing.T) {
 	if tg := nov[hobby.Id]; tg.Total != 800 || len(tg.Goals) != 1 || tg.Goals[0].GoalId != phones.Id {
 		t.Fatalf("hobby target = %+v", tg)
 	}
-	if tg := nov[f.food.Id]; tg.Total != 2000+10000+4500 || len(tg.Goals) != 2 || tg.Goals[0].GoalId != trip.Id {
+	// Food also asks back the 1,500 October overspent (ADR-198).
+	if tg := nov[f.food.Id]; tg.Total != 1500+2000+10000+4500 || len(tg.Goals) != 2 || tg.Goals[0].GoalId != trip.Id {
 		t.Fatalf("food target = %+v", tg)
 	}
 	// Goals made in November ask nothing before it.
@@ -260,8 +261,9 @@ func TestSpokenFor(t *testing.T) {
 	if held == nil || held.Schedules != 3800 || held.Goals != 1000 {
 		t.Fatalf("spoken for = %+v", nov.SpokenFor)
 	}
-	// The target: 100 of the yearly, the 3,000 and the goal's 500.
-	if tg := monthTargetsOf(t, admin, f.budget, "2026-11")[insurance.Id]; tg.Total != 100+3000+500 {
+	// The target: the 1,200 overspent before (ADR-198), 100 of the yearly,
+	// the 3,000 and the goal's 500.
+	if tg := monthTargetsOf(t, admin, f.budget, "2026-11")[insurance.Id]; tg.Overspent != 1200 || tg.Total != 1200+100+3000+500 {
 		t.Fatalf("target = %+v", tg)
 	}
 	list, goals := listGoals(t, admin, f.budget)

@@ -3607,6 +3607,7 @@ components:
         - categoryId
         - total
         - base
+        - overspent
         - schedules
         - goals
       properties:
@@ -3617,7 +3618,11 @@ components:
         total:
           type: integer
           format: int64
-          description: base plus the schedules' and the goals' amounts.
+          description: base plus overspent plus the schedules' and the goals' amounts.
+        overspent:
+          type: integer
+          format: int64
+          description: What the envelope carried in below 0, made good this month first (ADR-198); 0 when it carried none.
         base:
           type: integer
           format: int64
