@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Amount } from '#/components/amount'
 import { BudgetGrid } from '#/components/budget/budget-grid'
 import { useBudgetEdits } from '#/components/budget/category-api'
+import { StateTally } from '#/components/budget/envelope-state'
 import { PhoneBudget } from '#/components/phone/phone-budget'
 import { Button } from '#/components/ui/button'
 import { Label } from '#/components/ui/label'
@@ -28,6 +29,7 @@ import {
 import { overlay } from '#/lib/budget-buffer'
 import {
   budgetLines,
+  envelopeStateCounts,
   isMonth,
   monthLabel,
   monthOf,
@@ -337,7 +339,12 @@ function BudgetPage() {
               <div className="flex gap-2">
                 <dt className="text-muted-foreground">本月花費</dt>
                 <dd>
-                  <Amount value={totals.activity} minorUnits={mu} />
+                  {/* Spending is ink; red is for overspent (ADR-197). */}
+                  <Amount
+                    value={totals.activity}
+                    minorUnits={mu}
+                    className="text-foreground"
+                  />
                 </dd>
               </div>
               {target > 0 && (
@@ -401,6 +408,10 @@ function BudgetPage() {
             ))}
           </p>
         )}
+        <StateTally
+          counts={envelopeStateCounts(months[0].lines)}
+          month={shown === thisMonth ? '本月' : monthLabel(shown)}
+        />
         {coming.length > 0 && (
           <p title="接下來 30 天還沒入帳的排程（暫停的不算）">
             <Link

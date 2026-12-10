@@ -15,6 +15,7 @@
  *   ink    blue-black bookkeeping ink   dark surfaces, light-mode text
  *   paper  ledger paper                 light surfaces, dark-mode text
  *   kraft  the envelope                 primary actions, cursor, focus
+ *          (kraft-ink: the same as text, darker on paper)
  *   rule   the ledger's blue ruling     borders and dividers
  *   red    赤字                          negative amounts, destructive actions
  *   jade   funded / in the black        positive amounts, healthy status
@@ -47,6 +48,8 @@
   --ring: oklch(0.6 0.115 76);
   --rule: oklch(0.9 0.02 240);
   --kraft: oklch(0.76 0.115 80);
+  /* Kraft dark enough to read as text on paper. */
+  --kraft-ink: oklch(0.55 0.11 70);
 
   --chart-1: oklch(0.62 0.115 78);
   --chart-2: oklch(0.52 0.095 172);
@@ -91,6 +94,7 @@
   --ring: oklch(0.79 0.105 80);
   --rule: oklch(0.27 0.036 252);
   --kraft: oklch(0.79 0.105 80);
+  --kraft-ink: oklch(0.79 0.105 80);
 
   --chart-1: oklch(0.79 0.105 80);
   --chart-2: oklch(0.77 0.105 172);
@@ -140,6 +144,7 @@
   --color-ring: var(--ring);
   --color-rule: var(--rule);
   --color-kraft: var(--kraft);
+  --color-kraft-ink: var(--kraft-ink);
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
   --color-chart-3: var(--chart-3);

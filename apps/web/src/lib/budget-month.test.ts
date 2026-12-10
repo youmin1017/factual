@@ -6,8 +6,11 @@ import {
   budgetLines,
   categoryNodes,
   copyLastMonth,
+  envelopeState,
+  envelopeStateCounts,
   fillPlan,
   findEnvelope,
+  guidesBelow,
   incomeLines,
   monthLabel,
   monthTotals,
@@ -21,11 +24,13 @@ import {
   siblingsOf,
   targetTotal,
   topDown,
+  treeGuides,
   uniqueName,
 } from './budget-month.ts'
 import type { Schemas } from './api'
 
 type Category = Schemas['Category']
+type BudgetLine = ReturnType<typeof budgetLines>[number]
 
 function cat(
   id: string,
@@ -480,6 +485,109 @@ assert.equal(monthLabel('2026-03'), '2026 年 3 月')
   )
   assert.equal(alone.unread, 1)
   assert.ok(firstEnvelope >= 0)
+}
+
+// An envelope's state, the colour of its 餘額.
+{
+  const at = (l: Partial<BudgetLine>): BudgetLine => ({
+    ...food,
+    kind: 'envelope',
+    allocated: 0,
+    activity: 0,
+    carried: 0,
+    balance: 0,
+    target: null,
+    spoken: null,
+    ...l,
+  })
+  assert.equal(envelopeState(at({})), 'empty')
+  assert.equal(
+    envelopeState(at({ activity: -300, balance: -300 })),
+    'overspent',
+  )
+  assert.equal(envelopeState(at({ allocated: 500, activity: -500 })), 'spent')
+  assert.equal(
+    envelopeState(at({ allocated: 500, activity: -200, balance: 300 })),
+    'funded',
+  )
+  // Less than the target asks, or than schedules and goals hold: short,
+  // even with money left; overspent comes first.
+  const target = {
+    categoryId: food.id,
+    total: 1000,
+    base: 1000,
+    schedules: [],
+    goals: [],
+  }
+  assert.equal(
+    envelopeState(at({ allocated: 600, balance: 600, target })),
+    'short',
+  )
+  assert.equal(
+    envelopeState(at({ allocated: 1000, balance: 1000, target })),
+    'funded',
+  )
+  assert.equal(
+    envelopeState(
+      at({
+        allocated: 300,
+        balance: 300,
+        spoken: { categoryId: food.id, schedules: 500, goals: 0 },
+      }),
+    ),
+    'short',
+  )
+  assert.equal(
+    envelopeState(at({ allocated: 600, balance: -100, target })),
+    'overspent',
+  )
+  const counts = envelopeStateCounts([
+    at({}),
+    at({ balance: -1 }),
+    at({ allocated: 5, balance: 5 }),
+    at({ allocated: 5, balance: 5, archived: true }),
+    { ...at({ balance: -1 }), kind: 'group' },
+  ])
+  assert.deepEqual(counts, {
+    overspent: 1,
+    short: 0,
+    funded: 1,
+    spent: 0,
+    empty: 1,
+  })
+}
+
+// Tree lines tie a shared budget's subcategories to it.
+{
+  const at = (kind: BudgetLine['kind'], depth: number): BudgetLine => ({
+    ...food,
+    kind,
+    depth,
+  })
+  const shown = (gs: Array<Array<{ depth: number; kind: string }>>) =>
+    gs.map((g) => g.map((x) => `${x.kind}@${x.depth}`).join(' '))
+  const tree = [
+    at('envelope', 2), // Vehicle
+    at('member', 3), //   Car
+    at('member', 4), //     Tyres
+    at('member', 3), //   Motorcycle
+    at('envelope', 2), // Household
+    at('envelope', 2), // Dining
+    at('member', 3), //   Drink
+  ]
+  const guides = treeGuides(tree)
+  assert.deepEqual(shown(guides), [
+    'start@2',
+    'tee@2 start@3',
+    'through@2 end@3',
+    'end@2',
+    '',
+    'start@2',
+    'end@2',
+  ])
+  // Settings lines under Car carry what Tyres takes from above.
+  assert.deepEqual(shown([guidesBelow(guides, 1)]), ['through@2 through@3'])
+  assert.deepEqual(shown([guidesBelow(guides, 4)]), [''])
 }
 
 console.log('budget-month: ok')

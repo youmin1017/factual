@@ -521,6 +521,111 @@ export function offTarget(line: BudgetLine): boolean {
   )
 }
 
+/**
+ * How an envelope stands at the end of the month, the colour of its 餘額:
+ * `overspent` its balance is below 0; `short` it is not, but it got less
+ * than its target asks (what `:fill` would add) or holds less than its
+ * schedules and goals need; `funded` money is left; `spent` it was used and
+ * nothing is left, exactly; `empty` nothing was put in or spent.
+ */
+export type EnvelopeState = 'overspent' | 'short' | 'funded' | 'spent' | 'empty'
+
+export function envelopeState(line: BudgetLine): EnvelopeState {
+  if (line.balance < 0) return 'overspent'
+  if (
+    available(line) < 0 ||
+    (line.target !== null && line.allocated < line.target.total)
+  )
+    return 'short'
+  if (line.balance > 0) return 'funded'
+  return line.allocated !== 0 || line.activity !== 0 || line.carried !== 0
+    ? 'spent'
+    : 'empty'
+}
+
+/** The states' words, in the order the page lists them. */
+export const envelopeStateLabels: Record<
+  Exclude<EnvelopeState, 'empty'>,
+  string
+> = {
+  overspent: '超支',
+  short: '不足',
+  spent: '剛好',
+  funded: '有餘',
+}
+
+/** How many of the month's envelopes are in each state. */
+export function envelopeStateCounts(
+  lines: Array<BudgetLine>,
+): Record<EnvelopeState, number> {
+  const counts = { overspent: 0, short: 0, funded: 0, spent: 0, empty: 0 }
+  for (const l of lines) {
+    if (l.kind === 'envelope' && l.section === 'expense' && !l.archived)
+      counts[envelopeState(l)]++
+  }
+  return counts
+}
+
+/**
+ * One stroke of the tree lines that tie a shared budget's subcategories to
+ * it (ADR-197), drawn under the arrow of the line at `depth`: `start` from
+ * that arrow down (the shared budget's line, or a subcategory's with its
+ * own below), `through` top to bottom (passing a line), `tee` top to
+ * bottom with a branch to this line, `end` top to middle with a branch.
+ */
+export interface TreeGuide {
+  depth: number
+  kind: 'start' | 'through' | 'tee' | 'end'
+}
+
+/** The tree lines of each line; empty outside a shared budget's subcategories. */
+export function treeGuides(lines: Array<BudgetLine>): Array<Array<TreeGuide>> {
+  /** Whether a member at `depth` comes after `i` before its parent's subtree ends. */
+  const laterAt = (i: number, depth: number) => {
+    for (let j = i + 1; j < lines.length; j++) {
+      const l = lines[j]
+      if (l.kind !== 'member' || l.depth < depth) return false
+      if (l.depth === depth) return true
+    }
+    return false
+  }
+  return lines.map((l, i) => {
+    const out: Array<TreeGuide> = []
+    if (l.kind === 'member') {
+      let top = l.depth - 1
+      for (let j = i - 1; j >= 0 && lines[j].kind === 'member'; j--)
+        top = Math.min(top, lines[j].depth - 1)
+      for (let a = top; a < l.depth - 1; a++)
+        if (laterAt(i, a + 1)) out.push({ depth: a, kind: 'through' })
+      out.push({
+        depth: l.depth - 1,
+        kind: laterAt(i, l.depth) ? 'tee' : 'end',
+      })
+    }
+    const next = lines.at(i + 1)
+    if (
+      (l.kind === 'envelope' || l.kind === 'member') &&
+      next?.kind === 'member' &&
+      next.depth === l.depth + 1
+    )
+      out.push({ depth: l.depth, kind: 'start' })
+    return out
+  })
+}
+
+/**
+ * The tree lines passing through a line's settings lines (ADR-165): those
+ * the next line takes from above, drawn top to bottom.
+ */
+export function guidesBelow(
+  guides: Array<Array<TreeGuide>>,
+  i: number,
+): Array<TreeGuide> {
+  return (guides.at(i + 1) ?? [])
+    .filter((g) => g.kind !== 'start')
+    .map((g) => ({ depth: g.depth, kind: 'through' }))
+}
+
 /** A part of a target `:fill` could not fund, and how much of it is missing. */
 export interface FillShort {
   line: BudgetLine

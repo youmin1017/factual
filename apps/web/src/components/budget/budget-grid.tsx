@@ -5,7 +5,7 @@ import {
   LockIcon,
   XIcon,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { Amount } from '#/components/amount'
 import { CommandLine } from '#/components/command-line'
 import {
@@ -47,6 +47,7 @@ import {
   copyLastMonth,
   fillPlan,
   findEnvelope,
+  guidesBelow,
   monthLabel,
   newPlace,
   offTarget,
@@ -54,6 +55,7 @@ import {
   pasteTargets,
   siblingsOf,
   topDown,
+  treeGuides,
 } from '#/lib/budget-month'
 import {
   baseText,
@@ -88,6 +90,7 @@ import {
   restoreNodes,
   unpaste,
 } from './category-tree'
+import { EnvelopeBalance } from './envelope-state'
 import type { Category } from '#/lib/budget'
 import type { LineStatus } from '#/lib/budget-buffer'
 import type {
@@ -95,6 +98,7 @@ import type {
   CategoryNode,
   MonthLines,
   NewPlace,
+  TreeGuide,
 } from '#/lib/budget-month'
 import type { CategorySetting, CategorySettingKey } from '#/lib/category-lines'
 import type { Key, Keymap } from '#/lib/keymap'
@@ -295,6 +299,8 @@ export function BudgetGrid({
   // carry that month's numbers, and allocations go to it.
   const at = Math.min(Math.max(col, 0), months.length - 1)
   const { month, lines } = months[at]
+  // Tree lines from a shared budget to its subcategories (ADR-197).
+  const guides = treeGuides(lines)
   const onName = col === NAME
   /** The column `step` columns away: the name, then each month. */
   const stepCol = (step: 1 | -1): Column =>
@@ -3046,6 +3052,7 @@ export function BudgetGrid({
                           : undefined
                       }
                       index={i}
+                      guides={guides[i]}
                       columns={columns}
                       active={i === row && !draft && !setting}
                       selected={
@@ -3125,6 +3132,7 @@ export function BudgetGrid({
                           key={cells.map((c) => c.key).join()}
                           line={line}
                           cells={cells}
+                          guides={guidesBelow(guides, i)}
                           row={i}
                           at={j}
                           columns={columns}
@@ -3265,6 +3273,7 @@ function LineView({
   cells,
   onActivity,
   index,
+  guides,
   columns,
   active,
   selected,
@@ -3288,6 +3297,8 @@ function LineView({
   /** Opens the transactions behind the 花費 of the month at that index. */
   onActivity?: (month: number) => void
   index: number
+  /** The tree lines drawn before its name (`treeGuides`). */
+  guides: Array<TreeGuide>
   columns: string
   active: boolean
   selected: boolean
@@ -3432,6 +3443,7 @@ function LineView({
         data-col={NAME}
         onMouseDown={(e) => pick(e, NAME, true, e.detail >= 2)}
       >
+        <TreeLines guides={guides} />
         {active && col < 0 && editing === null && cursor}
         {editing === 'rename' ? (
           own(editor)
@@ -3580,6 +3592,11 @@ function MonthCells({
   onActivity?: () => void
 }) {
   const { member, income, envelope, incomeHead, labelHead } = kind
+  // Spending is ink, not red: red is for an envelope that is overspent.
+  const spentTone = cn(
+    income && cell.activity > 0 && 'text-positive',
+    !income && cell.activity < 0 && 'text-foreground',
+  )
   if (labelHead)
     return (
       <>
@@ -3662,7 +3679,7 @@ function MonthCells({
               <Amount
                 value={cell.activity}
                 minorUnits={minorUnits}
-                className={cn(income && cell.activity > 0 && 'text-positive')}
+                className={spentTone}
               />
             </ActivityLink>
           ) : (
@@ -3670,8 +3687,8 @@ function MonthCells({
               value={cell.activity}
               minorUnits={minorUnits}
               className={cn(
+                spentTone,
                 cell.activity === 0 && 'text-muted-foreground',
-                income && cell.activity > 0 && 'text-positive',
               )}
             />
           ))
@@ -3716,25 +3733,60 @@ function MonthCells({
                   className={cn(
                     'size-3 shrink-0',
                     available(cell) < 0
-                      ? 'text-destructive'
+                      ? 'text-kraft-ink'
                       : 'text-muted-foreground',
                   )}
                 />
               )}
-              <Amount
-                value={cell.balance}
-                minorUnits={minorUnits}
-                className={cn(
-                  cell.balance > 0 && 'text-positive',
-                  cell.balance === 0 && 'text-muted-foreground',
-                )}
-              />
+              {envelope ? (
+                <EnvelopeBalance line={cell} minorUnits={minorUnits} />
+              ) : (
+                // A group's sum can hide an overspent envelope: only its
+                // envelopes are coloured, a negative sum stays red.
+                <Amount
+                  value={cell.balance}
+                  minorUnits={minorUnits}
+                  className={cn(cell.balance === 0 && 'text-muted-foreground')}
+                />
+              )}
             </span>
           )
         )}
       </span>
     </>
   )
+}
+
+/**
+ * The tree lines before a name: each stroke under the arrow of the line at
+ * its depth (the arrow's middle is 0.8125rem in, 1.25rem a level), a branch
+ * reaching to just before this line's own arrow.
+ */
+function TreeLines({ guides }: { guides: Array<TreeGuide> }) {
+  return guides.map((g) => {
+    const left = `${0.8125 + (g.depth - 1) * 1.25}rem`
+    const branch = g.kind === 'tee' || g.kind === 'end'
+    return (
+      <Fragment key={`${g.kind}${g.depth}`}>
+        <span
+          aria-hidden
+          className={cn(
+            'pointer-events-none absolute w-px bg-muted-foreground/40',
+            g.kind === 'start' ? 'top-[calc(50%+0.5rem)]' : 'top-0',
+            g.kind === 'end' ? 'bottom-1/2' : '-bottom-px',
+          )}
+          style={{ left }}
+        />
+        {branch && (
+          <span
+            aria-hidden
+            className="pointer-events-none absolute top-1/2 h-px w-[0.6875rem] bg-muted-foreground/40"
+            style={{ left }}
+          />
+        )}
+      </Fragment>
+    )
+  })
 }
 
 /** The mouse's way to the same changes the keys make. */
@@ -3862,6 +3914,7 @@ const SETTING_WIDTH: Record<CategorySettingKey, string> = {
 function SettingRow({
   line,
   cells,
+  guides,
   row,
   at,
   columns,
@@ -3874,6 +3927,8 @@ function SettingRow({
 }: {
   line: BudgetLine
   cells: Array<CategorySetting>
+  /** The tree lines passing through (`guidesBelow`). */
+  guides: Array<TreeGuide>
   /** The line's index and this line of settings', for scrolling to it. */
   row: number
   at: number
@@ -3967,6 +4022,7 @@ function SettingRow({
           paddingLeft: `${0.75 + line.depth * 1.25}rem`,
         }}
       >
+        <TreeLines guides={guides} />
         <span
           aria-hidden
           className="absolute inset-y-0 border-l-2 border-kraft/60"
