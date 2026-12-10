@@ -761,7 +761,8 @@ export function toInput(row: Row, ctx: Context): TransactionInput {
   const input: TransactionInput = {
     id: row.id,
     date: row.date,
-    payee: row.transferTo ? '' : row.payee.trim(),
+    // A transfer keeps its payee too: splitting names who paid back (ADR-162).
+    payee: row.payee.trim(),
     note: row.note.trim(),
     entries,
   }
@@ -815,9 +816,7 @@ export function rowStatus(row: Row, ctx: Context): RowStatus {
   }
   let status = known.get(row)
   if (!status) {
-    // A transfer is saved without a payee; compare it the same way.
     const saved = baseInput(row.base)
-    if (row.transferTo) saved.payee = ''
     status =
       canonical(toInput(row, ctx)) === canonical(saved) && !reordered(row)
         ? 'clean'
@@ -840,7 +839,6 @@ export function orderOnly(row: Row, ctx: Context): boolean {
   if (!row.base || row.deleted || row.plan || row.planned) return false
   if (!reordered(row)) return false
   const saved = baseInput(row.base)
-  if (row.transferTo) saved.payee = ''
   return canonical(toInput(row, ctx)) === canonical(saved)
 }
 

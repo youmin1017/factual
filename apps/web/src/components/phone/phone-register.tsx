@@ -346,7 +346,9 @@ function Card({
   const name = other
     ? other.creditCard && row.amount < 0
       ? `繳卡費・${other.name}`
-      : `${row.amount < 0 ? '轉到' : '來自'} ${other.name}`
+      : `${row.amount < 0 ? '轉到' : '來自'} ${other.name}${
+          row.payee && row.payee !== other.name ? `・${row.payee}` : ''
+        }`
     : row.payee ||
       (row.base?.isOpening
         ? '期初餘額'

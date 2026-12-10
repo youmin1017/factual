@@ -321,7 +321,7 @@ export function entryRow(
   const fields = {
     date: e.date,
     accountId: e.accountId,
-    payee: e.transferTo ? '' : e.payee.trim(),
+    payee: e.payee.trim(),
     transferTo: e.transferTo,
     note: e.note.trim(),
     categoryId: needsCategory(e, ctx) ? e.categoryId : null,

@@ -1758,7 +1758,8 @@ export function RegisterGrid({
           if (!account) return `找不到帳戶「${name}」`
           if (account.id === row.accountId) return '不能轉帳給同一個帳戶'
           patch.transferTo = account.id
-          patch.payee = ''
+          // The same transfer keeps its payee (who paid back, ADR-162).
+          if (account.id !== row.transferTo) patch.payee = ''
         } else {
           patch.transferTo = null
           patch.payee = value
@@ -3965,6 +3966,12 @@ function RowView({
               <span className="flex min-w-0 items-center gap-1.5">
                 <ArrowRightLeftIcon className="size-3.5 shrink-0 text-muted-foreground" />
                 <span className="truncate">{transfer.name}</span>
+                {/* Who paid back in a group (ADR-162). */}
+                {row.payee && row.payee !== transfer.name && (
+                  <span className="truncate text-muted-foreground">
+                    ・{row.payee}
+                  </span>
+                )}
               </span>
             ) : (
               <span className="truncate">{row.payee}</span>

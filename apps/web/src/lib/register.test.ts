@@ -165,6 +165,17 @@ assert.deepEqual(
   ],
 )
 
+// A transfer keeps its payee: a group's settlement names who paid back
+// (ADR-162), and clearing it must not drop the name.
+const repaid = tx('repaid', [entry(bank, null, 300), entry(card, null, -300)], {
+  payeeName: 'Astria',
+})
+const repaidRow = rowFromTransaction(repaid, bank)
+assert.equal(repaidRow.transferTo, card)
+assert.equal(repaidRow.payee, 'Astria')
+assert.equal(rowStatus(repaidRow, ctx), 'clean')
+assert.equal(toInput({ ...repaidRow, cleared: 'cleared' }, ctx).payee, 'Astria')
+
 // Money to a tracking account needs a category, on the budget side.
 const principal = newRow('p', '2026-11-10', bank)
 const toLoan = { ...principal, transferTo: loan, amount: -8500 }
