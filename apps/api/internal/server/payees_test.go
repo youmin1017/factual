@@ -126,14 +126,22 @@ func TestPreferences(t *testing.T) {
 	if p.EditorKeymap != "inoremap jk <Esc>\nnnoremap H 0\n" || p.AmountGrouping != api.PreferencesAmountGroupingN4 || p.EditorMode != api.PreferencesEditorModeVim {
 		t.Fatalf("after changing the mode = %+v", p)
 	}
-	// With the text it was written from, the mappings are saved only while
-	// they are still that text (line endings aside).
-	wantError(t, admin.do(http.MethodPatch, "/api/me/preferences", map[string]any{"editorKeymap": "nnoremap L $", "editorKeymapWas": "inoremap jk <Esc>\n"}),
+	// With the version it was written from, the mappings are saved only
+	// while they still have it (ADR-206): worked out by the server in Go
+	// when read and in SQL when saving, the two agreeing.
+	if len(p.EditorKeymapVersion) != 16 {
+		t.Fatalf("version = %q", p.EditorKeymapVersion)
+	}
+	read := p.EditorKeymapVersion
+	wantError(t, admin.do(http.MethodPatch, "/api/me/preferences", map[string]any{"editorKeymap": "nnoremap L $", "editorKeymapVersion": "0000000000000000"}),
 		http.StatusConflict, "keymap_changed")
-	decode(t, admin.do(http.MethodPatch, "/api/me/preferences", map[string]any{"editorKeymap": "nnoremap L $", "editorKeymapWas": "inoremap jk <Esc>\r\nnnoremap H 0\n"}), &p)
-	if p.EditorKeymap != "nnoremap L $" {
+	decode(t, admin.do(http.MethodPatch, "/api/me/preferences", map[string]any{"editorKeymap": "nnoremap L $", "editorKeymapVersion": read}), &p)
+	if p.EditorKeymap != "nnoremap L $" || p.EditorKeymapVersion == read {
 		t.Fatalf("after a matching save = %+v", p)
 	}
+	// The version read before that save is stale now.
+	wantError(t, admin.do(http.MethodPatch, "/api/me/preferences", map[string]any{"editorKeymap": "", "editorKeymapVersion": read}),
+		http.StatusConflict, "keymap_changed")
 	// 8000 characters, not bytes: Chinese comments take three bytes each.
 	long := "\" " + strings.Repeat("註", 7998)
 	wantStatus(t, admin.do(http.MethodPatch, "/api/me/preferences", map[string]any{"editorKeymap": long}), http.StatusOK)

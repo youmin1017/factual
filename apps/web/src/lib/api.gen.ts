@@ -2184,6 +2184,13 @@ export interface components {
        *     the server only stores it.
        */
       editorKeymap: string
+      /**
+       * @description The first 16 hex digits of the SHA-256 of editorKeymap, worked out
+       *     when read, never stored (ADR-206). Sent back as
+       *     PreferencesUpdate.editorKeymapVersion when saving mappings written
+       *     from it.
+       */
+      editorKeymapVersion: string
     }
     PreferencesUpdate: {
       /** @enum {string} */
@@ -2196,11 +2203,12 @@ export interface components {
       /** @description At most 8000 characters (not bytes). */
       editorKeymap?: string
       /**
-       * @description The key mappings the new ones were written from. When sent and the
-       *     saved ones differ (changed elsewhere since, as by the connector),
-       *     nothing is saved and the answer is 409 `keymap_changed`.
+       * @description The editorKeymapVersion of the mappings the new ones were written
+       *     from (ADR-206). When sent and the saved mappings are no longer
+       *     those (changed elsewhere since, as by the connector), nothing is
+       *     saved and the answer is 409 `keymap_changed`.
        */
-      editorKeymapWas?: string
+      editorKeymapVersion?: string
     }
     AccessToken: {
       /** Format: uuid */

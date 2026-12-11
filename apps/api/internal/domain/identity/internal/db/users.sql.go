@@ -193,7 +193,8 @@ update users
        amount_grouping = coalesce($2::smallint, amount_grouping),
        editor_mode = coalesce($3::text, editor_mode)
  where id = $4
-   and ($5::text is null or editor_keymap = $5::text)
+   and ($5::text is null
+        or left(encode(sha256(convert_to(editor_keymap, 'UTF8')), 'hex'), 16) = $5::text)
 returning editor_keymap, amount_grouping, editor_mode
 `
 
@@ -202,7 +203,7 @@ type UpdatePreferencesParams struct {
 	AmountGrouping pgtype.Int2
 	EditorMode     pgtype.Text
 	ID             uuid.UUID
-	KeymapWas      pgtype.Text
+	KeymapVersion  pgtype.Text
 }
 
 type UpdatePreferencesRow struct {
@@ -211,15 +212,16 @@ type UpdatePreferencesRow struct {
 	EditorMode     string
 }
 
-// Only the fields given change; with keymap_was, only while the saved
-// mappings are still those (ADR-205): no row when they are not.
+// Only the fields given change; with keymap_version, only while the saved
+// mappings still have that version (the first 16 hex digits of their
+// SHA-256, as keymapVersion works it out, ADR-206): no row when not.
 func (q *Queries) UpdatePreferences(ctx context.Context, arg UpdatePreferencesParams) (UpdatePreferencesRow, error) {
 	row := q.db.QueryRow(ctx, updatePreferences,
 		arg.EditorKeymap,
 		arg.AmountGrouping,
 		arg.EditorMode,
 		arg.ID,
-		arg.KeymapWas,
+		arg.KeymapVersion,
 	)
 	var i UpdatePreferencesRow
 	err := row.Scan(&i.EditorKeymap, &i.AmountGrouping, &i.EditorMode)

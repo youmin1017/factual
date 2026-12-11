@@ -224,12 +224,14 @@ function KeymapForm() {
   const queryClient = useQueryClient()
   const prefs = useQuery(preferencesQuery())
   const [draft, setDraft] = useState<string | null>(null)
-  // What the draft was written from: saving is refused when the mappings
-  // were changed elsewhere since (ADR-205), e.g. by the connector.
+  // The version of the mappings the draft was written from: saving is
+  // refused when they were changed elsewhere since (ADR-205, ADR-206), e.g.
+  // by the connector.
   const [base, setBase] = useState<string | null>(null)
   const [error, setError] = useState('')
 
   const saved = prefs.data?.editorKeymap ?? ''
+  const version = prefs.data?.editorKeymapVersion
   const text = draft ?? saved
   const { keymap, errors } = parseKeymap(text)
   const count =
@@ -250,7 +252,7 @@ function KeymapForm() {
           ...preferencesQuery(),
           staleTime: 0,
         })
-        setBase(fresh.editorKeymap)
+        setBase(fresh.editorKeymapVersion)
       }
     },
   })
@@ -259,7 +261,7 @@ function KeymapForm() {
     event.preventDefault()
     setError('')
     save.mutate({
-      body: { editorKeymap: text, editorKeymapWas: base ?? saved },
+      body: { editorKeymap: text, editorKeymapVersion: base ?? version },
     })
   }
 
@@ -293,7 +295,7 @@ function KeymapForm() {
           maxLength={8000}
           className="font-mono text-sm"
           onChange={(e) => {
-            if (draft === null) setBase(saved)
+            if (draft === null) setBase(version ?? null)
             setDraft(e.target.value)
           }}
           disabled={prefs.isPending}
@@ -333,7 +335,7 @@ function KeymapForm() {
               type="button"
               variant="outline"
               onClick={() => {
-                if (draft === null) setBase(saved)
+                if (draft === null) setBase(version ?? null)
                 setDraft(keymapExample)
               }}
             >

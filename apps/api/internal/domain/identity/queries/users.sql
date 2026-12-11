@@ -47,14 +47,16 @@ update users set password_hash = sqlc.arg(password_hash)::text where id = sqlc.a
 select editor_keymap, amount_grouping, editor_mode from users where id = $1;
 
 -- name: UpdatePreferences :one
--- Only the fields given change; with keymap_was, only while the saved
--- mappings are still those (ADR-205): no row when they are not.
+-- Only the fields given change; with keymap_version, only while the saved
+-- mappings still have that version (the first 16 hex digits of their
+-- SHA-256, as keymapVersion works it out, ADR-206): no row when not.
 update users
    set editor_keymap = coalesce(sqlc.narg(editor_keymap)::text, editor_keymap),
        amount_grouping = coalesce(sqlc.narg(amount_grouping)::smallint, amount_grouping),
        editor_mode = coalesce(sqlc.narg(editor_mode)::text, editor_mode)
  where id = sqlc.arg(id)
-   and (sqlc.narg(keymap_was)::text is null or editor_keymap = sqlc.narg(keymap_was)::text)
+   and (sqlc.narg(keymap_version)::text is null
+        or left(encode(sha256(convert_to(editor_keymap, 'UTF8')), 'hex'), 16) = sqlc.narg(keymap_version)::text)
 returning editor_keymap, amount_grouping, editor_mode;
 
 -- name: UpdateUserProfile :exec

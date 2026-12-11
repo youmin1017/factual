@@ -33,7 +33,7 @@ func TestMCPVimConfig(t *testing.T) {
 	}
 	var got vimConfigOut
 	call(t, rs, "get_vim_config", map[string]any{}, &got)
-	if got.Config != "inoremap jk <Esc>\n" || got.Page != "/settings/editor" {
+	if got.Config != "inoremap jk <Esc>\n" || len(got.Version) != 16 || got.Page != "/settings/editor" {
 		t.Fatalf("read = %+v", got)
 	}
 
@@ -47,8 +47,9 @@ func TestMCPVimConfig(t *testing.T) {
 		t.Fatalf("a writing token lists %v", names)
 	}
 	vimrc := "inoremap jk <Esc>\nnnoremap H 0\nautocmd FileType sidebar nnoremap l <CR>\n"
-	call(t, s, "save_vim_config", map[string]any{"config": vimrc, "previous": "inoremap jk <Esc>\n"}, &got)
-	if got.Config != vimrc {
+	read := got.Version
+	call(t, s, "save_vim_config", map[string]any{"config": vimrc, "version": read}, &got)
+	if got.Config != vimrc || got.Version == read || got.Version == "" {
 		t.Fatalf("saved = %+v", got)
 	}
 	var p api.Preferences
@@ -58,11 +59,11 @@ func TestMCPVimConfig(t *testing.T) {
 	}
 
 	// Changed since it was read (on the page): nothing is saved (ADR-205).
-	if text, isErr := callText(t, s, "save_vim_config", map[string]any{"config": "", "previous": "inoremap jk <Esc>\n"}); !isErr || !strings.Contains(text, "keymap_changed") {
+	if text, isErr := callText(t, s, "save_vim_config", map[string]any{"config": "", "version": read}); !isErr || !strings.Contains(text, "keymap_changed") {
 		t.Fatalf("stale = %q, %v", text, isErr)
 	}
 	// Too long is refused, and nothing changes.
-	if text, isErr := callText(t, s, "save_vim_config", map[string]any{"config": strings.Repeat("x", 8001), "previous": vimrc}); !isErr || !strings.Contains(text, "8000") {
+	if text, isErr := callText(t, s, "save_vim_config", map[string]any{"config": strings.Repeat("x", 8001), "version": got.Version}); !isErr || !strings.Contains(text, "8000") {
 		t.Fatalf("too long = %q, %v", text, isErr)
 	}
 	decode(t, admin.do(http.MethodGet, "/api/me/preferences", nil), &p)

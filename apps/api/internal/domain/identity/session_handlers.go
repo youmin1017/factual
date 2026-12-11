@@ -2,6 +2,8 @@ package identity
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -124,13 +126,14 @@ func (h *Handlers) GetPreferences(ctx context.Context, _ api.GetPreferencesReque
 		return nil, apperr.FromDB(err)
 	}
 	return api.GetPreferences200JSONResponse{
-		EditorKeymap: p.EditorKeymap, AmountGrouping: api.PreferencesAmountGrouping(p.AmountGrouping),
-		EditorMode: api.PreferencesEditorMode(p.EditorMode),
+		EditorKeymap: p.EditorKeymap, EditorKeymapVersion: keymapVersion(p.EditorKeymap),
+		AmountGrouping: api.PreferencesAmountGrouping(p.AmountGrouping), EditorMode: api.PreferencesEditorMode(p.EditorMode),
 	}, nil
 }
 
 // UpdatePreferences changes only the fields sent (ADR-205); with
-// editorKeymapWas, only while the saved mappings are still those.
+// editorKeymapVersion, the mappings only while they still have that version
+// (ADR-206).
 func (h *Handlers) UpdatePreferences(ctx context.Context, req api.UpdatePreferencesRequestObject) (api.UpdatePreferencesResponseObject, error) {
 	b := req.Body
 	arg := db.UpdatePreferencesParams{ID: reqctx.Caller(ctx).UserID}
@@ -141,8 +144,8 @@ func (h *Handlers) UpdatePreferences(ctx context.Context, req api.UpdatePreferen
 		}
 		arg.EditorKeymap = pgtype.Text{String: keymap, Valid: true}
 	}
-	if b.EditorKeymapWas != nil {
-		arg.KeymapWas = pgtype.Text{String: normalizeKeymap(*b.EditorKeymapWas), Valid: true}
+	if b.EditorKeymapVersion != nil {
+		arg.KeymapVersion = pgtype.Text{String: *b.EditorKeymapVersion, Valid: true}
 	}
 	if b.AmountGrouping != nil {
 		g := api.PreferencesAmountGrouping(*b.AmountGrouping)
@@ -167,11 +170,18 @@ func (h *Handlers) UpdatePreferences(ctx context.Context, req api.UpdatePreferen
 		return nil, err
 	}
 	return api.UpdatePreferences200JSONResponse{
-		EditorKeymap: p.EditorKeymap, AmountGrouping: api.PreferencesAmountGrouping(p.AmountGrouping),
-		EditorMode: api.PreferencesEditorMode(p.EditorMode),
+		EditorKeymap: p.EditorKeymap, EditorKeymapVersion: keymapVersion(p.EditorKeymap),
+		AmountGrouping: api.PreferencesAmountGrouping(p.AmountGrouping), EditorMode: api.PreferencesEditorMode(p.EditorMode),
 	}, nil
 }
 
-// normalizeKeymap keeps one kind of line ending, so what was read compares
-// equal to what is saved.
+// normalizeKeymap keeps one kind of line ending.
 func normalizeKeymap(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
+
+// keymapVersion is the version of saved key mappings (ADR-206): the first 16
+// hex digits of their SHA-256, worked out from the text, never stored. The
+// update compares it in SQL (UpdatePreferences in users.sql) the same way.
+func keymapVersion(keymap string) string {
+	sum := sha256.Sum256([]byte(keymap))
+	return hex.EncodeToString(sum[:])[:16]
+}

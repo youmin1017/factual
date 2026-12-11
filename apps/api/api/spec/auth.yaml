@@ -565,7 +565,7 @@ schemas:
 
   Preferences:
     type: object
-    required: [editorKeymap, amountGrouping, editorMode]
+    required: [editorKeymap, editorKeymapVersion, amountGrouping, editorMode]
     properties:
       editorMode:
         type: string
@@ -586,6 +586,13 @@ schemas:
           Key mappings for the editors in vimrc form (`inoremap jk <Esc>`,
           `nnoremap H 0`, `let mapleader = ","`). Parsed by the web app;
           the server only stores it.
+      editorKeymapVersion:
+        type: string
+        description: |
+          The first 16 hex digits of the SHA-256 of editorKeymap, worked out
+          when read, never stored (ADR-206). Sent back as
+          PreferencesUpdate.editorKeymapVersion when saving mappings written
+          from it.
 
   PreferencesUpdate:
     type: object
@@ -601,12 +608,13 @@ schemas:
         type: string
         maxLength: 8000
         description: At most 8000 characters (not bytes).
-      editorKeymapWas:
+      editorKeymapVersion:
         type: string
         description: |
-          The key mappings the new ones were written from. When sent and the
-          saved ones differ (changed elsewhere since, as by the connector),
-          nothing is saved and the answer is 409 `keymap_changed`.
+          The editorKeymapVersion of the mappings the new ones were written
+          from (ADR-206). When sent and the saved mappings are no longer
+          those (changed elsewhere since, as by the connector), nothing is
+          saved and the answer is 409 `keymap_changed`.
 
   LoginProvider:
     type: object
