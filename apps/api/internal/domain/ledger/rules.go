@@ -186,6 +186,17 @@ type targetInput struct {
 	// amount is what one occurrence takes from the envelope (spending is
 	// positive).
 	amount int64
+	// opened is when the account the occurrence is paid from keeps its
+	// balance from (its latest opening balance; zero when it has none). An
+	// occurrence dated before it is history, as the budget counts it
+	// (ADR-199): it asks nothing and nothing is held for it (ADR-207).
+	opened time.Time
+}
+
+// history reports whether the occurrence is dated before the account's
+// opening balance, which already holds it (ADR-207).
+func (in targetInput) history(o occurrence) bool {
+	return !in.opened.IsZero() && o.Date.Before(in.opened)
 }
 
 // targetWindow is how far around a month occurrences are looked at when
@@ -206,7 +217,7 @@ func monthShare(in targetInput, month time.Time) int64 {
 		from := time.Date(month.Year(), month.Month(), 1, 0, 0, 0, 0, time.UTC)
 		var sum int64
 		for _, o := range in.rule.between(from, from.AddDate(0, 1, -1)) {
-			if !in.skipped[o.Nominal] {
+			if !in.skipped[o.Nominal] && !in.history(o) {
 				sum += in.amount
 			}
 		}
@@ -216,7 +227,7 @@ func monthShare(in targetInput, month time.Time) int64 {
 	var sum int64
 	for _, sp := range in.spans(month) {
 		mk := monthIndex(sp.occ.Date)
-		if m > mk || m < mk-sp.n+1 || in.skipped[sp.occ.Nominal] {
+		if m > mk || m < mk-sp.n+1 || in.skipped[sp.occ.Nominal] || in.history(sp.occ) {
 			continue
 		}
 		share := in.amount / int64(sp.n)
@@ -278,7 +289,7 @@ func setAside(in targetInput, month time.Time, posted map[time.Time]bool) int64 
 	start := time.Date(month.Year(), month.Month(), 1, 0, 0, 0, 0, time.UTC)
 	end := start.AddDate(0, 1, -1)
 	pending := func(o occurrence) bool {
-		return !in.skipped[o.Nominal] && (o.Date.After(end) || !posted[o.Nominal])
+		return !in.skipped[o.Nominal] && !in.history(o) && (o.Date.After(end) || !posted[o.Nominal])
 	}
 	var sum int64
 	if in.mode == db.BudgetModeFull {

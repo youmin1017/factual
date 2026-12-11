@@ -340,6 +340,43 @@ func (q *Queries) ListAccounts(ctx context.Context, budgetID uuid.UUID) ([]ListA
 	return items, nil
 }
 
+const listOpenedOn = `-- name: ListOpenedOn :many
+select oe.account_id, max(ot.date)::date as opened_on
+  from entries oe
+  join transactions ot on ot.id = oe.transaction_id
+ where ot.budget_id = $1 and ot.is_opening and ot.anchor_balance is not null
+ group by oe.account_id
+`
+
+type ListOpenedOnRow struct {
+	AccountID uuid.UUID
+	OpenedOn  time.Time
+}
+
+// The day each account of the budget keeps its balance from: its latest
+// opening balance that keeps one. What it recorded before is history
+// (ADR-199), as `budget_entries` counts it; schedules ask nothing for it
+// either (ADR-207).
+func (q *Queries) ListOpenedOn(ctx context.Context, budgetID uuid.UUID) ([]ListOpenedOnRow, error) {
+	rows, err := q.db.Query(ctx, listOpenedOn, budgetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOpenedOnRow
+	for rows.Next() {
+		var i ListOpenedOnRow
+		if err := rows.Scan(&i.AccountID, &i.OpenedOn); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setAccountOrder = `-- name: SetAccountOrder :exec
 update accounts set sort_order = $3 where budget_id = $1 and id = $2
 `

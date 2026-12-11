@@ -161,7 +161,8 @@ export async function ledgerChanged(
     }),
     // A transaction is in other accounts' and groups' registers too.
     queryClient.invalidateQueries({ queryKey: ['register', budgetId] }),
-    // Posting an occurrence moves its schedule on (ADR-085).
+    // Posting an occurrence moves its schedule on (ADR-085); deleting one
+    // posted early brings it back (ADR-208).
     queryClient.invalidateQueries({ queryKey: ['upcoming', budgetId] }),
     queryClient.invalidateQueries({
       queryKey: schedulesQuery(budgetId).queryKey,

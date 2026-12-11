@@ -193,6 +193,27 @@ func TestLoans(t *testing.T) {
 	if dec = month("2026-12"); loanShare(dec, f.principal.Id) != p23.Principal || held(dec, f.principal.Id) != 0 {
 		t.Fatalf("December after posting: asks %d, holds %d", loanShare(dec, f.principal.Id), held(dec, f.principal.Id))
 	}
+	// Paid before the paying account's opening balance, the payment is
+	// history, which that balance holds (ADR-199): December asks nothing for
+	// it and holds nothing (ADR-207). The bank opened on 12/11 for a moment.
+	openingOn := func(date string) {
+		t.Helper()
+		if _, err := hs.pool.Exec(ctx, `update transactions t set date = $2::date
+			 where t.is_opening and exists (select 1 from entries e where e.transaction_id = t.id and e.account_id = $1)`,
+			f.bank.Id, date); err != nil {
+			t.Fatal(err)
+		}
+	}
+	openingOn("2026-12-11")
+	if dec = month("2026-12"); loanShare(dec, f.principal.Id) != 0 || loanShare(dec, interestCat.Id) != 0 || held(dec, f.principal.Id) != 0 {
+		t.Fatalf("December with the payment before the opening: asks %d / %d, holds %d",
+			loanShare(dec, f.principal.Id), loanShare(dec, interestCat.Id), held(dec, f.principal.Id))
+	}
+	if jan := month("2027-01"); loanShare(jan, f.principal.Id) != periodOf(t, l, 24).Principal {
+		t.Fatalf("January after the opening asks %d, want %d", loanShare(jan, f.principal.Id), periodOf(t, l, 24).Principal)
+	}
+	openingOn("2026-11-01")
+
 	var memo string
 	var interest int64
 	err := hs.pool.QueryRow(ctx, `select e.memo, -e.amount from entries e join transactions t on t.id = e.transaction_id

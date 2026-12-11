@@ -180,3 +180,40 @@ func TestSetAside(t *testing.T) {
 		t.Errorf("full set aside when skipped = %d, want 0", s)
 	}
 }
+
+// An occurrence dated before its account's opening balance is history, as
+// the budget counts it (ADR-199): it asks nothing and nothing is held for it
+// (ADR-207). A payment on the 1st with the account opened on the 2nd.
+func TestHistoryAsksNothing(t *testing.T) {
+	monthly := mustRule(t, "FREQ=MONTHLY;BYMONTHDAY=1", d(2026, 11, 1), db.HolidayShiftNone, nil)
+	full := targetInput{rule: monthly, mode: db.BudgetModeFull, amount: 13040, opened: d(2026, 12, 2)}
+	if s := monthShare(full, d(2026, 12, 1)); s != 0 {
+		t.Errorf("full share of a month whose payment is history = %d, want 0", s)
+	}
+	if s := monthShare(full, d(2027, 1, 1)); s != 13040 {
+		t.Errorf("full share of the month after = %d, want 13040", s)
+	}
+	if s := setAside(full, d(2026, 12, 1), nil); s != 0 {
+		t.Errorf("full set aside for a payment that is history = %d, want 0", s)
+	}
+	// Opened on the day of the payment: the payment is after it, as
+	// budget_entries counts it (dated before, not on).
+	full.opened = d(2026, 12, 1)
+	if s := monthShare(full, d(2026, 12, 1)); s != 13040 {
+		t.Errorf("full share with the opening the same day = %d, want 13040", s)
+	}
+
+	// Spread: the yearly occurrence before the opening asks nothing in any
+	// month; the next one is spread as before.
+	yearly := mustRule(t, "FREQ=YEARLY;BYMONTH=12;BYMONTHDAY=1", d(2025, 12, 1), db.HolidayShiftNone, nil)
+	spread := targetInput{rule: yearly, mode: db.BudgetModeSpread, created: d(2025, 1, 1), amount: 1200, opened: d(2026, 12, 2)}
+	if s := monthShare(spread, d(2026, 12, 1)); s != 0 {
+		t.Errorf("spread share of the occurrence that is history = %d, want 0", s)
+	}
+	if s := monthShare(spread, d(2027, 1, 1)); s != 100 {
+		t.Errorf("spread share of the next occurrence = %d, want 100", s)
+	}
+	if s := setAside(spread, d(2026, 12, 1), nil); s != 0 {
+		t.Errorf("spread set aside at the end of the opening's month = %d, want 0", s)
+	}
+}

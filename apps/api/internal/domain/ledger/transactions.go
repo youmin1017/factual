@@ -310,13 +310,21 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 		billedIn[e.TransactionID] = append(billedIn[e.TransactionID], e)
 	}
 	var deleted int32
+	// Occurrences whose transaction is deleted, brought back after the save
+	// when their date has not come (ADR-208).
+	var unposted []db.DeleteTransactionRow
 	err = h.s.inTx(ctx, func(q *db.Queries) error {
 		for _, id := range b.Deletes {
-			n, err := q.DeleteTransaction(ctx, db.DeleteTransactionParams{BudgetID: budgetID, ID: id})
+			rows, err := q.DeleteTransaction(ctx, db.DeleteTransactionParams{BudgetID: budgetID, ID: id})
 			if err != nil {
 				return err
 			}
-			deleted += int32(n)
+			deleted += int32(len(rows))
+			for _, r := range rows {
+				if r.ScheduleID.Valid && r.OccurrenceDate.Valid {
+					unposted = append(unposted, r)
+				}
+			}
 		}
 		payees := map[string]uuid.UUID{}
 		for _, u := range b.Upserts {
@@ -425,6 +433,11 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 	}
 	if err != nil {
 		return nil, err
+	}
+	for _, r := range unposted {
+		if err := h.s.restoreOccurrence(ctx, r.ScheduleID.UUID, day(r.OccurrenceDate.Time)); err != nil {
+			return nil, err
+		}
 	}
 	for _, u := range b.Upserts {
 		if u.Occurrence != nil {

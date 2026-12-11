@@ -80,8 +80,12 @@ on conflict (id) do update
 -- name: DeleteEntriesOf :exec
 delete from entries where budget_id = $1 and transaction_id = $2;
 
--- name: DeleteTransaction :execrows
-delete from transactions where budget_id = $1 and id = $2;
+-- name: DeleteTransaction :many
+-- What it answers is the schedule and occurrence that posted the transaction
+-- (none when typed by hand), so an occurrence posted before its date comes
+-- back (ADR-208); no row when there was no such transaction.
+delete from transactions where budget_id = $1 and id = $2
+returning schedule_id, occurrence_date;
 
 -- name: ListScopeTransactions :many
 -- Transactions with an entry on an account in the scope (on_budget null:

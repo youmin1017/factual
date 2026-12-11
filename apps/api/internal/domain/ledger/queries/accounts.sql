@@ -74,3 +74,14 @@ select a.id, a.name, a.kind, (a.closed_at is not null)::boolean as closed, b.bal
 
 -- name: GetAccountOwners :many
 select id, budget_id from accounts where id = any(sqlc.arg(ids)::uuid[]);
+
+-- name: ListOpenedOn :many
+-- The day each account of the budget keeps its balance from: its latest
+-- opening balance that keeps one. What it recorded before is history
+-- (ADR-199), as `budget_entries` counts it; schedules ask nothing for it
+-- either (ADR-207).
+select oe.account_id, max(ot.date)::date as opened_on
+  from entries oe
+  join transactions ot on ot.id = oe.transaction_id
+ where ot.budget_id = $1 and ot.is_opening and ot.anchor_balance is not null
+ group by oe.account_id;

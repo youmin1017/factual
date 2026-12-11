@@ -1058,6 +1058,10 @@ func monthTargets(ctx context.Context, f *budgetFacts, month time.Time) ([]api.E
 		if err != nil {
 			return nil, err
 		}
+		openings, err := f.openings(ctx)
+		if err != nil {
+			return nil, err
+		}
 		for _, r := range d.rows {
 			if r.Paused || r.BudgetMode == db.BudgetModeNone {
 				continue
@@ -1096,6 +1100,7 @@ func monthTargets(ctx context.Context, f *budgetFacts, month time.Time) ([]api.E
 				}
 				shares[env] += monthShare(targetInput{
 					rule: ru, mode: r.BudgetMode, created: r.CreatedAt, skipped: d.skips[r.ID], amount: -e.Amount,
+					opened: openings[e.AccountID],
 				}, month)
 			}
 			for env, amount := range shares {
@@ -1178,6 +1183,35 @@ func (s *Service) checkOccurrences(ctx context.Context, budgetID uuid.UUID, upse
 		}
 	}
 	return nil
+}
+
+// restoreOccurrence brings back an occurrence whose transaction was deleted
+// before its date came (posted early from its 預定 row, :post or the
+// connector): the schedule's next occurrence moves back to it, so it shows
+// as 預定 again and posts on its date (ADR-208). One whose date has come
+// stays used up, as before (ADR-085): moving back to it would post it again
+// at once.
+func (s *Service) restoreOccurrence(ctx context.Context, scheduleID uuid.UUID, occ time.Time) error {
+	return s.inTx(ctx, func(q *db.Queries) error {
+		sc, err := q.LockSchedule(ctx, scheduleID)
+		if isNoRows(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if sc.NextOccurrence.Valid && !occ.Before(day(sc.NextOccurrence.Time)) {
+			return nil // still ahead of the next occurrence: already 預定
+		}
+		r, err := s.scheduleRule(ctx, sc.Rrule, sc.StartDate, sc.HolidayShift, occ, occ)
+		if err != nil {
+			return err
+		}
+		if !r.isOccurrence(occ) || !r.move(occ).After(s.today()) {
+			return nil
+		}
+		return s.refreshNext(ctx, q, sc, r, occ)
+	})
 }
 
 // advanceNext moves a schedule's next occurrence past those posted or

@@ -30,6 +30,7 @@ type budgetFacts struct {
 	off      map[time.Time]func(time.Time) bool
 	reserve  map[time.Time]map[uuid.UUID]int64
 	loans    map[uuid.UUID]*loanPlan
+	opened   map[uuid.UUID]time.Time
 }
 
 // loanPlan is a loan and its table, as the ledger has it now.
@@ -83,6 +84,11 @@ func (f *budgetFacts) loanParts(ctx context.Context, r db.ListSchedulesRow, mont
 	if !row.PayFromAccountID.Valid {
 		return out, nil
 	}
+	openings, err := f.openings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	opened := openings[row.PayFromAccountID.UUID]
 	envelope, err := f.envelopes(ctx)
 	if err != nil {
 		return nil, err
@@ -101,7 +107,13 @@ func (f *budgetFacts) loanParts(ctx context.Context, r db.ListSchedulesRow, mont
 		if !p.tracked || p.skipped {
 			continue
 		}
-		posts := monthStart(ru.move(p.date))
+		on := ru.move(p.date)
+		// Paid before the paying account's opening balance: history, which
+		// that balance already holds (ADR-207).
+		if !opened.IsZero() && on.Before(opened) {
+			continue
+		}
+		posts := monthStart(on)
 		if held && (p.posted || posts.After(month)) || !held && !posts.Equal(month) {
 			continue
 		}
@@ -109,6 +121,24 @@ func (f *budgetFacts) loanParts(ctx context.Context, r db.ListSchedulesRow, mont
 		add(row.InterestCategoryID, p.interest)
 	}
 	return out, nil
+}
+
+// openings is when each account keeps its balance from (its latest opening
+// balance that keeps one); accounts without one are left out. What an
+// account recorded before is history (ADR-199), and its schedules ask
+// nothing for it (ADR-207).
+func (f *budgetFacts) openings(ctx context.Context) (map[uuid.UUID]time.Time, error) {
+	if f.opened == nil {
+		rows, err := f.s.q.ListOpenedOn(ctx, f.budgetID)
+		if err != nil {
+			return nil, err
+		}
+		f.opened = make(map[uuid.UUID]time.Time, len(rows))
+		for _, r := range rows {
+			f.opened[r.AccountID] = day(r.OpenedOn)
+		}
+	}
+	return f.opened, nil
 }
 
 func (f *budgetFacts) categories(ctx context.Context) ([]db.ListCategoriesRow, error) {
@@ -286,6 +316,10 @@ func (f *budgetFacts) scheduleReserve(ctx context.Context, month time.Time) (map
 		if err != nil {
 			return nil, err
 		}
+		openings, err := f.openings(ctx)
+		if err != nil {
+			return nil, err
+		}
 		for _, r := range d.rows {
 			if r.Paused || r.BudgetMode == db.BudgetModeNone {
 				continue
@@ -315,6 +349,7 @@ func (f *budgetFacts) scheduleReserve(ctx context.Context, month time.Time) (map
 				}
 				out[env] += setAside(targetInput{
 					rule: ru, mode: r.BudgetMode, created: r.CreatedAt, skipped: d.skips[r.ID], amount: -e.Amount,
+					opened: openings[e.AccountID],
 				}, month, posted[r.ID])
 			}
 		}

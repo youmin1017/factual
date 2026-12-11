@@ -50,8 +50,9 @@ func (q *Queries) DeleteEntriesOf(ctx context.Context, arg DeleteEntriesOfParams
 	return err
 }
 
-const deleteTransaction = `-- name: DeleteTransaction :execrows
+const deleteTransaction = `-- name: DeleteTransaction :many
 delete from transactions where budget_id = $1 and id = $2
+returning schedule_id, occurrence_date
 `
 
 type DeleteTransactionParams struct {
@@ -59,12 +60,32 @@ type DeleteTransactionParams struct {
 	ID       uuid.UUID
 }
 
-func (q *Queries) DeleteTransaction(ctx context.Context, arg DeleteTransactionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteTransaction, arg.BudgetID, arg.ID)
+type DeleteTransactionRow struct {
+	ScheduleID     uuid.NullUUID
+	OccurrenceDate pgtype.Date
+}
+
+// What it answers is the schedule and occurrence that posted the transaction
+// (none when typed by hand), so an occurrence posted before its date comes
+// back (ADR-208); no row when there was no such transaction.
+func (q *Queries) DeleteTransaction(ctx context.Context, arg DeleteTransactionParams) ([]DeleteTransactionRow, error) {
+	rows, err := q.db.Query(ctx, deleteTransaction, arg.BudgetID, arg.ID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []DeleteTransactionRow
+	for rows.Next() {
+		var i DeleteTransactionRow
+		if err := rows.Scan(&i.ScheduleID, &i.OccurrenceDate); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getTransactionOwners = `-- name: GetTransactionOwners :many

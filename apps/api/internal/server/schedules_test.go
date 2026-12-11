@@ -148,6 +148,18 @@ func TestSchedulesPostSkipAndUpcoming(t *testing.T) {
 		http.StatusConflict, "already_posted")
 	wantNext(t, listSchedules(t, admin, f.budget)[id], "2027-01-05", "2027-01-05")
 
+	// Deleting it before its date brings it back as 預定 (ADR-208), to be
+	// posted again.
+	var dec api.Posted
+	decode(t, post, &dec)
+	wantStatus(t, save(admin, f.budget, nil, dec.TransactionId), http.StatusOK)
+	wantNext(t, listSchedules(t, admin, f.budget)[id], "2026-12-05", "2026-12-07")
+	if got := dates(upcoming(t, admin, f.budget, "2027-01-10")); !equal(got, []string{"2026-12-05>2026-12-07", "2027-01-05>2027-01-05"}) {
+		t.Fatalf("upcoming after deleting December = %v", got)
+	}
+	wantStatus(t, admin.do(http.MethodPost, budgetPath(f.budget, "/schedules/"+id.String()+"/post"), api.OccurrenceRef{Occurrence: date(2026, 12, 5)}), http.StatusOK)
+	wantNext(t, listSchedules(t, admin, f.budget)[id], "2027-01-05", "2027-01-05")
+
 	// Editing the schedule changes what is not posted yet and posts nothing again.
 	sc.Amount = -600
 	if got := mustSaveSchedules(t, admin, f.budget, sc); got.Posted != 0 {
@@ -197,10 +209,27 @@ func TestSchedulesPostSkipAndUpcoming(t *testing.T) {
 	}
 	wantNext(t, listSchedules(t, admin, f.budget)[id], "2027-03-05", "2027-03-05")
 
+	// One whose date has come stays used up when deleted: the job does not
+	// post it again (ADR-085, ADR-208).
+	var jan uuid.UUID
+	for _, tx := range register(t, admin, f.budget, f.card) {
+		if tx.OccurrenceDate != nil && tx.OccurrenceDate.String() == "2027-01-05" {
+			jan = tx.Id
+		}
+	}
+	if jan == uuid.Nil {
+		t.Fatal("January's posting not found")
+	}
+	wantStatus(t, save(admin, f.budget, nil, jan), http.StatusOK)
+	wantNext(t, listSchedules(t, admin, f.budget)[id], "2027-03-05", "2027-03-05")
+	if n, err := hs.ledger.PostAllDue(context.Background()); err != nil || n != 0 {
+		t.Fatalf("PostAllDue after deleting January = %d, %v; want 0", n, err)
+	}
+
 	// Deleting the schedule keeps what it posted.
 	wantStatus(t, saveSchedules(admin, f.budget, nil, id), http.StatusOK)
-	if n := len(register(t, admin, f.budget, f.card)); n != 4 {
-		t.Fatalf("card register has %d transactions after deleting the schedule, want 4", n)
+	if n := len(register(t, admin, f.budget, f.card)); n != 3 {
+		t.Fatalf("card register has %d transactions after deleting the schedule, want 3", n)
 	}
 }
 
