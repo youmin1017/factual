@@ -459,17 +459,20 @@ paths:
                 $ref: '#/schemas/Preferences'
         '401':
           $ref: './common.yaml#/responses/Unauthorized'
-    put:
+    patch:
       operationId: updatePreferences
       tags: [auth]
-      summary: Replace the logged-in user's preferences
+      summary: Change some of the logged-in user's preferences
+      description: |
+        Only the fields sent change (ADR-205), so the 編輯器 page's sections
+        and the connector never send back a stale copy of another one.
       x-auth: authenticated
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/schemas/Preferences'
+              $ref: '#/schemas/PreferencesUpdate'
       responses:
         '200':
           description: Saved
@@ -479,6 +482,8 @@ paths:
                 $ref: '#/schemas/Preferences'
         '400':
           $ref: './common.yaml#/responses/BadRequest'
+        '409':
+          $ref: './common.yaml#/responses/Conflict'
         '401':
           $ref: './common.yaml#/responses/Unauthorized'
 schemas:
@@ -581,6 +586,27 @@ schemas:
           Key mappings for the editors in vimrc form (`inoremap jk <Esc>`,
           `nnoremap H 0`, `let mapleader = ","`). Parsed by the web app;
           the server only stores it.
+
+  PreferencesUpdate:
+    type: object
+    properties:
+      editorMode:
+        type: string
+        enum: [auto, vim, standard]
+      amountGrouping:
+        type: integer
+        format: int32
+        enum: [3, 4]
+      editorKeymap:
+        type: string
+        maxLength: 8000
+        description: At most 8000 characters (not bytes).
+      editorKeymapWas:
+        type: string
+        description: |
+          The key mappings the new ones were written from. When sent and the
+          saved ones differ (changed elsewhere since, as by the connector),
+          nothing is saved and the answer is 409 `keymap_changed`.
 
   LoginProvider:
     type: object

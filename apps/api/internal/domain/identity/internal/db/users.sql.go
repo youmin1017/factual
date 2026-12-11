@@ -187,27 +187,43 @@ func (q *Queries) SetUserLastLogin(ctx context.Context, arg SetUserLastLoginPara
 	return err
 }
 
-const updatePreferences = `-- name: UpdatePreferences :exec
-update users set editor_keymap = $1, amount_grouping = $2,
-       editor_mode = $3
+const updatePreferences = `-- name: UpdatePreferences :one
+update users
+   set editor_keymap = coalesce($1::text, editor_keymap),
+       amount_grouping = coalesce($2::smallint, amount_grouping),
+       editor_mode = coalesce($3::text, editor_mode)
  where id = $4
+   and ($5::text is null or editor_keymap = $5::text)
+returning editor_keymap, amount_grouping, editor_mode
 `
 
 type UpdatePreferencesParams struct {
+	EditorKeymap   pgtype.Text
+	AmountGrouping pgtype.Int2
+	EditorMode     pgtype.Text
+	ID             uuid.UUID
+	KeymapWas      pgtype.Text
+}
+
+type UpdatePreferencesRow struct {
 	EditorKeymap   string
 	AmountGrouping int16
 	EditorMode     string
-	ID             uuid.UUID
 }
 
-func (q *Queries) UpdatePreferences(ctx context.Context, arg UpdatePreferencesParams) error {
-	_, err := q.db.Exec(ctx, updatePreferences,
+// Only the fields given change; with keymap_was, only while the saved
+// mappings are still those (ADR-205): no row when they are not.
+func (q *Queries) UpdatePreferences(ctx context.Context, arg UpdatePreferencesParams) (UpdatePreferencesRow, error) {
+	row := q.db.QueryRow(ctx, updatePreferences,
 		arg.EditorKeymap,
 		arg.AmountGrouping,
 		arg.EditorMode,
 		arg.ID,
+		arg.KeymapWas,
 	)
-	return err
+	var i UpdatePreferencesRow
+	err := row.Scan(&i.EditorKeymap, &i.AmountGrouping, &i.EditorMode)
+	return i, err
 }
 
 const updateUserPassword = `-- name: UpdateUserPassword :exec

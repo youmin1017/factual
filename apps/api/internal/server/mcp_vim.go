@@ -3,23 +3,20 @@ package server
 // The connector's tools for the caller's Vim configuration (ADR-202): the
 // editors' key mappings written as a vimrc (`Preferences.editorKeymap`,
 // ADR-070), read through any token and replaced through one that may
-// write, as 設定 → 編輯器 reads and saves them (GET and PUT /me/preferences;
-// the other preferences are sent back as they are). The server only keeps
-// the text; the web app reads it (keymap.ts) and lists on that page the
-// lines it cannot read.
+// write, as 設定 → 編輯器 reads and saves them (GET and PATCH
+// /me/preferences, sending only the mappings, and with them the text read,
+// so a change made elsewhere since is never overwritten, ADR-205). The
+// server only keeps the text; the web app reads it (keymap.ts) and lists on
+// that page the lines it cannot read.
 
 import (
 	"context"
 	"net/http"
-	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"factual/apps/api/internal/api"
 )
-
-// maxVimConfig is Preferences.editorKeymap's maxLength in the spec.
-const maxVimConfig = 8000
 
 // vimSyntax says what the web app reads, for the tools' descriptions.
 const vimSyntax = `The configuration is a vimrc the web app reads, one command a line; a line starting with " is a comment. ` +
@@ -38,7 +35,9 @@ type vimConfigOut struct {
 }
 
 type saveVimConfigIn struct {
-	Config string `json:"config" jsonschema:"the whole vimrc, replacing the one saved (read it with get_vim_config first and keep what the user did not ask to change); empty removes every mapping"`
+	Config string `json:"config" jsonschema:"the whole vimrc, replacing the one saved (keep what the user did not ask to change); empty removes every mapping"`
+	// What get_vim_config answered: nothing is saved when it changed since.
+	Previous string `json:"previous" jsonschema:"the config exactly as get_vim_config answered it; when it was changed since (on the page or elsewhere), nothing is saved: read it again and redo the change"`
 }
 
 func addVimTools(srv *mcp.Server, m *mcpCaller, write bool) {
@@ -56,7 +55,7 @@ func addVimTools(srv *mcp.Server, m *mcpCaller, write bool) {
 		Name: "save_vim_config", Title: "Save the Vim configuration",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive, IdempotentHint: true, OpenWorldHint: new(false)},
 		Description: "Replace the caller's Vim configuration with the text given, as saving it on 設定 → 編輯器 does; the editors read it on their next load. " +
-			"Read it with get_vim_config first and change only what the user asked, keeping their other lines and comments; show the user the lines you change before saving. " +
+			"Read it with get_vim_config first and send what it answered as previous; change only what the user asked, keeping their other lines and comments; show the user the lines you change before saving. " +
 			"At most 8000 characters. " + vimSyntax,
 	}, answer(m.saveVimConfig))
 }
@@ -70,16 +69,9 @@ func (m *mcpCaller) vimConfig(ctx context.Context, _ noIn) (any, error) {
 }
 
 func (m *mcpCaller) saveVimConfig(ctx context.Context, in saveVimConfigIn) (any, error) {
-	if n := utf8.RuneCountInString(in.Config); n > maxVimConfig {
-		return nil, toolError{"the configuration is at most 8000 characters"}
-	}
-	var p api.Preferences
-	if err := m.get(ctx, "/me/preferences", nil, &p); err != nil {
-		return nil, err
-	}
-	p.EditorKeymap = in.Config
 	var saved api.Preferences
-	if err := m.call(ctx, http.MethodPut, "/me/preferences", nil, p, &saved); err != nil {
+	body := api.PreferencesUpdate{EditorKeymap: &in.Config, EditorKeymapWas: &in.Previous}
+	if err := m.call(ctx, http.MethodPatch, "/me/preferences", nil, body, &saved); err != nil {
 		return nil, err
 	}
 	return vimConfigOut{Config: saved.EditorKeymap, Page: "/settings/editor"}, nil

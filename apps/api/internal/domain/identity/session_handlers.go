@@ -6,6 +6,10 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"factual/apps/api/internal/api"
 	"factual/apps/api/internal/domain/identity/internal/db"
@@ -110,7 +114,8 @@ func permissionsOf(r roles.Role, s roles.Settings) []api.Permission {
 	return out
 }
 
-// maxKeymapLen matches the column's check and the spec's maxLength.
+// maxKeymapLen matches the column's check and the spec's maxLength: in
+// characters, as Postgres' length() counts them, never bytes.
 const maxKeymapLen = 8000
 
 func (h *Handlers) GetPreferences(ctx context.Context, _ api.GetPreferencesRequestObject) (api.GetPreferencesResponseObject, error) {
@@ -124,25 +129,49 @@ func (h *Handlers) GetPreferences(ctx context.Context, _ api.GetPreferencesReque
 	}, nil
 }
 
+// UpdatePreferences changes only the fields sent (ADR-205); with
+// editorKeymapWas, only while the saved mappings are still those.
 func (h *Handlers) UpdatePreferences(ctx context.Context, req api.UpdatePreferencesRequestObject) (api.UpdatePreferencesResponseObject, error) {
-	keymap := strings.ReplaceAll(req.Body.EditorKeymap, "\r\n", "\n")
-	if len(keymap) > maxKeymapLen {
-		return nil, apperr.BadRequest("keymap_too_long", "the key mappings are at most 8000 bytes")
+	b := req.Body
+	arg := db.UpdatePreferencesParams{ID: reqctx.Caller(ctx).UserID}
+	if b.EditorKeymap != nil {
+		keymap := normalizeKeymap(*b.EditorKeymap)
+		if utf8.RuneCountInString(keymap) > maxKeymapLen {
+			return nil, apperr.BadRequest("keymap_too_long", "the key mappings are at most 8000 characters")
+		}
+		arg.EditorKeymap = pgtype.Text{String: keymap, Valid: true}
 	}
-	grouping := req.Body.AmountGrouping
-	if !grouping.Valid() {
-		return nil, apperr.BadRequest("invalid_grouping", "amounts group their digits by 3 or by 4")
+	if b.EditorKeymapWas != nil {
+		arg.KeymapWas = pgtype.Text{String: normalizeKeymap(*b.EditorKeymapWas), Valid: true}
 	}
-	mode := req.Body.EditorMode
-	if !mode.Valid() {
-		return nil, apperr.BadRequest("invalid_editor_mode", "the editing mode is auto, vim or standard")
+	if b.AmountGrouping != nil {
+		g := api.PreferencesAmountGrouping(*b.AmountGrouping)
+		if !g.Valid() {
+			return nil, apperr.BadRequest("invalid_grouping", "amounts group their digits by 3 or by 4")
+		}
+		arg.AmountGrouping = pgtype.Int2{Int16: int16(g), Valid: true}
 	}
-	err := h.s.q.UpdatePreferences(ctx, db.UpdatePreferencesParams{
-		ID: reqctx.Caller(ctx).UserID, EditorKeymap: keymap, AmountGrouping: int16(grouping),
-		EditorMode: string(mode),
-	})
+	if b.EditorMode != nil {
+		m := api.PreferencesEditorMode(*b.EditorMode)
+		if !m.Valid() {
+			return nil, apperr.BadRequest("invalid_editor_mode", "the editing mode is auto, vim or standard")
+		}
+		arg.EditorMode = pgtype.Text{String: string(m), Valid: true}
+	}
+	p, err := h.s.q.UpdatePreferences(ctx, arg)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, apperr.New(http.StatusConflict, "keymap_changed",
+			"the key mappings were changed since they were read; read them again")
+	}
 	if err != nil {
 		return nil, err
 	}
-	return api.UpdatePreferences200JSONResponse{EditorKeymap: keymap, AmountGrouping: grouping, EditorMode: mode}, nil
+	return api.UpdatePreferences200JSONResponse{
+		EditorKeymap: p.EditorKeymap, AmountGrouping: api.PreferencesAmountGrouping(p.AmountGrouping),
+		EditorMode: api.PreferencesEditorMode(p.EditorMode),
+	}, nil
 }
+
+// normalizeKeymap keeps one kind of line ending, so what was read compares
+// equal to what is saved.
+func normalizeKeymap(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }

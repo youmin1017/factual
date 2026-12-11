@@ -7,10 +7,11 @@ import { Button } from '#/components/ui/button'
 import { Textarea } from '#/components/ui/textarea'
 import { $api } from '#/lib/api'
 import { apiErrorMessage } from '#/lib/apiError'
-import { parseKeymap } from '#/lib/keymap'
+import { panes, parseKeymap } from '#/lib/keymap'
 import { formatAmount } from '#/lib/money'
 import { preferencesQuery } from '#/lib/preferences'
 import { cn } from '#/lib/utils'
+import type { Pane } from '#/lib/keymap'
 import type { EditorMode } from '#/lib/preferences'
 
 export const Route = createFileRoute('/_app/settings/editor')({
@@ -48,6 +49,23 @@ function EditorSettingsPage() {
   )
 }
 
+// What each pane of `autocmd FileType` is (ADR-075); typed by `Pane`, so a
+// new pane cannot be left out here.
+const paneNames: Record<Pane, string> = {
+  sidebar: '側欄',
+  register: '明細',
+  split: '拆分視窗',
+  budget: '預算頁',
+  schedules: '排程',
+  goals: '目標',
+  friends: '朋友和群組的分帳',
+  accounts: '帳戶',
+  providers: '登入方式',
+  users: '使用者',
+  connector: 'MCP',
+  main: '分帳頁和其他頁面',
+}
+
 const reference: Array<[string, string]> = [
   ['nnoremap H 0', '一般模式：按 H 等於按 0'],
   [
@@ -74,7 +92,7 @@ const reference: Array<[string, string]> = [
   ],
   [
     'autocmd FileType sidebar nnoremap l <CR>',
-    '只在某個窗格有效：在側欄按 l 打開帳戶。窗格有 sidebar（側欄）、register（明細）、split（拆分視窗）、budget（預算頁）、schedules（排程）、goals（目標）、friends（分帳）、accounts（帳戶）、main（其他頁面），可用逗號列出多個',
+    `只在某個窗格有效：在側欄按 l 打開帳戶。窗格有 ${panes.map((p) => `${p}（${paneNames[p]}）`).join('、')}，可用逗號列出多個`,
   ],
   ['<Esc> <CR> <Tab> <BS>', 'Esc、Enter、Tab、Backspace'],
   ['<C-d> <S-Tab> <Up>', 'Ctrl-d、Shift-Tab、方向鍵'],
@@ -101,7 +119,7 @@ function EditingMode() {
   const queryClient = useQueryClient()
   const prefs = useQuery(preferencesQuery())
   const chosen = prefs.data?.editorMode ?? 'auto'
-  const save = $api.useMutation('put', '/me/preferences', {
+  const save = $api.useMutation('patch', '/me/preferences', {
     onSuccess: (data) => {
       queryClient.setQueryData(preferencesQuery().queryKey, data)
       toast.success('編輯方式已儲存')
@@ -132,13 +150,7 @@ function EditingMode() {
             disabled={prefs.isPending || save.isPending}
             onClick={() =>
               chosen !== o.value &&
-              save.mutate({
-                body: {
-                  editorKeymap: prefs.data?.editorKeymap ?? '',
-                  amountGrouping: prefs.data?.amountGrouping ?? 3,
-                  editorMode: o.value,
-                },
-              })
+              save.mutate({ body: { editorMode: o.value } })
             }
             className={cn(
               'flex h-9 items-center px-3 text-muted-foreground first:rounded-l-md last:rounded-r-md hover:text-foreground disabled:opacity-60',
@@ -161,7 +173,7 @@ function AmountFormat() {
   const queryClient = useQueryClient()
   const prefs = useQuery(preferencesQuery())
   const chosen = prefs.data?.amountGrouping ?? 3
-  const save = $api.useMutation('put', '/me/preferences', {
+  const save = $api.useMutation('patch', '/me/preferences', {
     onSuccess: (data) => {
       queryClient.setQueryData(preferencesQuery().queryKey, data)
       toast.success('金額格式已儲存')
@@ -191,13 +203,7 @@ function AmountFormat() {
             disabled={prefs.isPending || save.isPending}
             onClick={() =>
               chosen !== o.value &&
-              save.mutate({
-                body: {
-                  editorKeymap: prefs.data?.editorKeymap ?? '',
-                  amountGrouping: o.value,
-                  editorMode: prefs.data?.editorMode ?? 'auto',
-                },
-              })
+              save.mutate({ body: { amountGrouping: o.value } })
             }
             className={cn(
               'flex h-9 items-center gap-3 px-3 text-muted-foreground first:rounded-l-md last:rounded-r-md hover:text-foreground disabled:opacity-60',
@@ -218,6 +224,9 @@ function KeymapForm() {
   const queryClient = useQueryClient()
   const prefs = useQuery(preferencesQuery())
   const [draft, setDraft] = useState<string | null>(null)
+  // What the draft was written from: saving is refused when the mappings
+  // were changed elsewhere since (ADR-205), e.g. by the connector.
+  const [base, setBase] = useState<string | null>(null)
   const [error, setError] = useState('')
 
   const saved = prefs.data?.editorKeymap ?? ''
@@ -226,25 +235,38 @@ function KeymapForm() {
   const count =
     keymap.normal.length + keymap.visual.length + keymap.insert.length
 
-  const save = $api.useMutation('put', '/me/preferences', {
+  const save = $api.useMutation('patch', '/me/preferences', {
     onSuccess: (data) => {
       queryClient.setQueryData(preferencesQuery().queryKey, data)
       setDraft(null)
+      setBase(null)
       toast.success('自訂快捷鍵已儲存')
     },
-    onError: (e) => setError(apiErrorMessage(e)),
+    onError: async (e) => {
+      setError(apiErrorMessage(e))
+      if ((e as { code?: string }).code === 'keymap_changed') {
+        // Show the new version under 捨棄修改; saving again replaces it.
+        const fresh = await queryClient.fetchQuery({
+          ...preferencesQuery(),
+          staleTime: 0,
+        })
+        setBase(fresh.editorKeymap)
+      }
+    },
   })
 
   function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setError('')
     save.mutate({
-      body: {
-        editorKeymap: text,
-        amountGrouping: prefs.data?.amountGrouping ?? 3,
-        editorMode: prefs.data?.editorMode ?? 'auto',
-      },
+      body: { editorKeymap: text, editorKeymapWas: base ?? saved },
     })
+  }
+
+  function discard() {
+    setDraft(null)
+    setBase(null)
+    setError('')
   }
 
   return (
@@ -270,7 +292,10 @@ function KeymapForm() {
           spellCheck={false}
           maxLength={8000}
           className="font-mono text-sm"
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => {
+            if (draft === null) setBase(saved)
+            setDraft(e.target.value)
+          }}
           disabled={prefs.isPending}
         />
         {errors.length > 0 ? (
@@ -298,11 +323,19 @@ function KeymapForm() {
           >
             {save.isPending ? '儲存中…' : '儲存'}
           </Button>
+          {draft !== null && draft !== saved && (
+            <Button type="button" variant="outline" onClick={discard}>
+              捨棄修改
+            </Button>
+          )}
           {!text.trim() && (
             <Button
               type="button"
               variant="outline"
-              onClick={() => setDraft(keymapExample)}
+              onClick={() => {
+                if (draft === null) setBase(saved)
+                setDraft(keymapExample)
+              }}
             >
               填入範例
             </Button>

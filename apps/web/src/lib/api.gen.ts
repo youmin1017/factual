@@ -425,13 +425,17 @@ export interface paths {
     }
     /** The logged-in user's preferences */
     get: operations['getPreferences']
-    /** Replace the logged-in user's preferences */
-    put: operations['updatePreferences']
+    put?: never
     post?: never
     delete?: never
     options?: never
     head?: never
-    patch?: never
+    /**
+     * Change some of the logged-in user's preferences
+     * @description Only the fields sent change (ADR-205), so the 編輯器 page's sections
+     *     and the connector never send back a stale copy of another one.
+     */
+    patch: operations['updatePreferences']
     trace?: never
   }
   '/me/tokens': {
@@ -2180,6 +2184,23 @@ export interface components {
        *     the server only stores it.
        */
       editorKeymap: string
+    }
+    PreferencesUpdate: {
+      /** @enum {string} */
+      editorMode?: 'auto' | 'vim' | 'standard'
+      /**
+       * Format: int32
+       * @enum {integer}
+       */
+      amountGrouping?: 3 | 4
+      /** @description At most 8000 characters (not bytes). */
+      editorKeymap?: string
+      /**
+       * @description The key mappings the new ones were written from. When sent and the
+       *     saved ones differ (changed elsewhere since, as by the connector),
+       *     nothing is saved and the answer is 409 `keymap_changed`.
+       */
+      editorKeymapWas?: string
     }
     AccessToken: {
       /** Format: uuid */
@@ -4638,7 +4659,7 @@ export interface operations {
     }
     requestBody: {
       content: {
-        'application/json': components['schemas']['Preferences']
+        'application/json': components['schemas']['PreferencesUpdate']
       }
     }
     responses: {
@@ -4653,6 +4674,7 @@ export interface operations {
       }
       400: components['responses']['BadRequest']
       401: components['responses']['Unauthorized']
+      409: components['responses']['Conflict']
     }
   }
   listMyTokens: {

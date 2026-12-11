@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -109,22 +110,40 @@ func TestPreferences(t *testing.T) {
 	wantStatus(t, rec, http.StatusOK)
 	var p api.Preferences
 	decode(t, rec, &p)
-	if p.EditorKeymap != "" || p.AmountGrouping != api.N3 || p.EditorMode != api.Auto {
+	if p.EditorKeymap != "" || p.AmountGrouping != api.PreferencesAmountGroupingN3 || p.EditorMode != api.PreferencesEditorModeAuto {
 		t.Fatalf("default preferences = %+v", p)
 	}
 
-	rec = admin.do(http.MethodPut, "/api/me/preferences", api.Preferences{AmountGrouping: api.N4, EditorKeymap: "inoremap jk <Esc>\r\nnnoremap H 0\n", EditorMode: api.Standard})
+	rec = admin.do(http.MethodPatch, "/api/me/preferences", map[string]any{"amountGrouping": 4, "editorKeymap": "inoremap jk <Esc>\r\nnnoremap H 0\n", "editorMode": "standard"})
 	wantStatus(t, rec, http.StatusOK)
 	rec = admin.do(http.MethodGet, "/api/me/preferences", nil)
 	decode(t, rec, &p)
-	if p.EditorKeymap != "inoremap jk <Esc>\nnnoremap H 0\n" || p.AmountGrouping != api.N4 || p.EditorMode != api.Standard {
+	if p.EditorKeymap != "inoremap jk <Esc>\nnnoremap H 0\n" || p.AmountGrouping != api.PreferencesAmountGroupingN4 || p.EditorMode != api.PreferencesEditorModeStandard {
 		t.Fatalf("preferences = %+v", p)
 	}
+	// Only the fields sent change (ADR-205).
+	decode(t, admin.do(http.MethodPatch, "/api/me/preferences", map[string]any{"editorMode": "vim"}), &p)
+	if p.EditorKeymap != "inoremap jk <Esc>\nnnoremap H 0\n" || p.AmountGrouping != api.PreferencesAmountGroupingN4 || p.EditorMode != api.PreferencesEditorModeVim {
+		t.Fatalf("after changing the mode = %+v", p)
+	}
+	// With the text it was written from, the mappings are saved only while
+	// they are still that text (line endings aside).
+	wantError(t, admin.do(http.MethodPatch, "/api/me/preferences", map[string]any{"editorKeymap": "nnoremap L $", "editorKeymapWas": "inoremap jk <Esc>\n"}),
+		http.StatusConflict, "keymap_changed")
+	decode(t, admin.do(http.MethodPatch, "/api/me/preferences", map[string]any{"editorKeymap": "nnoremap L $", "editorKeymapWas": "inoremap jk <Esc>\r\nnnoremap H 0\n"}), &p)
+	if p.EditorKeymap != "nnoremap L $" {
+		t.Fatalf("after a matching save = %+v", p)
+	}
+	// 8000 characters, not bytes: Chinese comments take three bytes each.
+	long := "\" " + strings.Repeat("註", 7998)
+	wantStatus(t, admin.do(http.MethodPatch, "/api/me/preferences", map[string]any{"editorKeymap": long}), http.StatusOK)
+	wantStatus(t, admin.do(http.MethodPatch, "/api/me/preferences", map[string]any{"editorKeymap": long + "x"}),
+		http.StatusBadRequest)
 	// Digits group by 3 or by 4 only.
-	wantStatus(t, admin.do(http.MethodPut, "/api/me/preferences", map[string]any{"editorKeymap": "", "amountGrouping": 5, "editorMode": "vim"}),
+	wantStatus(t, admin.do(http.MethodPatch, "/api/me/preferences", map[string]any{"amountGrouping": 5}),
 		http.StatusBadRequest)
 	// The mode is one of the three.
-	wantStatus(t, admin.do(http.MethodPut, "/api/me/preferences", map[string]any{"editorKeymap": "", "amountGrouping": 3, "editorMode": "emacs"}),
+	wantStatus(t, admin.do(http.MethodPatch, "/api/me/preferences", map[string]any{"editorMode": "emacs"}),
 		http.StatusBadRequest)
 
 	// Each user has their own.
