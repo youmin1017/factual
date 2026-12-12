@@ -106,6 +106,8 @@ const messages: Record<string, string> = {
   same_account: '轉帳要轉到另一個帳戶',
   account_closed: '帳戶已關閉',
   already_posted: '這一期已經入帳了',
+  invoice_taken: '這張發票已經記在另一筆交易了',
+  invalid_invoice: '發票號碼是兩個英文字母加八個數字，例如 XY12345678',
   already_saved: '只有新的交易可以做為排程的一期入帳',
   not_an_occurrence: '排程在這一天沒有任何一期',
   occurrence_skipped: '這一期已略過；要入帳請先取消略過',

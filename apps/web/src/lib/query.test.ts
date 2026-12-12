@@ -244,6 +244,31 @@ assert.deepEqual(hits('外食'), [lunch.id, shared.id], 'free text: category')
 assert.deepEqual(hits('台新 菜'), [market.id], 'free words all hold')
 assert.deepEqual(hits('-全聯 date:2026-11'), [lunch.id])
 
+// The e-invoice number (ADR-209).
+{
+  const withInvoice = { ...lunch, invoiceNumber: 'XY12345678' }
+  const m = (text: string) => {
+    const x = matcher(q(text), ctx)
+    return [withInvoice, market].filter((t) => x.transaction(t)).map((t) => t.id)
+  }
+  assert.deepEqual(m('inv:XY12345678'), [lunch.id])
+  assert.deepEqual(m('inv:xy1234'), [lunch.id], 'a part, case ignored')
+  assert.deepEqual(m('inv:none'), [market.id])
+  assert.deepEqual(m('inv:any'), [lunch.id])
+  assert.deepEqual(m('-inv:any'), [market.id])
+  assert.deepEqual(m('12345678'), [lunch.id], 'free text finds the number')
+  assert.equal(q('invoice:none').terms[0].field, 'inv')
+  assert.deepEqual(
+    queryCompletions('inv:n', 5, {
+      categories: [],
+      labels: [],
+      accounts: [],
+      payees: [],
+    }).options.map((o) => o.word),
+    ['inv:none'],
+  )
+}
+
 // What the query counts on the accounts shown: the budget page's 活動.
 const onBudget = new Set(['bank', 'card', 'friend'])
 assert.deepEqual(

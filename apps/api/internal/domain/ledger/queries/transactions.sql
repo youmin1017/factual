@@ -1,7 +1,7 @@
 -- name: ListRegisterTransactions :many
 -- Transactions with an entry on the account, oldest first.
 select t.id, t.date, t.payee_id, p.name as payee_name, t.note, t.needs_review, t.is_opening, t.shared_expense_id,
-       t.anchor_balance, t.schedule_id, t.occurrence_date, t.day_order
+       t.anchor_balance, t.schedule_id, t.occurrence_date, t.day_order, t.invoice_number
   from transactions t
   left join payees p on p.id = t.payee_id
  where t.budget_id = $1
@@ -65,14 +65,18 @@ returning id;
 -- name: UpsertTransaction :exec
 -- The caller has checked that an existing id belongs to this budget.
 -- Without a day order it keeps its own, unless it moves to another day,
--- where it comes after those that were ordered (ADR-178).
-insert into transactions (id, budget_id, date, payee_id, note, created_by, day_order)
+-- where it comes after those that were ordered (ADR-178). Its invoice
+-- number changes only when set_invoice says so (ADR-209: empty clears it).
+insert into transactions (id, budget_id, date, payee_id, note, created_by, day_order, invoice_number)
 values (sqlc.arg(id), sqlc.arg(budget_id), sqlc.arg(date), sqlc.narg(payee_id), sqlc.arg(note), sqlc.narg(created_by),
-        sqlc.narg(day_order))
+        sqlc.narg(day_order),
+        case when sqlc.arg(set_invoice)::boolean then nullif(sqlc.arg(invoice_number)::text, '') end)
 on conflict (id) do update
    set date = excluded.date, payee_id = excluded.payee_id, note = excluded.note,
        day_order = coalesce(excluded.day_order,
                             case when transactions.date = excluded.date then transactions.day_order end),
+       invoice_number = case when sqlc.arg(set_invoice)::boolean then excluded.invoice_number
+                             else transactions.invoice_number end,
        -- Saving an edit is reviewing it (ADR-085).
        needs_review = false, updated_at = now()
  where transactions.budget_id = excluded.budget_id;
@@ -91,7 +95,7 @@ returning schedule_id, occurrence_date;
 -- Transactions with an entry on an account in the scope (on_budget null:
 -- every account), oldest first.
 select t.id, t.date, t.payee_id, p.name as payee_name, t.note, t.needs_review, t.is_opening, t.shared_expense_id,
-       t.anchor_balance, t.schedule_id, t.occurrence_date, t.day_order
+       t.anchor_balance, t.schedule_id, t.occurrence_date, t.day_order, t.invoice_number
   from transactions t
   left join payees p on p.id = t.payee_id
  where t.budget_id = sqlc.arg(budget_id)
@@ -130,3 +134,15 @@ update transactions
 -- changes, not even whether it needs review.
 update transactions set day_order = sqlc.narg(day_order)
  where budget_id = sqlc.arg(budget_id) and id = sqlc.arg(id);
+
+-- name: ListInvoiceHolders :many
+-- The budget's transactions that carry any of the numbers (ADR-209).
+select id, invoice_number::text as invoice_number
+  from transactions
+ where budget_id = $1 and invoice_number = any(sqlc.arg(numbers)::text[]);
+
+-- name: ClearInvoiceNumbers :exec
+-- Before a batch writes numbers, those it moves are taken off first, so the
+-- unique index never sees one number twice midway.
+update transactions set invoice_number = null
+ where budget_id = $1 and id = any(sqlc.arg(ids)::uuid[]) and invoice_number is not null;
