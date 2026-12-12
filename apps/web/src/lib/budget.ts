@@ -67,6 +67,18 @@ export function payeesQuery(budgetId: string) {
   })
 }
 
+/** One period of the caller's invoices, matched to the budget (ADR-211); the current one without a period. */
+export function invoicesQuery(budgetId: string, period?: string) {
+  return $api.queryOptions('get', '/budgets/{budgetId}/invoices', {
+    params: { path: { budgetId }, query: period ? { period } : {} },
+  })
+}
+
+/** The caller's key to 發票存摺 (ADR-210). */
+export function invoiceSourceQuery() {
+  return $api.queryOptions('get', '/invoice-source')
+}
+
 /** A credit card's statements (ADR-088). */
 export function statementsQuery(budgetId: string, accountId: string) {
   return $api.queryOptions(

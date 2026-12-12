@@ -176,7 +176,10 @@ assert.equal(rowStatus(olderDraft, ctx), 'clean')
 assert.equal(toInput(olderDraft, ctx).invoiceNumber, 'XY87654321')
 const { invoice: _none, ...olderNew } = newRow('o', '2026-11-03', card)
 assert.equal(toInput(olderNew, ctx).invoiceNumber, undefined)
-assert.equal(isBlankNew({ ...newRow('b', '2026-11-03', card), invoice: 'AB12345678' }), false)
+assert.equal(
+  isBlankNew({ ...newRow('b', '2026-11-03', card), invoice: 'AB12345678' }),
+  false,
+)
 
 // A transfer seen from either side, and rebuilt with both entries.
 const pay = tx('pay', [entry(bank, null, -2400), entry(card, null, 2400)])

@@ -171,6 +171,12 @@ function AppLayout() {
                           >
                             收付款對象
                           </NavItem>
+                          <NavItem
+                            to="/b/$budgetId/invoices"
+                            params={{ budgetId: budget.id }}
+                          >
+                            發票
+                          </NavItem>
                         </>
                       ) : (
                         <NavItem to="/setup">建立帳本</NavItem>
@@ -746,6 +752,7 @@ function SettingsNav({
           {!manage && <NavItem to="/settings/users">我的帳號</NavItem>}
           <NavItem to="/settings/editor">編輯器</NavItem>
           <NavItem to="/settings/connector">MCP</NavItem>
+          <NavItem to="/settings/invoices">發票</NavItem>
         </SidebarMenu>
       </SidebarGroup>
       {admin && (

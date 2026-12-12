@@ -974,6 +974,62 @@ export const connectorStandard: Array<Entry> = [
   ['右鍵', '新增權杖、複製連線指令'],
 ]
 
+/** The 發票 page (ADR-212). */
+export const invoiceKeys: Array<KeyGroup> = [
+  {
+    title: '移動',
+    entries: [
+      ['j k', '下一張、上一張'],
+      ['h l', '左右一欄'],
+      ['gg G', '第一張、最後一張'],
+      ['[ ]', '上一期、下一期（兩個月一期）'],
+      ['V', '選取幾張（A、x、d 一起改）'],
+    ],
+  },
+  {
+    title: '記錄',
+    entries: [
+      ['A', '採用建議：有相符交易就記到那筆，沒有就用右邊三欄新增交易'],
+      ['Enter i', '在「交易」上：從候選交易、新增交易、不記錄裡選'],
+      ['c', '在收付款對象、帳戶、類別上：重打，這張發票就改成新增交易'],
+      ['x', '不記錄（忽略），再按一次恢復'],
+      ['dd', '拿回選擇；已記錄的會在 :w 時從交易拿掉號碼（交易留著）'],
+      ['gx', '開啟交易所在帳戶的明細，篩選到那筆'],
+      ['u Ctrl-r', '復原、重做'],
+    ],
+  },
+  {
+    title: '指令',
+    entries: [
+      [':w', '儲存'],
+      [':accept :ignore', '採用建議、不記錄（游標那張或選取的）'],
+      [
+        ':show todo / :show all / :show done / :show ignored',
+        '顯示待處理（預設）、全部、已記錄、已忽略的發票',
+      ],
+      [
+        ':period 11510',
+        '到某一期（也可以打 2026-09）；只打 :period 回到這一期',
+      ],
+      [
+        ':carrier 玉山卡',
+        '這張發票的載具從那個帳戶付款（悠遊卡、會員卡）；只打 :carrier 表示不是付款方式',
+      ],
+      [':sync', '立刻向發票存摺取發票'],
+      [':e!', '放棄未儲存的變更'],
+      [':q', '離開'],
+    ],
+  },
+]
+
+/** What the 發票 page adds in standard mode. */
+export const invoiceStandard: Array<Entry> = [
+  ['點「交易」', '從候選交易、新增交易、不記錄裡選'],
+  ['點收付款對象、帳戶、類別', '改了就新增交易'],
+  ['Delete', '拿回勾選的選擇，已記錄的拿掉號碼'],
+  ['右鍵', '採用建議、不記錄、開啟交易、載具的付款帳戶'],
+]
+
 /** What the 分帳 page adds in standard mode. */
 export const splittingStandard: Array<Entry> = [
   ['Delete', '刪除勾選的朋友或群組'],
@@ -1036,6 +1092,7 @@ const paneNames: Record<Pane, string> = {
   providers: '第三方登入',
   users: '使用者',
   connector: 'MCP',
+  invoices: '發票',
   main: '其他頁面',
 }
 

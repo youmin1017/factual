@@ -25,10 +25,12 @@ import { Route as AppGroupsGroupIdRouteImport } from './routes/_app/groups/$grou
 import { Route as AppSettingsConnectorRouteImport } from './routes/_app/settings/connector'
 import { Route as AppSettingsEditorRouteImport } from './routes/_app/settings/editor'
 import { Route as AppSettingsHolidaysRouteImport } from './routes/_app/settings/holidays'
+import { Route as AppSettingsInvoicesRouteImport } from './routes/_app/settings/invoices'
 import { Route as AppSettingsOidcProvidersRouteImport } from './routes/_app/settings/oidc-providers'
 import { Route as AppSettingsUsersRouteImport } from './routes/_app/settings/users'
 import { Route as AppBBudgetIdIndexRouteImport } from './routes/_app/b/$budgetId/index'
 import { Route as AppBBudgetIdGoalsRouteImport } from './routes/_app/b/$budgetId/goals'
+import { Route as AppBBudgetIdInvoicesRouteImport } from './routes/_app/b/$budgetId/invoices'
 import { Route as AppBBudgetIdPayeesRouteImport } from './routes/_app/b/$budgetId/payees'
 import { Route as AppBBudgetIdSchedulesRouteImport } from './routes/_app/b/$budgetId/schedules'
 import { Route as AppBBudgetIdAccountsIndexRouteImport } from './routes/_app/b/$budgetId/accounts/index'
@@ -113,6 +115,11 @@ const AppSettingsHolidaysRoute = AppSettingsHolidaysRouteImport.update({
   path: '/settings/holidays',
   getParentRoute: () => AppRoute,
 } as any)
+const AppSettingsInvoicesRoute = AppSettingsInvoicesRouteImport.update({
+  id: '/settings/invoices',
+  path: '/settings/invoices',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppSettingsOidcProvidersRoute =
   AppSettingsOidcProvidersRouteImport.update({
     id: '/settings/oidc-providers',
@@ -132,6 +139,11 @@ const AppBBudgetIdIndexRoute = AppBBudgetIdIndexRouteImport.update({
 const AppBBudgetIdGoalsRoute = AppBBudgetIdGoalsRouteImport.update({
   id: '/goals',
   path: '/goals',
+  getParentRoute: () => AppBBudgetIdRoute,
+} as any)
+const AppBBudgetIdInvoicesRoute = AppBBudgetIdInvoicesRouteImport.update({
+  id: '/invoices',
+  path: '/invoices',
   getParentRoute: () => AppBBudgetIdRoute,
 } as any)
 const AppBBudgetIdPayeesRoute = AppBBudgetIdPayeesRouteImport.update({
@@ -172,10 +184,12 @@ export interface FileRoutesByFullPath {
   '/settings/connector': typeof AppSettingsConnectorRoute
   '/settings/editor': typeof AppSettingsEditorRoute
   '/settings/holidays': typeof AppSettingsHolidaysRoute
+  '/settings/invoices': typeof AppSettingsInvoicesRoute
   '/settings/oidc-providers': typeof AppSettingsOidcProvidersRoute
   '/settings/users': typeof AppSettingsUsersRoute
   '/friends/': typeof AppFriendsIndexRoute
   '/b/$budgetId/goals': typeof AppBBudgetIdGoalsRoute
+  '/b/$budgetId/invoices': typeof AppBBudgetIdInvoicesRoute
   '/b/$budgetId/payees': typeof AppBBudgetIdPayeesRoute
   '/b/$budgetId/schedules': typeof AppBBudgetIdSchedulesRoute
   '/b/$budgetId/': typeof AppBBudgetIdIndexRoute
@@ -196,10 +210,12 @@ export interface FileRoutesByTo {
   '/settings/connector': typeof AppSettingsConnectorRoute
   '/settings/editor': typeof AppSettingsEditorRoute
   '/settings/holidays': typeof AppSettingsHolidaysRoute
+  '/settings/invoices': typeof AppSettingsInvoicesRoute
   '/settings/oidc-providers': typeof AppSettingsOidcProvidersRoute
   '/settings/users': typeof AppSettingsUsersRoute
   '/friends': typeof AppFriendsIndexRoute
   '/b/$budgetId/goals': typeof AppBBudgetIdGoalsRoute
+  '/b/$budgetId/invoices': typeof AppBBudgetIdInvoicesRoute
   '/b/$budgetId/payees': typeof AppBBudgetIdPayeesRoute
   '/b/$budgetId/schedules': typeof AppBBudgetIdSchedulesRoute
   '/b/$budgetId': typeof AppBBudgetIdIndexRoute
@@ -223,10 +239,12 @@ export interface FileRoutesById {
   '/_app/settings/connector': typeof AppSettingsConnectorRoute
   '/_app/settings/editor': typeof AppSettingsEditorRoute
   '/_app/settings/holidays': typeof AppSettingsHolidaysRoute
+  '/_app/settings/invoices': typeof AppSettingsInvoicesRoute
   '/_app/settings/oidc-providers': typeof AppSettingsOidcProvidersRoute
   '/_app/settings/users': typeof AppSettingsUsersRoute
   '/_app/friends/': typeof AppFriendsIndexRoute
   '/_app/b/$budgetId/goals': typeof AppBBudgetIdGoalsRoute
+  '/_app/b/$budgetId/invoices': typeof AppBBudgetIdInvoicesRoute
   '/_app/b/$budgetId/payees': typeof AppBBudgetIdPayeesRoute
   '/_app/b/$budgetId/schedules': typeof AppBBudgetIdSchedulesRoute
   '/_app/b/$budgetId/': typeof AppBBudgetIdIndexRoute
@@ -250,10 +268,12 @@ export interface FileRouteTypes {
     | '/settings/connector'
     | '/settings/editor'
     | '/settings/holidays'
+    | '/settings/invoices'
     | '/settings/oidc-providers'
     | '/settings/users'
     | '/friends/'
     | '/b/$budgetId/goals'
+    | '/b/$budgetId/invoices'
     | '/b/$budgetId/payees'
     | '/b/$budgetId/schedules'
     | '/b/$budgetId/'
@@ -274,10 +294,12 @@ export interface FileRouteTypes {
     | '/settings/connector'
     | '/settings/editor'
     | '/settings/holidays'
+    | '/settings/invoices'
     | '/settings/oidc-providers'
     | '/settings/users'
     | '/friends'
     | '/b/$budgetId/goals'
+    | '/b/$budgetId/invoices'
     | '/b/$budgetId/payees'
     | '/b/$budgetId/schedules'
     | '/b/$budgetId'
@@ -300,10 +322,12 @@ export interface FileRouteTypes {
     | '/_app/settings/connector'
     | '/_app/settings/editor'
     | '/_app/settings/holidays'
+    | '/_app/settings/invoices'
     | '/_app/settings/oidc-providers'
     | '/_app/settings/users'
     | '/_app/friends/'
     | '/_app/b/$budgetId/goals'
+    | '/_app/b/$budgetId/invoices'
     | '/_app/b/$budgetId/payees'
     | '/_app/b/$budgetId/schedules'
     | '/_app/b/$budgetId/'
@@ -434,6 +458,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSettingsHolidaysRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/settings/invoices': {
+      id: '/_app/settings/invoices'
+      path: '/settings/invoices'
+      fullPath: '/settings/invoices'
+      preLoaderRoute: typeof AppSettingsInvoicesRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/settings/oidc-providers': {
       id: '/_app/settings/oidc-providers'
       path: '/settings/oidc-providers'
@@ -460,6 +491,13 @@ declare module '@tanstack/react-router' {
       path: '/goals'
       fullPath: '/b/$budgetId/goals'
       preLoaderRoute: typeof AppBBudgetIdGoalsRouteImport
+      parentRoute: typeof AppBBudgetIdRoute
+    }
+    '/_app/b/$budgetId/invoices': {
+      id: '/_app/b/$budgetId/invoices'
+      path: '/invoices'
+      fullPath: '/b/$budgetId/invoices'
+      preLoaderRoute: typeof AppBBudgetIdInvoicesRouteImport
       parentRoute: typeof AppBBudgetIdRoute
     }
     '/_app/b/$budgetId/payees': {
@@ -495,6 +533,7 @@ declare module '@tanstack/react-router' {
 
 interface AppBBudgetIdRouteChildren {
   AppBBudgetIdGoalsRoute: typeof AppBBudgetIdGoalsRoute
+  AppBBudgetIdInvoicesRoute: typeof AppBBudgetIdInvoicesRoute
   AppBBudgetIdPayeesRoute: typeof AppBBudgetIdPayeesRoute
   AppBBudgetIdSchedulesRoute: typeof AppBBudgetIdSchedulesRoute
   AppBBudgetIdIndexRoute: typeof AppBBudgetIdIndexRoute
@@ -504,6 +543,7 @@ interface AppBBudgetIdRouteChildren {
 
 const AppBBudgetIdRouteChildren: AppBBudgetIdRouteChildren = {
   AppBBudgetIdGoalsRoute: AppBBudgetIdGoalsRoute,
+  AppBBudgetIdInvoicesRoute: AppBBudgetIdInvoicesRoute,
   AppBBudgetIdPayeesRoute: AppBBudgetIdPayeesRoute,
   AppBBudgetIdSchedulesRoute: AppBBudgetIdSchedulesRoute,
   AppBBudgetIdIndexRoute: AppBBudgetIdIndexRoute,
@@ -525,6 +565,7 @@ interface AppRouteChildren {
   AppSettingsConnectorRoute: typeof AppSettingsConnectorRoute
   AppSettingsEditorRoute: typeof AppSettingsEditorRoute
   AppSettingsHolidaysRoute: typeof AppSettingsHolidaysRoute
+  AppSettingsInvoicesRoute: typeof AppSettingsInvoicesRoute
   AppSettingsOidcProvidersRoute: typeof AppSettingsOidcProvidersRoute
   AppSettingsUsersRoute: typeof AppSettingsUsersRoute
   AppFriendsIndexRoute: typeof AppFriendsIndexRoute
@@ -540,6 +581,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppSettingsConnectorRoute: AppSettingsConnectorRoute,
   AppSettingsEditorRoute: AppSettingsEditorRoute,
   AppSettingsHolidaysRoute: AppSettingsHolidaysRoute,
+  AppSettingsInvoicesRoute: AppSettingsInvoicesRoute,
   AppSettingsOidcProvidersRoute: AppSettingsOidcProvidersRoute,
   AppSettingsUsersRoute: AppSettingsUsersRoute,
   AppFriendsIndexRoute: AppFriendsIndexRoute,

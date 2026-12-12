@@ -31,7 +31,7 @@ const messages: Record<string, string> = {
   invalid_issuer:
     'Issuer 無效：找不到 OpenID Connect 設定（/.well-known/openid-configuration）',
   encryption_key_missing:
-    '伺服器尚未設定 FACTUAL_ENCRYPTION_KEY，無法儲存用戶端密鑰',
+    '伺服器尚未設定 FACTUAL_ENCRYPTION_KEY，無法保存密鑰或金鑰',
   link_invalid: '連結無效、已經用過或過期了，請向對方要一條新的',
   oauth_off: '這個伺服器沒有開啟 OAuth 連線',
   oauth_client_unknown:
@@ -108,6 +108,19 @@ const messages: Record<string, string> = {
   already_posted: '這一期已經入帳了',
   invoice_taken: '這張發票已經記在另一筆交易了',
   invalid_invoice: '發票號碼是兩個英文字母加八個數字，例如 XY12345678',
+  invoice_key_refused: '發票存摺不接受這把金鑰：確認是不是貼完整了、有沒有過期',
+  invoice_key_invalid: '發票存摺不再接受這把金鑰，請到設定換一把',
+  invoice_key_expired: '金鑰已經到期，請到設定換一把',
+  invoices_unreachable: '連不上發票存摺，請稍後再試',
+  key_required: '請貼上發票存摺的金鑰',
+  invalid_key: '金鑰是一串沒有空白的字，照 App 顯示的貼上',
+  invalid_period: '期別是民國年加雙數月，例如 11510',
+  invalid_action: '看不懂要對這張發票做什麼',
+  not_matchable: '只有新台幣的帳本能記發票',
+  transaction_has_invoice: '這筆交易已經有另一張發票',
+  transaction_required: '選一筆交易',
+  not_a_purchase: '期初餘額和餘額調整沒有發票',
+  account_required: '新增交易要有帳戶',
   already_saved: '只有新的交易可以做為排程的一期入帳',
   not_an_occurrence: '排程在這一天沒有任何一期',
   occurrence_skipped: '這一期已略過；要入帳請先取消略過',

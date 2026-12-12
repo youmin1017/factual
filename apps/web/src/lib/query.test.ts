@@ -249,7 +249,9 @@ assert.deepEqual(hits('-全聯 date:2026-11'), [lunch.id])
   const withInvoice = { ...lunch, invoiceNumber: 'XY12345678' }
   const m = (text: string) => {
     const x = matcher(q(text), ctx)
-    return [withInvoice, market].filter((t) => x.transaction(t)).map((t) => t.id)
+    return [withInvoice, market]
+      .filter((t) => x.transaction(t))
+      .map((t) => t.id)
   }
   assert.deepEqual(m('inv:XY12345678'), [lunch.id])
   assert.deepEqual(m('inv:xy1234'), [lunch.id], 'a part, case ignored')
