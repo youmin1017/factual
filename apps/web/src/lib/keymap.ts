@@ -41,6 +41,7 @@ export const panes = [
   'providers',
   'users',
   'connector',
+  'invoices',
   'main',
 ] as const
 export type Pane = (typeof panes)[number]

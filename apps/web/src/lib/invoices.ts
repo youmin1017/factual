@@ -1,0 +1,680 @@
+import { formatAmount } from './money.ts'
+import { findCategory } from './register.ts'
+import type { Schemas } from './api'
+import type { Option } from './form'
+import type { Context } from './register.ts'
+
+// The 發票 page (ADR-212): one period of the caller's e-invoices, fetched
+// from 發票存摺 (ADR-210) and matched to the budget's transactions on the
+// server (ADR-211). A line is an invoice and what the owner wants of it:
+// the transaction it is recorded on (`on`: an id, NEW for a new one, or
+// null) and whether it is dismissed; how that differs from what is saved
+// is what `:w` sends (`invoiceBatch`). Being a wanted state rather than an
+// action, an undo laid over what standard mode saved meanwhile sends the
+// opposite (ADR-155). Nothing goes into a draft: the lines come from the
+// server again. Pure, tested with node.
+
+export type Invoice = Schemas['Invoice']
+export type InvoicePage = Schemas['InvoicePage']
+export type InvoiceSource = Schemas['InvoiceSource']
+export type InvoiceCarrier = Schemas['InvoiceCarrier']
+export type InvoiceTransaction = Schemas['InvoiceTransaction']
+export type InvoiceBatch = Schemas['InvoiceBatch']
+export type InvoiceAction = Schemas['InvoiceAction']
+
+export type InvoiceColumn =
+  | 'date'
+  | 'seller'
+  | 'items'
+  | 'amount'
+  | 'carrier'
+  | 'status'
+  | 'transaction'
+  | 'payee'
+  | 'account'
+  | 'category'
+
+export const invoiceColumns: Array<InvoiceColumn> = [
+  'date',
+  'seller',
+  'items',
+  'amount',
+  'carrier',
+  'status',
+  'transaction',
+  'payee',
+  'account',
+  'category',
+]
+
+export const invoiceLabels: Record<InvoiceColumn, string> = {
+  date: '日期',
+  seller: '店家',
+  items: '品項',
+  amount: '金額',
+  carrier: '載具',
+  status: '狀態',
+  transaction: '交易',
+  payee: '收付款對象',
+  account: '帳戶',
+  category: '類別',
+}
+
+/** The columns of a new transaction's parts. */
+export const newColumns: Array<InvoiceColumn> = ['payee', 'account', 'category']
+
+/** `on` for a transaction made from the invoice. */
+export const NEW = 'new'
+
+export interface InvoiceLine {
+  /** The invoice's id. */
+  id: string
+  /** The invoice as loaded. */
+  base: Invoice
+  /** Never set: invoices are not deleted here (a BufferLine for undo). */
+  deleted: false
+  /** The transaction it is to be on: an id, NEW, or null for none. */
+  on: string | null
+  dismissed: boolean
+  /** A new transaction's parts, from the guesses until typed. */
+  payee: string
+  accountId: string | null
+  categoryId: string | null
+  note: string
+}
+
+export function invoiceLines(invoices: Array<Invoice>): Array<InvoiceLine> {
+  return invoices.map((inv) => ({
+    id: inv.id,
+    base: inv,
+    deleted: false,
+    on: savedOn(inv),
+    dismissed: inv.status === 'dismissed',
+    payee: inv.guess.payee,
+    accountId: inv.guess.accountId,
+    categoryId: inv.guess.categoryId,
+    note: inv.guess.note,
+  }))
+}
+
+/** The transaction of the budget the saved invoice is on. */
+function savedOn(inv: Invoice): string | null {
+  return inv.status === 'recorded' ? (inv.transaction?.id ?? null) : null
+}
+
+export function isChanged(line: InvoiceLine): boolean {
+  return (
+    line.on !== savedOn(line.base) ||
+    line.dismissed !== (line.base.status === 'dismissed')
+  )
+}
+
+/** Lines changed since: unchanged ones take the newly saved invoice. */
+export function mergeSaved(
+  saved: Array<Invoice>,
+  left: Array<InvoiceLine>,
+): Array<InvoiceLine> {
+  const waiting = new Map(left.map((l) => [l.id, l]))
+  return invoiceLines(saved).map((fresh) => {
+    const l = waiting.get(fresh.id)
+    return l ? { ...l, base: fresh.base } : fresh
+  })
+}
+
+export type InvoiceShow = 'todo' | 'all' | 'done' | 'ignored'
+
+export const showLabels: Record<InvoiceShow, string> = {
+  todo: '待處理',
+  all: '全部',
+  done: '已記錄',
+  ignored: '已忽略',
+}
+
+/** Whether the line is shown: what `:show` asks for, and anything changed. */
+export function isShown(line: InvoiceLine, show: InvoiceShow): boolean {
+  return isChanged(line) || inShow(line.base, show)
+}
+
+/** Whether a saved invoice is among those `:show` lists (its count). */
+export function inShow(inv: Invoice, show: InvoiceShow): boolean {
+  const s = inv.status
+  switch (show) {
+    case 'all':
+      return true
+    case 'todo':
+      return s === 'suggested' || s === 'unrecorded'
+    case 'done':
+      return s === 'recorded' || s === 'elsewhere'
+    case 'ignored':
+      return s === 'dismissed'
+  }
+}
+
+export function parseShow(text: string): InvoiceShow | null {
+  const t = text.trim()
+  if (t === '' || t === 'todo' || t === '待處理') return 'todo'
+  for (const [k, label] of Object.entries(showLabels))
+    if (t === k || t === label) return k as InvoiceShow
+  return null
+}
+
+/** What the line's 狀態 says: what is saved, or what :w will do. */
+export function statusText(line: InvoiceLine): string {
+  const inv = line.base
+  if (line.on !== savedOn(inv)) {
+    if (line.on === null) return '將拿掉號碼'
+    if (line.on === NEW) return '將新增交易'
+    return '將記到交易'
+  }
+  if (line.dismissed !== (inv.status === 'dismissed'))
+    return line.dismissed ? '將忽略' : '將恢復'
+  switch (inv.status) {
+    case 'recorded':
+      return '已記錄'
+    case 'elsewhere':
+      return `記在${inv.elsewhere ?? '其他帳本'}`
+    case 'dismissed':
+      return '已忽略'
+    case 'suggested':
+      return '有相符交易'
+    case 'unrecorded':
+      return '未記錄'
+  }
+}
+
+export type StatusTone = 'done' | 'todo' | 'muted' | 'change'
+
+export function statusTone(line: InvoiceLine): StatusTone {
+  if (isChanged(line)) return 'change'
+  switch (line.base.status) {
+    case 'recorded':
+    case 'elsewhere':
+      return 'done'
+    case 'dismissed':
+      return 'muted'
+    default:
+      return 'todo'
+  }
+}
+
+/** The candidate (or the transaction it is on) with this id. */
+export function transactionOf(
+  line: InvoiceLine,
+  id: string | null,
+): InvoiceTransaction | null {
+  if (!id || id === NEW) return null
+  const inv = line.base
+  if (inv.transaction?.id === id) return inv.transaction
+  return inv.candidates.find((c) => c.id === id) ?? null
+}
+
+/** A transaction as a cell shows it: 11/05 大大超市 · 玉山卡. */
+export function describeTransaction(
+  t: InvoiceTransaction,
+  ctx: Pick<Context, 'accounts'>,
+): string {
+  const parts = [shortDate(t.date)]
+  if (t.payee) parts.push(t.payee)
+  const account = ctx.accounts.get(t.accountId)?.name
+  return account ? `${parts.join(' ')} · ${account}` : parts.join(' ')
+}
+
+/** 2026-11-05 as 11/05. */
+export function shortDate(iso: string): string {
+  return `${iso.slice(5, 7)}/${iso.slice(8, 10)}`
+}
+
+/** Carriers people know by kind; others by the name given in the app. */
+const carrierKinds: Record<string, string> = {
+  '3J0002': '手機條碼',
+  '1K0001': '悠遊卡',
+  '1H0001': '一卡通',
+}
+
+export function carrierLabel(c: InvoiceCarrier | undefined): string {
+  if (!c) return ''
+  return carrierKinds[c.type] ?? (c.name || c.type)
+}
+
+/** The shop as people call it: its brand, else its name before 有限公司. */
+export function sellerText(inv: Invoice): string {
+  if (inv.sellerBrand) return inv.sellerBrand
+  const name = inv.sellerName.trim()
+  for (const suffix of ['股份有限公司', '有限公司']) {
+    const i = name.indexOf(suffix)
+    if (i > 0) return name.slice(0, i).trim()
+    if (i === 0) return name
+  }
+  return name
+}
+
+export function itemsText(inv: Invoice): string {
+  return inv.items
+    .map((it) => (it.quantity === 1 ? it.name : `${it.name} ×${it.quantity}`))
+    .join('、')
+}
+
+export interface InvoiceContext extends Context {
+  carriers: Map<string, InvoiceCarrier>
+}
+
+/** Whether a new transaction's parts are shown as guesses (dim). */
+export function isGuess(line: InvoiceLine): boolean {
+  return line.on !== NEW
+}
+
+/** Whether the line takes a new transaction's parts: not while it stays on its transaction. */
+export function canCreate(line: InvoiceLine): boolean {
+  return !(line.base.status === 'recorded' && line.on === savedOn(line.base))
+}
+
+export function invoiceCellText(
+  line: InvoiceLine,
+  col: InvoiceColumn,
+  ctx: InvoiceContext,
+): string {
+  const inv = line.base
+  switch (col) {
+    case 'date':
+      return shortDate(inv.date)
+    case 'seller':
+      return sellerText(inv)
+    case 'items':
+      return itemsText(inv)
+    case 'amount':
+      return formatAmount(inv.amount, ctx.minorUnits)
+    case 'carrier':
+      return carrierLabel(
+        inv.carrierId ? ctx.carriers.get(inv.carrierId) : undefined,
+      )
+    case 'status':
+      return statusText(line)
+    case 'transaction': {
+      if (line.on === NEW) return '新增交易'
+      const t = transactionOf(line, line.on ?? inv.suggestion)
+      if (t) return describeTransaction(t, ctx)
+      if (inv.status === 'elsewhere' && line.on === null)
+        return `記在${inv.elsewhere ?? '其他帳本'}`
+      return ''
+    }
+    case 'payee':
+      return showsParts(line) ? line.payee : ''
+    case 'account':
+      return showsParts(line)
+        ? (ctx.accounts.get(line.accountId ?? '')?.name ?? '')
+        : ''
+    case 'category':
+      return showsParts(line)
+        ? (ctx.categories.get(line.categoryId ?? '')?.path ?? '')
+        : ''
+  }
+}
+
+/** Whether the line's new-transaction cells show anything (guesses or typed). */
+export function showsParts(line: InvoiceLine): boolean {
+  if (line.on === NEW) return true
+  return line.on === null && !line.dismissed && line.base.status !== 'elsewhere'
+}
+
+// ---------- what the keys do, each a new line or a message why not
+
+/** `A`: the suggestion, or a new transaction from the guesses. */
+export function accept(line: InvoiceLine): InvoiceLine | string {
+  const inv = line.base
+  if (inv.status === 'recorded' && line.on === savedOn(inv))
+    return '已經記錄了；dd 拿掉號碼'
+  if (inv.status === 'elsewhere' && line.on === null)
+    return `已經記在${inv.elsewhere ?? '其他帳本'}；要記在這裡，在交易欄選`
+  if (inv.suggestion && line.on !== inv.suggestion)
+    return { ...line, on: inv.suggestion, dismissed: false }
+  if (line.on === NEW) return '已經是新增交易；:w 儲存'
+  return { ...line, on: NEW, dismissed: false }
+}
+
+/** `x`: dismissed (不記錄) or brought back. */
+export function toggleDismiss(line: InvoiceLine): InvoiceLine | string {
+  if (line.base.status === 'recorded') return '已記錄的不用忽略；dd 拿掉號碼'
+  if (line.dismissed) return { ...line, dismissed: false }
+  return { ...line, on: null, dismissed: true }
+}
+
+/**
+ * `dd`: what was chosen goes back to what is saved; a recorded invoice's
+ * number comes off its transaction.
+ */
+export function takeBack(line: InvoiceLine): InvoiceLine | string {
+  if (isChanged(line)) return invoiceLines([line.base])[0]
+  if (line.base.status === 'recorded') return { ...line, on: null }
+  return '沒有可以拿回的選擇'
+}
+
+/** A choice of the 交易 cell's list. */
+export function transactionOptions(
+  line: InvoiceLine,
+  ctx: InvoiceContext,
+): Array<Option & { hint?: string }> {
+  const inv = line.base
+  const out: Array<Option & { hint?: string }> = []
+  if (inv.transaction)
+    out.push({
+      value: inv.transaction.id,
+      label: describeTransaction(inv.transaction, ctx),
+      hint: '已記錄',
+    })
+  for (const c of inv.candidates)
+    out.push({
+      value: c.id,
+      label: describeTransaction(c, ctx),
+      hint: c.id === inv.suggestion ? '相符' : c.note || undefined,
+    })
+  out.push({ value: NEW, label: '新增交易', hint: '用右邊三欄' })
+  out.push(
+    inv.status === 'recorded'
+      ? { value: 'none', label: '拿掉號碼' }
+      : { value: 'none', label: '不記錄', hint: '忽略' },
+  )
+  return out
+}
+
+/** The 交易 cell picked: a transaction, NEW, or none. */
+export function pickTransaction(
+  line: InvoiceLine,
+  value: string,
+): InvoiceLine | string {
+  if (value === 'none')
+    return line.base.status === 'recorded'
+      ? { ...line, on: null, dismissed: false }
+      : { ...line, on: null, dismissed: true }
+  if (value === NEW) return { ...line, on: NEW, dismissed: false }
+  if (!transactionOf(line, value)) return '從清單選一筆交易'
+  return { ...line, on: value, dismissed: false }
+}
+
+/** Typing a new transaction's part makes the line a new transaction. */
+export function patchPart(
+  line: InvoiceLine,
+  col: 'payee' | 'account' | 'category',
+  text: string,
+  ctx: InvoiceContext,
+): InvoiceLine | string {
+  if (!canCreate(line)) return '已記錄的發票：dd 拿掉號碼才能另外新增交易'
+  const t = text.trim()
+  const next: InvoiceLine = { ...line, on: NEW, dismissed: false }
+  switch (col) {
+    case 'payee':
+      return { ...next, payee: t }
+    case 'account': {
+      if (t === '') return { ...next, accountId: null }
+      const found = usableAccounts(ctx).find((a) => a.name === t)
+      if (!found) return `沒有叫「${t}」的帳戶`
+      return { ...next, accountId: found.id }
+    }
+    case 'category': {
+      if (t === '') return { ...next, categoryId: null }
+      const found = findCategory(t, usableCategories(ctx))
+      if (!found) return `沒有叫「${t}」的類別`
+      return { ...next, categoryId: found.id }
+    }
+  }
+}
+
+export function usableAccounts(ctx: Pick<Context, 'accounts'>) {
+  return [...ctx.accounts.values()].filter((a) => !a.closed && !a.splitting)
+}
+
+export function usableCategories(ctx: Pick<Context, 'categories'>) {
+  return [...ctx.categories.values()].filter((c) => !c.isSystem && !c.archived)
+}
+
+/** What :w refuses before sending: a new transaction needs its account. */
+export function invoiceProblem(
+  line: InvoiceLine,
+  ctx: Pick<Context, 'accounts'>,
+): string | null {
+  if (line.on !== NEW) return null
+  if (!line.accountId) return '新增交易要有帳戶'
+  const account = ctx.accounts.get(line.accountId)
+  if (!account) return '帳戶不在這個帳本'
+  if (account.onBudget && !line.categoryId) return '預算內的帳戶要有類別'
+  return null
+}
+
+/** The batch action of a changed line. */
+export function actionOf(line: InvoiceLine): InvoiceAction | null {
+  const saved = savedOn(line.base)
+  const invoiceId = line.id
+  if (line.on !== saved) {
+    if (line.on === null) return { invoiceId, action: 'unlink' }
+    if (line.on === NEW)
+      return {
+        invoiceId,
+        action: 'create',
+        payee: line.payee,
+        accountId: line.accountId ?? undefined,
+        categoryId: line.categoryId ?? undefined,
+        note: line.note,
+      }
+    return { invoiceId, action: 'link', transactionId: line.on }
+  }
+  const wasDismissed = line.base.status === 'dismissed'
+  if (line.dismissed !== wasDismissed)
+    return { invoiceId, action: line.dismissed ? 'dismiss' : 'restore' }
+  return null
+}
+
+export function invoiceBatch(
+  lines: Array<InvoiceLine>,
+  carriers: Map<string, string | null> = new Map(),
+): InvoiceBatch {
+  const actions = lines
+    .map(actionOf)
+    .filter((a): a is InvoiceAction => a !== null)
+  return {
+    actions,
+    carriers: [...carriers].map(([carrierId, accountId]) => ({
+      carrierId,
+      accountId,
+    })),
+  }
+}
+
+/** The server's problem codes in the page's words. */
+export const invoiceProblemMessages: Record<string, string> = {
+  not_found: '找不到這張發票或這筆交易',
+  transaction_required: '選一筆交易',
+  transaction_has_invoice: '這筆交易已經有另一張發票',
+  not_a_purchase: '期初餘額和餘額調整沒有發票',
+  not_matchable: '只有新台幣的帳本能記發票',
+  account_required: '新增交易要有帳戶',
+  unknown_account: '帳戶不在這個帳本',
+  unknown_category: '類別不在這個帳本',
+  category_required: '預算內的帳戶要有類別',
+  category_not_allowed: '預算外的帳戶不用類別',
+  duplicate_id: '同一張發票改了兩次',
+  invoice_taken: '這張發票剛被記到別的交易',
+}
+
+/** The period n periods after p (before, for a negative n): 11512 → 11602. */
+export function shiftPeriod(p: string, n: number): string {
+  if (!isPeriod(p)) return p
+  const year = Number(p.slice(0, 3)) + 1911
+  const month = Number(p.slice(3)) - 2 // the pair's first month, 0-based
+  const first = year * 12 + month + 2 * n
+  const y = Math.floor(first / 12)
+  const m = (first % 12) + 2
+  return `${String(y - 1911).padStart(3, '0')}${String(m).padStart(2, '0')}`
+}
+
+export function isPeriod(p: string): boolean {
+  return /^[0-9]{3}(02|04|06|08|10|12)$/.test(p)
+}
+
+/** 11512 as 115年 11–12月. */
+export function periodText(p: string): string {
+  if (!isPeriod(p)) return p
+  const m = Number(p.slice(3))
+  return `${Number(p.slice(0, 3))}年 ${m - 1}–${m}月`
+}
+
+/** What `:period` takes: 11510, or a month as 2026-09 or 9. */
+export function parsePeriod(text: string, current: string): string | null {
+  const t = text.trim()
+  if (isPeriod(t)) return t
+  const ym = /^(\d{4})-(\d{1,2})$/.exec(t)
+  const year = ym ? Number(ym[1]) : Number(current.slice(0, 3)) + 1911
+  const month = ym ? Number(ym[2]) : /^\d{1,2}$/.test(t) ? Number(t) : NaN
+  if (!(month >= 1 && month <= 12)) return null
+  const even = month % 2 === 0 ? month : month + 1
+  return `${String(year - 1911).padStart(3, '0')}${String(even).padStart(2, '0')}`
+}
+
+/** A line's account choices, as the completion list shows them. */
+export function accountChoices(ctx: Pick<Context, 'accounts'>): Array<Option> {
+  return usableAccounts(ctx).map((a) => ({ value: a.name, label: a.name }))
+}
+
+export function categoryChoices(
+  ctx: Pick<Context, 'categories'>,
+): Array<Option> {
+  return usableCategories(ctx).map((c) => ({ value: c.path, label: c.path }))
+}
+
+/**
+ * Where `gx` goes: the register of the account the line's transaction paid
+ * from, filtered to it (ADR-194): by number once the invoice is on it, else
+ * by its day. Null for a new transaction or none.
+ */
+export function registerLink(
+  line: InvoiceLine,
+): { accountId: string; q: string } | null {
+  const inv = line.base
+  const t =
+    transactionOf(line, line.on) ??
+    (line.on === NEW
+      ? null
+      : transactionOf(line, inv.transaction?.id ?? inv.suggestion))
+  if (!t) return null
+  const q =
+    inv.status === 'recorded' && t.id === inv.transaction?.id
+      ? `inv:${inv.number}`
+      : `date:${t.date}`
+  return { accountId: t.accountId, q }
+}
+
+// ---------- carriers (`:carrier`): which account a carrier pays from
+
+/** The account each carrier pays from, as wanted: saved, then changed by `:carrier`. */
+export function carrierWants(
+  carriers: Array<InvoiceCarrier>,
+): Map<string, string | null> {
+  return new Map(carriers.map((c) => [c.id, c.accountId]))
+}
+
+/** What `:w` sends of the carriers: those wanted otherwise than saved. */
+export function carrierChanges(
+  wants: Map<string, string | null>,
+  carriers: Array<InvoiceCarrier>,
+): Map<string, string | null> {
+  const out = new Map<string, string | null>()
+  for (const c of carriers) {
+    const want = wants.get(c.id)
+    if (want !== undefined && want !== c.accountId) out.set(c.id, want)
+  }
+  return out
+}
+
+/**
+ * After `:carrier`: lines of that carrier whose account is still the guess
+ * take the carrier's account as their guess (the server guesses so from
+ * then on, ADR-211).
+ */
+export function withCarrierAccount(
+  lines: Array<InvoiceLine>,
+  carrierId: string,
+  accountId: string | null,
+): Array<InvoiceLine> {
+  return lines.map((l) =>
+    l.base.carrierId === carrierId &&
+    accountId !== null &&
+    l.accountId === l.base.guess.accountId &&
+    l.accountId !== accountId
+      ? { ...l, accountId }
+      : l,
+  )
+}
+
+/** `:carrier 帳戶`: the account by name, or none (`:carrier` alone). */
+export function carrierAccount(
+  text: string,
+  ctx: Pick<Context, 'accounts'>,
+): { accountId: string | null } | string {
+  const t = text.trim()
+  if (t === '') return { accountId: null }
+  const found = usableAccounts(ctx).find((a) => a.name === t)
+  if (!found) return `沒有叫「${t}」的帳戶`
+  return { accountId: found.id }
+}
+
+// ---------- the key to 發票存摺 (ADR-210)
+
+/** Days from one ISO day to another. */
+function daysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000)
+}
+
+/** A moment as the reader's 12/05 09:30. */
+export function shortMoment(iso: string): string {
+  const d = new Date(iso)
+  const two = (n: number) => String(n).padStart(2, '0')
+  return `${two(d.getMonth() + 1)}/${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`
+}
+
+/** The source in a sentence, and whether it needs the owner. */
+export function sourceText(
+  source: InvoiceSource,
+  now: Date,
+): [text: string, tone: 'info' | 'error'] {
+  switch (source.status) {
+    case 'none':
+      return ['還沒有連結發票存摺', 'info']
+    case 'invalid':
+      return ['發票存摺不再接受這把金鑰，請到設定換一把', 'error']
+    case 'expired':
+      return [
+        `金鑰已在 ${source.expiresOn ?? ''} 到期，請到設定換一把`,
+        'error',
+      ]
+  }
+  const parts = [`已連結發票存摺（金鑰 …${source.keyHint}）`]
+  let tone: 'info' | 'error' = 'info'
+  if (source.expiresOn) {
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    const left = daysBetween(today, source.expiresOn)
+    parts.push(left <= 7 ? `${left} 天後到期` : `${source.expiresOn} 到期`)
+    if (left <= 7) tone = 'error'
+  }
+  if (source.syncedAt) parts.push(`${shortMoment(source.syncedAt)} 取得`)
+  else parts.push('還沒取得發票')
+  let text = parts.join('，')
+  if (source.error) {
+    text += `；上次失敗：${source.error}`
+    tone = 'error'
+  }
+  return [text, tone]
+}
+
+/** What a line's choice does, in a sentence (the phone's 採用建議). */
+export function choiceText(line: InvoiceLine, ctx: InvoiceContext): string {
+  if (line.on === NEW) {
+    const parts = [
+      line.payee || '（沒有收付款對象）',
+      ctx.accounts.get(line.accountId ?? '')?.name ?? '（選帳戶）',
+    ]
+    const category = ctx.categories.get(line.categoryId ?? '')?.path
+    if (category) parts.push(category)
+    return `新增交易：${parts.join(' · ')}`
+  }
+  const t = transactionOf(line, line.on)
+  if (t) return `記到 ${describeTransaction(t, ctx)}`
+  return line.dismissed ? '不記錄' : '還沒記錄'
+}
