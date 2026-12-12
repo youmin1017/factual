@@ -55,6 +55,7 @@ import {
   formatDate,
   fullDate,
   installmentPeriod,
+  invoiceNumbers,
   invoiceOf,
   isAdjustment,
   isBlankNew,
@@ -134,7 +135,7 @@ const widths: Record<Column, number> = {
   outflow: 112,
   inflow: 112,
   cleared: 52,
-  invoice: 108,
+  invoice: 120,
 }
 const BALANCE = 124
 /** A cell's padding on both sides (px-2). */
@@ -1810,7 +1811,7 @@ export function RegisterGrid({
       case 'invoice': {
         const number = normalizeInvoice(value)
         if (number === null)
-          return '發票號碼是兩個英文字母加八個數字，例如 XY12345678'
+          return '發票號碼是兩個英文字母加八個數字，例如 XY12345678；幾張就用空白分開'
         patch.invoice = number
         break
       }
@@ -4149,7 +4150,8 @@ function RowView({
             )}
           </span>
         )
-      case 'invoice':
+      case 'invoice': {
+        const numbers = invoiceNumbers(invoiceOf(row) ?? '')
         return (
           <span
             key={c}
@@ -4159,10 +4161,18 @@ function RowView({
               'font-mono text-xs text-muted-foreground',
               problem?.field === 'invoice' && 'text-destructive',
             )}
+            title={numbers.length > 1 ? numbers.join('\n') : undefined}
           >
-            <span className="truncate">{invoiceOf(row) ?? ''}</span>
+            {/* The count of the others never gives way to the first number. */}
+            <span className="truncate">{numbers[0] ?? ''}</span>
+            {numbers.length > 1 && (
+              <span className="ml-1 shrink-0 text-kraft">
+                +{numbers.length - 1}
+              </span>
+            )}
           </span>
         )
+      }
     }
   }
 

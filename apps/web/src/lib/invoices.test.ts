@@ -3,30 +3,37 @@ import {
   NEW,
   accept,
   actionOf,
+  brandChoices,
+  brandParts,
   carrierAccount,
   carrierChanges,
   carrierWants,
   choiceText,
+  companyTitle,
+  defaultItemsNote,
   inShow,
   invoiceBatch,
   invoiceCellText,
   invoiceLines,
   invoiceProblem,
+  isBrandGuess,
   isChanged,
   isShown,
   mergeSaved,
   parsePeriod,
   parseShow,
+  patchBrand,
   patchPart,
   periodText,
   pickTransaction,
   registerLink,
-  sellerText,
   shiftPeriod,
   sourceText,
   statusText,
   takeBack,
+  togetherIds,
   toggleDismiss,
+  toggleItemsNote,
   transactionOptions,
   withCarrierAccount,
 } from './invoices.ts'
@@ -81,11 +88,25 @@ const ctx: InvoiceContext = {
   carriers: new Map([
     [
       'car-phone',
-      { id: 'car-phone', type: '3J0002', name: '', accountId: null },
+      {
+        id: 'car-phone',
+        type: '3J0002',
+        name: '',
+        accountId: null as string | null,
+        invoices: 3,
+        lastDate: '2026-11-05' as string | null,
+      },
     ],
     [
       'car-store',
-      { id: 'car-store', type: 'EK0002', name: '會員卡', accountId: null },
+      {
+        id: 'car-store',
+        type: 'EK0002',
+        name: '會員卡',
+        accountId: null,
+        invoices: 0,
+        lastDate: null,
+      },
     ],
   ]),
 }
@@ -97,6 +118,7 @@ const tx = (id: string, date: string, payee: string, account = card) => ({
   accountId: account,
   note: '',
   paid: 80,
+  numbers: [] as Array<string>,
   score: 0,
 })
 
@@ -121,7 +143,10 @@ function invoice(over: Partial<Invoice>): Invoice {
     transaction: null,
     elsewhere: null,
     suggestion: null,
+    together: [],
     candidates: [],
+    brand: '大大',
+    brands: [],
     guess: {
       payee: '大大',
       accountId: card,
@@ -168,13 +193,37 @@ assert.equal(statusText(suggested), '有相符交易')
 assert.equal(statusText(recorded), '已記錄')
 assert.equal(statusText(elsewhere), '記在公司帳')
 
-// Cells: the shop by its name before 有限公司, items with quantities, the
-// suggestion in 交易, guesses in the new transaction's parts.
+// Cells: the brand, and the company when it says otherwise; items with
+// quantities, the suggestion in 交易, guesses in the new transaction's parts.
 const cell = (l: InvoiceLine, c: Parameters<typeof invoiceCellText>[1]) =>
   invoiceCellText(l, c, ctx)
 assert.equal(cell(unrecorded, 'date'), '11/05')
-assert.equal(cell(unrecorded, 'seller'), '大大')
-assert.equal(sellerText(invoice({ sellerBrand: '大大超市' })), '大大超市')
+assert.equal(cell(unrecorded, 'brand'), '大大', 'the company is the brand')
+const [branded] = invoiceLines([
+  invoice({
+    id: 'inv-6',
+    sellerName: '澐怡商行',
+    brand: '果果迪',
+    brands: ['果果迪', '果果迪外送'],
+  }),
+])
+assert.deepEqual(brandParts(branded), { brand: '果果迪', company: '澐怡商行' })
+assert.equal(cell(branded, 'brand'), '果果迪 澐怡商行')
+assert.equal(isBrandGuess(branded), false, 'learned: not a guess')
+assert.equal(isBrandGuess(unrecorded), true)
+assert.equal(
+  companyTitle(unrecorded.base),
+  '大大股份有限公司信義分公司　統編 12345678',
+)
+assert.deepEqual(
+  brandChoices(branded, ['大大', '果果迪']).map((o) => [o.value, o.hint]),
+  [
+    ['果果迪', '這家公司'],
+    ['果果迪外送', '這家公司'],
+    ['大大', undefined],
+  ],
+  "the company's brands first, then the payees",
+)
 assert.equal(cell(unrecorded, 'items'), '牛奶 ×2、麵包')
 assert.equal(cell(unrecorded, 'amount'), '1,280')
 assert.equal(cell(unrecorded, 'carrier'), '手機條碼')
@@ -182,7 +231,7 @@ assert.equal(cell(suggested, 'transaction'), '11/05 大大超市 · 玉山卡')
 assert.equal(cell(unrecorded, 'account'), '玉山卡')
 assert.equal(cell(unrecorded, 'category'), '飲食')
 assert.equal(
-  cell(recorded, 'payee'),
+  cell(recorded, 'account'),
   '',
   'a recorded line has no new transaction',
 )
@@ -196,6 +245,8 @@ assert.deepEqual(actionOf(took), {
   invoiceId: 'inv-2',
   action: 'link',
   transactionId: 'tx-1',
+  payee: undefined,
+  itemsNote: true,
 })
 const made = accept(unrecorded) as InvoiceLine
 assert.equal(made.on, NEW)
@@ -206,7 +257,7 @@ assert.deepEqual(actionOf(made), {
   payee: '大大',
   accountId: card,
   categoryId: food,
-  note: '牛奶、麵包',
+  itemsNote: true,
 })
 assert.equal(typeof accept(recorded), 'string')
 assert.equal(
@@ -240,7 +291,7 @@ assert.deepEqual(
   [
     ['tx-1', '相符'],
     ['tx-2', undefined],
-    [NEW, '用右邊三欄'],
+    [NEW, '用帳戶、類別兩欄'],
     ['none', '忽略'],
   ],
 )
@@ -271,15 +322,86 @@ assert.equal(
   'string',
   'nor a system category',
 )
+assert.equal(typeof patchPart(recorded, 'account', '台新', ctx), 'string')
 assert.equal(
-  (patchPart(unrecorded, 'payee', ' 大大超市 ', ctx) as InvoiceLine).payee,
-  '大大超市',
-)
-assert.equal(typeof patchPart(recorded, 'payee', 'x', ctx), 'string')
-assert.equal(
-  (patchPart(off, 'payee', '小店', ctx) as InvoiceLine).on,
+  (patchPart(off, 'account', '台新', ctx) as InvoiceLine).on,
   NEW,
   'once its number is off it can be recorded anew',
+)
+
+// The brand (ADR-215): typed without changing what the line does; empty
+// is the server's again.
+const named = patchBrand(unrecorded, ' 大大超市 ') as InvoiceLine
+assert.equal(named.brand, '大大超市')
+assert.equal(named.on, null)
+assert.equal(statusText(named), '將改品牌')
+assert.equal(actionOf(named), null, 'not recorded: no action')
+assert.equal(isChanged(patchBrand(named, '') as InvoiceLine), false)
+assert.equal(typeof patchBrand(elsewhere, '小店'), 'string')
+assert.equal(typeof patchBrand(unrecorded, '店'.repeat(65)), 'string')
+// On a recorded line it renames the transaction's payee.
+const renamed = patchBrand(recorded, '大大超市信義') as InvoiceLine
+assert.deepEqual(actionOf(renamed), {
+  invoiceId: 'inv-3',
+  action: 'link',
+  transactionId: 'tx-9',
+  payee: '大大超市信義',
+  itemsNote: false,
+})
+// Linking sends the brand typed, or the server's for a transaction
+// without a payee; a payee of its own is kept.
+assert.equal(
+  (actionOf({ ...named, on: 'tx-1' }) as { payee?: string }).payee,
+  '大大超市',
+)
+assert.equal(
+  (actionOf({ ...suggested, on: 'tx-2' }) as { payee?: string }).payee,
+  '大大',
+)
+
+// 品項→備註 (ADR-218): ticked for a new transaction and for one linked
+// now whose note is empty; never for a line staying as it is.
+assert.equal(defaultItemsNote(made), true)
+assert.equal(defaultItemsNote(took), true)
+assert.equal(defaultItemsNote(recorded), false)
+const [noted] = invoiceLines([
+  invoice({
+    id: 'inv-7',
+    status: 'suggested',
+    suggestion: 'tx-3',
+    candidates: [{ ...tx('tx-3', '2026-11-05', '大大'), note: '早餐' }],
+  }),
+])
+const linked = accept(noted) as InvoiceLine
+assert.equal(defaultItemsNote(linked), false, "the owner's note is kept")
+assert.equal(cell(linked, 'itemsNote'), '')
+const asNote = toggleItemsNote(linked) as InvoiceLine
+assert.equal(asNote.itemsNote, true)
+assert.equal(cell(asNote, 'itemsNote'), '✓')
+assert.equal((actionOf(asNote) as { itemsNote?: boolean }).itemsNote, true)
+assert.equal(
+  (toggleItemsNote(asNote) as InvoiceLine).itemsNote,
+  null,
+  'back to the default',
+)
+assert.equal(
+  typeof toggleItemsNote(unrecorded),
+  'string',
+  'not on a transaction',
+)
+const rewrite = toggleItemsNote(recorded) as InvoiceLine
+assert.equal(statusText(rewrite), '將寫入品項')
+assert.deepEqual(actionOf(rewrite), {
+  invoiceId: 'inv-3',
+  action: 'link',
+  transactionId: 'tx-9',
+  payee: undefined,
+  itemsNote: true,
+})
+assert.equal(
+  typeof toggleItemsNote({ ...made, base: { ...made.base, items: [] } }),
+  'string',
+  'no items',
 )
 
 // What :w refuses: a new transaction without an account, or without a
@@ -298,17 +420,72 @@ assert.equal(
 )
 assert.equal(invoiceProblem(took, ctx), null)
 
-// The batch: one action per changed line, and the carriers' accounts.
+// The batch: one action per changed line, the brands of lines not
+// recorded now, and the carriers' accounts.
 assert.deepEqual(
-  invoiceBatch([unrecorded, took, gone], new Map([['car-store', bank]])),
+  invoiceBatch(
+    [unrecorded, took, gone, { ...named, id: 'inv-8' }, renamed],
+    new Map([['car-store', bank]]),
+  ),
   {
     actions: [
-      { invoiceId: 'inv-2', action: 'link', transactionId: 'tx-1' },
+      {
+        invoiceId: 'inv-2',
+        action: 'link',
+        transactionId: 'tx-1',
+        payee: undefined,
+        itemsNote: true,
+      },
       { invoiceId: 'inv-1', action: 'dismiss' },
+      {
+        invoiceId: 'inv-3',
+        action: 'link',
+        transactionId: 'tx-9',
+        payee: '大大超市信義',
+        itemsNote: false,
+      },
     ],
+    brands: [{ invoiceId: 'inv-8', payee: '大大超市' }],
     carriers: [{ carrierId: 'car-store', accountId: bank }],
   },
 )
+
+// Invoices suggested together (ADR-217): A takes the others too.
+const pair = invoiceLines([
+  invoice({
+    id: 'inv-a',
+    number: 'AB00000011',
+    status: 'suggested',
+    suggestion: 'tx-1',
+    together: ['AB00000012'],
+    candidates: [tx('tx-1', '2026-11-05', '優食')],
+  }),
+  invoice({
+    id: 'inv-b',
+    number: 'AB00000012',
+    status: 'suggested',
+    suggestion: 'tx-1',
+    together: ['AB00000011'],
+    candidates: [tx('tx-1', '2026-11-05', '優食')],
+  }),
+  invoice({ id: 'inv-c', number: 'AB00000013' }),
+])
+assert.deepEqual(togetherIds(pair, pair[0]), ['inv-b'])
+assert.deepEqual(togetherIds(pair, pair[2]), [])
+assert.equal(statusText(pair[0]), '2 張合計相符')
+assert.equal(transactionOptions(pair[0], ctx)[0].hint, '和 1 張合計相符')
+const [carrying] = invoiceLines([
+  invoice({
+    id: 'inv-d',
+    status: 'suggested',
+    suggestion: 'tx-4',
+    candidates: [
+      { ...tx('tx-4', '2026-11-05', '優食'), numbers: ['AB00000099'] },
+    ],
+  }),
+])
+assert.equal(transactionOptions(carrying, ctx)[0].hint, '加到這筆（已有 1 張）')
+assert.equal(statusText(accept(carrying) as InvoiceLine), '將加到交易')
 
 // :show keeps what is to do, and anything changed.
 assert.equal(isShown(unrecorded, 'todo'), true)
@@ -393,8 +570,8 @@ assert.equal(choiceText(gone, ctx), '不記錄')
 assert.match(choiceText(made, ctx), /^新增交易：/)
 
 // A dismissed line shows no new transaction's parts.
-assert.equal(cell(dismissed, 'payee'), '')
-assert.equal(cell(unrecorded, 'payee'), '大大')
+assert.equal(cell(dismissed, 'account'), '')
+assert.equal(cell(unrecorded, 'account'), '玉山卡')
 
 // Counts are of what is saved; a line changed is shown in every list.
 assert.equal(inShow(made.base, 'done'), false)

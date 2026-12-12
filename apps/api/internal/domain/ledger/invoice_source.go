@@ -23,15 +23,16 @@ import (
 )
 
 // Invoices from 發票存摺 (ADR-210): each user may save a key of their own,
-// with which the API fetches their invoices from the app's MCP server,
-// hourly in the background and on `:sync`. Nothing is recorded by it;
-// matching and recording are the owner's (invoices.go).
+// with which the API fetches their invoices from the app's MCP server a
+// period at a time (ADR-214): the current and the previous one in the
+// background when due, another when the 發票 page opens it, and the one
+// shown on `:sync`. Nothing is recorded by it; matching and recording are
+// the owner's (invoices.go).
 
 const (
-	// invoiceSyncEvery is how old a fetch is before the job fetches again.
+	// invoiceSyncEvery is how old an unsettled period's fetch is before it
+	// is due again.
 	invoiceSyncEvery = 12 * time.Hour
-	// invoiceFirstPeriods are fetched the first time: a year.
-	invoiceFirstPeriods = 6
 	// invoiceRemindDays before a key expires, its owner is told.
 	invoiceRemindDays = 7
 	// invoicesKind is the notifications' kind.
@@ -96,8 +97,9 @@ func (h *Handlers) SaveInvoiceSource(ctx context.Context, req api.SaveInvoiceSou
 		if err != nil {
 			return nil, err
 		}
-		// Fetched at once; a failure is kept on the source, which shows it.
-		if err := h.s.syncInvoices(ctx, user); err != nil {
+		// The current period is fetched at once; a failure is kept on the
+		// source, which shows it.
+		if err := h.s.syncInvoices(ctx, user, []string{invos.PeriodOf(h.s.now())}); err != nil {
 			slog.Warn("fetch invoices after saving a key", "user", user, "err", err)
 		}
 	}
@@ -115,9 +117,17 @@ func (h *Handlers) DeleteInvoiceSource(ctx context.Context, _ api.DeleteInvoiceS
 	return api.DeleteInvoiceSource204Response{}, nil
 }
 
-func (h *Handlers) SyncInvoices(ctx context.Context, _ api.SyncInvoicesRequestObject) (api.SyncInvoicesResponseObject, error) {
+func (h *Handlers) SyncInvoices(ctx context.Context, req api.SyncInvoicesRequestObject) (api.SyncInvoicesResponseObject, error) {
 	user := reqctx.Caller(ctx).UserID
-	switch err := h.s.syncInvoices(ctx, user); {
+	current := invos.PeriodOf(h.s.now())
+	period := current
+	if p := req.Params.Period; p != nil {
+		if !invos.ValidPeriod(*p) || *p > current {
+			return nil, apperr.BadRequest("invalid_period", "a period is the ROC year and an even month, as 11512, and not after the current one")
+		}
+		period = *p
+	}
+	switch err := h.s.syncInvoices(ctx, user, []string{period}); {
 	case errors.Is(err, errNoInvoiceSource):
 		return nil, apperr.New(http.StatusNotFound, "not_found", "no 發票存摺 key is saved")
 	case errors.Is(err, errInvoiceKeyInvalid):
@@ -189,9 +199,34 @@ type fetchedPeriod struct {
 	invoices []invos.Invoice
 }
 
-// syncInvoices fetches the user's recent periods and keeps them: the
-// current and the previous one, or the last six the first time.
-func (s *Service) syncInvoices(ctx context.Context, user uuid.UUID) error {
+// periodDue reports whether a period should be fetched (ADR-214): never
+// fetched, or not settled and last fetched invoiceSyncEvery ago; never one
+// after the current period. Periods compare as text (11512 < 11602).
+func periodDue(period string, fetched *time.Time, now time.Time) bool {
+	if period > invos.PeriodOf(now) {
+		return false
+	}
+	if fetched == nil {
+		return true
+	}
+	return !invos.Settled(period, *fetched) && now.Sub(*fetched) >= invoiceSyncEvery
+}
+
+// periodsFetched is when each of the user's periods was last fetched.
+func (s *Service) periodsFetched(ctx context.Context, user uuid.UUID, periods []string) (map[string]time.Time, error) {
+	rows, err := s.q.ListInvoicePeriods(ctx, db.ListInvoicePeriodsParams{UserID: user, Periods: periods})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]time.Time, len(rows))
+	for _, r := range rows {
+		out[r.Period] = r.FetchedAt
+	}
+	return out, nil
+}
+
+// syncInvoices fetches the user's periods given and keeps them.
+func (s *Service) syncInvoices(ctx context.Context, user uuid.UUID, periods []string) error {
 	src, err := s.q.GetInvoiceSource(ctx, user)
 	if isNoRows(err) {
 		return errNoInvoiceSource
@@ -209,11 +244,7 @@ func (s *Service) syncInvoices(ctx context.Context, user uuid.UUID) error {
 	if err != nil {
 		return fmt.Errorf("open the invoice key: %w", err)
 	}
-	n := 2
-	if !src.SyncedAt.Valid {
-		n = invoiceFirstPeriods
-	}
-	fetched, err := s.fetchInvoices(ctx, string(key), invos.Recent(s.now(), n))
+	fetched, err := s.fetchInvoices(ctx, string(key), periods)
 	if errors.Is(err, invos.ErrUnauthorized) {
 		changed, uerr := s.q.MarkInvoiceSourceRefused(ctx, db.MarkInvoiceSourceRefusedParams{UserID: user, Error: "發票存摺拒絕了這把金鑰"})
 		if uerr != nil {
@@ -230,13 +261,17 @@ func (s *Service) syncInvoices(ctx context.Context, user uuid.UUID) error {
 		}
 		return err
 	}
+	now := s.now()
 	err = s.inTx(ctx, func(q *db.Queries) error {
 		for _, p := range fetched {
 			if err := keepInvoices(ctx, q, user, p); err != nil {
 				return err
 			}
+			if err := q.MarkInvoicePeriodFetched(ctx, db.MarkInvoicePeriodFetchedParams{UserID: user, Period: p.period, At: now}); err != nil {
+				return err
+			}
 		}
-		return q.MarkInvoiceSourceSynced(ctx, db.MarkInvoiceSourceSyncedParams{UserID: user, At: s.now()})
+		return q.MarkInvoiceSourceSynced(ctx, db.MarkInvoiceSourceSyncedParams{UserID: user, At: now})
 	})
 	if err != nil {
 		return err
@@ -340,22 +375,40 @@ func (s *Service) RunInvoiceSync(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// SyncDueInvoices fetches for every working source not fetched in the
-// last 12 hours, and says for how many it did. One user's failure is kept
-// on their source and does not stop the others.
+// SyncDueInvoices fetches, for every working source, the current and the
+// previous period when they are due (ADR-214), and says for how many
+// users it did. One user's failure is kept on their source and does not
+// stop the others.
 func (s *Service) SyncDueInvoices(ctx context.Context) (int, error) {
-	users, err := s.q.ListInvoiceSourcesDue(ctx, db.ListInvoiceSourcesDueParams{
-		Today: s.today(), Before: s.now().Add(-invoiceSyncEvery),
-	})
+	users, err := s.q.ListInvoiceSourcesWorking(ctx, s.today())
 	if err != nil {
 		return 0, err
 	}
+	now := s.now()
+	recent := []string{invos.PeriodOf(now), invos.Shift(invos.PeriodOf(now), -1)}
 	n := 0
 	for _, u := range users {
 		if ctx.Err() != nil {
 			return n, ctx.Err()
 		}
-		if err := s.syncInvoices(ctx, u); err != nil {
+		fetched, err := s.periodsFetched(ctx, u, recent)
+		if err != nil {
+			return n, err
+		}
+		var due []string
+		for _, p := range recent {
+			var at *time.Time
+			if t, ok := fetched[p]; ok {
+				at = &t
+			}
+			if periodDue(p, at, now) {
+				due = append(due, p)
+			}
+		}
+		if len(due) == 0 {
+			continue
+		}
+		if err := s.syncInvoices(ctx, u, due); err != nil {
 			slog.Warn("fetch a user's invoices", "user", u, "err", err)
 			continue
 		}

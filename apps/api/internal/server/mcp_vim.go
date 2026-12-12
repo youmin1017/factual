@@ -25,7 +25,7 @@ const vimSyntax = `The configuration is a vimrc the web app reads, one command a
 	`nmap, vmap, imap and map are read the same, since no mapping remaps its right-hand side. <silent>, <buffer>, <nowait> and <unique> are accepted and change nothing. ` +
 	`Keys as Vim writes them: j, :, <CR>, <Esc>, <Tab>, <S-Tab>, <BS>, <Space>, <C-d> (Ctrl), <M-j> (Alt), <Up>, <F5>, <Leader>. ` +
 	`let mapleader = "," sets <Leader> (one character; "\<Space>" for the space bar). set timeoutlen=500 is how long a partly typed mapping waits, 100 to 5000 ms (1000 when not set). ` +
-	`autocmd FileType <panes> <mapping> limits a mapping to some panes, comma separated: sidebar, register (an account's transactions), split (a transaction's split lines), budget, schedules, goals, friends (a friend's or group's expenses), accounts, providers, users, connector, invoices, main (the 分帳 page and other lists). ` +
+	`autocmd FileType <panes> <mapping> limits a mapping to some panes, comma separated: sidebar, register (an account's transactions), split (a transaction's split lines), budget, schedules, goals, friends (a friend's or group's expenses), accounts, providers, users, connector, invoices, carriers (the 發票 page's carriers), main (the 分帳 page and other lists). ` +
 	`Nothing else is read (no set options but timeoutlen, no functions, no :command). ` +
 	`Examples: inoremap jk <Esc> / nnoremap H 0 / nnoremap <Leader>w :w<CR> / autocmd FileType sidebar nnoremap l <CR>.`
 

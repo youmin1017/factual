@@ -22,11 +22,33 @@ func (h *Handlers) ListPayees(ctx context.Context, req api.ListPayeesRequestObje
 	if err != nil {
 		return nil, err
 	}
+	sellers, err := h.s.q.ListPayeeSellers(ctx, req.BudgetId)
+	if err != nil {
+		return nil, err
+	}
+	of := map[uuid.UUID][]api.PayeeSeller{}
+	for _, s := range sellers {
+		of[s.PayeeID] = append(of[s.PayeeID], api.PayeeSeller{TaxId: s.SellerTaxID, Name: s.SellerName})
+	}
 	out := make(api.ListPayees200JSONResponse, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, payeeOut(db.GetPayeeRow(r)))
+		p := payeeOut(db.GetPayeeRow(r))
+		p.Sellers = orEmpty(of[r.ID])
+		out = append(out, p)
 	}
 	return out, nil
+}
+
+// ForgetPayeeSeller forgets that a company's invoices are the payee (ADR-215).
+func (h *Handlers) ForgetPayeeSeller(ctx context.Context, req api.ForgetPayeeSellerRequestObject) (api.ForgetPayeeSellerResponseObject, error) {
+	n, err := h.s.q.ForgetPayeeSeller(ctx, db.ForgetPayeeSellerParams{BudgetID: req.BudgetId, PayeeID: req.PayeeId, SellerTaxID: req.TaxId})
+	if err != nil {
+		return nil, err
+	}
+	if n == 0 {
+		return nil, notFound("payee's company")
+	}
+	return api.ForgetPayeeSeller204Response{}, nil
 }
 
 func (h *Handlers) RenamePayee(ctx context.Context, req api.RenamePayeeRequestObject) (api.RenamePayeeResponseObject, error) {
@@ -110,6 +132,11 @@ func (h *Handlers) DeletePayee(ctx context.Context, req api.DeletePayeeRequestOb
 	return api.DeletePayee204Response{}, nil
 }
 
+// payeeOut is a payee; the companies learned for it are the list's
+// (ListPayees), empty elsewhere.
 func payeeOut(p db.GetPayeeRow) api.Payee {
-	return api.Payee{Id: p.ID, Name: p.Name, LastCategoryId: idPtr(p.LastCategoryID), TransactionCount: p.TransactionCount}
+	return api.Payee{
+		Id: p.ID, Name: p.Name, LastCategoryId: idPtr(p.LastCategoryID), TransactionCount: p.TransactionCount,
+		Sellers: []api.PayeeSeller{},
+	}
 }

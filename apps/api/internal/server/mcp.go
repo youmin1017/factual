@@ -111,6 +111,15 @@ type toolError struct{ message string }
 
 func (t toolError) Error() string { return t.message }
 
+// batchProblems is a batch's refusal (422) as the tool's error, keeping its
+// problems for a tool that names their lines better (record_invoices).
+type batchProblems struct {
+	toolError
+	problems []api.BatchProblem
+}
+
+func (b batchProblems) Unwrap() error { return b.toolError }
+
 // get answers GET BaseURL+path (with query) into out, through every
 // middleware the pages' requests pass.
 func (m *mcpCaller) get(ctx context.Context, path string, query url.Values, out any) error {
@@ -163,7 +172,7 @@ func (m *mcpCaller) call(ctx context.Context, method, path string, query url.Val
 				}
 				lines = append(lines, line+")")
 			}
-			return toolError{"nothing was saved: " + strings.Join(lines, "; ")}
+			return batchProblems{toolError{"nothing was saved: " + strings.Join(lines, "; ")}, b.Errors}
 		}
 	}
 	var e api.Error
@@ -318,7 +327,7 @@ func newMCPServer(m *mcpCaller, cache *mcp.SchemaCache, write bool) *mcp.Server 
 		answer(m.categories))
 
 	mcp.AddTool(srv, tool("get_register", "Transactions",
-		"Transactions of one account or of all, newest first, each with its date, payee, note, e-invoice number (invoiceNumber, when it has one) and entries (account, category path, amount, cleared state). Filter by dates, category and payee to see what was spent where."),
+		"Transactions of one account or of all, newest first, each with its date, payee, note, e-invoice numbers (invoiceNumbers, when it has any) and entries (account, category path, amount, cleared state). Filter by dates, category and payee to see what was spent where."),
 		answer(m.register))
 
 	mcp.AddTool(srv, tool("list_schedules", "Schedules",
@@ -379,7 +388,7 @@ func newMCPServer(m *mcpCaller, cache *mcp.SchemaCache, write bool) *mcp.Server 
 		"The shared expenses with one friend or in one group, newest first: who paid, how it was divided and the caller's side."),
 		answer(m.expenses))
 
-	addInvoiceTools(srv, m, tool)
+	addInvoiceTools(srv, m, tool, write)
 	addVimTools(srv, m, write)
 	if write {
 		addWriteTools(srv, m)
@@ -572,8 +581,8 @@ type transactionOut struct {
 	Entries     []entryOut `json:"entries"`
 	NeedsReview bool       `json:"needsReview,omitempty"`
 	Opening     bool       `json:"openingBalance,omitempty"`
-	// The e-invoice it paid for (ADR-209).
-	InvoiceNumber string `json:"invoiceNumber,omitempty"`
+	// The e-invoices it paid for (ADR-209, ADR-217).
+	InvoiceNumbers []string `json:"invoiceNumbers,omitempty"`
 }
 
 func (m *mcpCaller) register(ctx context.Context, in registerIn) (any, error) {
@@ -633,9 +642,7 @@ func (m *mcpCaller) register(ctx context.Context, in registerIn) (any, error) {
 			continue
 		}
 		tx := transactionOut{ID: t.Id, Date: date, Note: t.Note, NeedsReview: t.NeedsReview, Opening: t.IsOpening}
-		if t.InvoiceNumber != nil {
-			tx.InvoiceNumber = *t.InvoiceNumber
-		}
+		tx.InvoiceNumbers = t.InvoiceNumbers
 		if t.PayeeName != nil {
 			tx.Payee = *t.PayeeName
 		}

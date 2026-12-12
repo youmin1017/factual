@@ -80,7 +80,7 @@ function KeyForm({ source }: { source: InvoiceSource }) {
       if (error) return toast.error(apiErrorMessage(error))
       setKey('')
       await changed()
-      toast.success(typed ? '已連結發票存摺，發票取得中' : '已儲存')
+      toast.success(typed ? '已連結發票存摺，取得了這一期的發票' : '已儲存')
     } catch {
       toast.error('無法連線至伺服器')
     } finally {
@@ -91,10 +91,10 @@ function KeyForm({ source }: { source: InvoiceSource }) {
   async function sync() {
     setBusy(true)
     try {
-      const { data, error } = await api.POST('/invoice-source/sync')
+      const { data, error } = await api.POST('/invoice-source/sync', {})
       if (error) return toast.error(apiErrorMessage(error))
       await changed()
-      toast.success(`已取得，共 ${data.invoices} 張發票`)
+      toast.success(`已取得這一期，你共有 ${data.invoices} 張發票`)
     } catch {
       toast.error('無法連線至伺服器')
     } finally {
@@ -122,7 +122,7 @@ function KeyForm({ source }: { source: InvoiceSource }) {
     <>
       <Section
         title="發票存摺"
-        description="在發票存摺 App 申請一把 MCP 金鑰（inv_ 開頭，可以選 30、90 或 180 天）貼在這裡：Factual 會每天兩次取得你載具上的電子發票，到帳本的「發票」頁和交易比對。金鑰只用來讀發票，加密保存，不會再顯示。"
+        description="在發票存摺 App 申請一把 MCP 金鑰（inv_ 開頭，可以選 30、90 或 180 天）貼在這裡：Factual 會在背景取得這一期（和還沒結清的上一期）載具上的電子發票，其他期在帳本的「發票」頁打開時才取得，到那裡和交易比對。金鑰只用來讀發票，加密保存，不會再顯示。"
       >
         <form onSubmit={save} className="max-w-md space-y-4">
           <p
@@ -184,7 +184,7 @@ function KeyForm({ source }: { source: InvoiceSource }) {
                 disabled={busy}
                 onClick={() => void sync()}
               >
-                立即取得
+                取得這一期
               </Button>
             )}
             {connected && (

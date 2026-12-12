@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
-import { EllipsisIcon, MergeIcon, SearchIcon } from 'lucide-react'
+import { EllipsisIcon, MergeIcon, SearchIcon, XIcon } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog, NameDialog } from '#/components/dialogs'
@@ -25,6 +25,7 @@ import { Input } from '#/components/ui/input'
 import { api } from '#/lib/api'
 import { apiErrorMessage } from '#/lib/apiError'
 import { categoriesQuery, payeesQuery } from '#/lib/budget'
+import { companyShort } from '#/lib/invoices'
 import { categoryRefs, matchScore } from '#/lib/register'
 import { cn } from '#/lib/utils'
 import type { Budget, Payee } from '#/lib/budget'
@@ -36,7 +37,20 @@ export const Route = createFileRoute('/_app/b/$budgetId/payees')({
 
 // Payees are created by typing a new name in the register (ADR-065); here
 // they are tidied up: renamed, merged when one shop has several spellings,
-// deleted when nothing uses them (ADR-069).
+// deleted when nothing uses them (ADR-069). A payee is also a brand: the
+// companies whose invoices it was learned for are listed under it and can
+// be forgotten (ADR-215).
+
+/** How well a payee matches the search: its name, a company's or a tax ID. */
+function payeeScore(query: string, p: Payee): number {
+  const q = query.trim()
+  let best = matchScore(q, p.name)
+  for (const s of p.sellers) {
+    if (/^\d+$/.test(q) && s.taxId.startsWith(q)) best = Math.max(best, 1)
+    best = Math.max(best, matchScore(q, s.name) - 1)
+  }
+  return best
+}
 
 function PayeesPage() {
   const { budget } = Route.useRouteContext()
@@ -64,7 +78,7 @@ function PayeesPage() {
   const all = payees.data ?? []
   const shown = query.trim()
     ? all
-        .map((p) => ({ p, score: matchScore(query, p.name) }))
+        .map((p) => ({ p, score: payeeScore(query, p) }))
         .filter((x) => x.score >= 0)
         .sort((a, b) => b.score - a.score)
         .map((x) => x.p)
@@ -94,6 +108,20 @@ function PayeesPage() {
     await invalidate()
   }
 
+  /** The company's invoices no longer suggest this payee (ADR-215). */
+  async function forget(payee: Payee, taxId: string, name: string) {
+    const { error } = await api.DELETE(
+      '/budgets/{budgetId}/payees/{payeeId}/sellers/{taxId}',
+      { params: { path: { budgetId: budget.id, payeeId: payee.id, taxId } } },
+    )
+    if (error) {
+      toast.error(apiErrorMessage(error))
+      return
+    }
+    toast.success(`「${companyShort(name)}」的發票不再猜「${payee.name}」`)
+    await invalidate()
+  }
+
   return (
     <div>
       <PageHeader title="收付款對象">
@@ -103,14 +131,14 @@ function PayeesPage() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜尋"
-            aria-label="搜尋收付款對象"
+            aria-label="搜尋收付款對象、公司或統編"
             className="pl-8"
           />
         </label>
       </PageHeader>
 
       <p className="mt-4 text-sm text-muted-foreground">
-        在明細輸入新的名稱就會建立。同一家店有幾種寫法時，勾選起來合併成一個；交易會一起移過去。
+        在明細輸入新的名稱就會建立。同一家店有幾種寫法時，勾選起來合併成一個；交易會一起移過去。名稱後面灰色的是發票上的公司：在發票頁的品牌欄設定，這家公司以後的發票就會猜這個名稱。
       </p>
 
       {/* Always there, so selecting does not move the list. */}
@@ -179,7 +207,28 @@ function PayeesPage() {
                     aria-label={`選取「${p.name}」`}
                   />
                 )}
-                <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                <span className="flex min-w-0 flex-1 items-center gap-2">
+                  <span className="truncate">{p.name}</span>
+                  {p.sellers.map((s) => (
+                    <span
+                      key={s.taxId}
+                      title={`${s.name}　統編 ${s.taxId}`}
+                      className="inline-flex max-w-40 shrink-0 items-center gap-0.5 rounded-full border border-rule px-2 py-0.5 text-xs text-muted-foreground"
+                    >
+                      <span className="truncate">{companyShort(s.name)}</span>
+                      {canEdit && (
+                        <button
+                          type="button"
+                          aria-label={`「${companyShort(s.name)}」不再對應「${p.name}」`}
+                          className="-mr-1 rounded-full p-0.5 hover:bg-accent hover:text-foreground"
+                          onClick={() => void forget(p, s.taxId, s.name)}
+                        >
+                          <XIcon className="size-3" />
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </span>
                 <span className="hidden w-48 truncate text-muted-foreground sm:block">
                   {last ?? ''}
                 </span>

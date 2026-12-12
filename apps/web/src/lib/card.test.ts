@@ -25,6 +25,7 @@ const tx = (
   note: '',
   needsReview: false,
   isOpening: false,
+  invoiceNumbers: [],
   entries: [
     {
       id: `${id}-e`,

@@ -3,11 +3,14 @@ package ledger
 import (
 	"cmp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+
+	"factual/apps/api/internal/invos"
 )
 
 // Matching invoices to transactions (ADR-211), pure: what the page shows
@@ -20,6 +23,10 @@ const matchWindow = 3
 // suggestAt is the score a pair needs to be suggested: the same day, or a
 // day apart with the payee's name, or anything with the learned payee.
 const suggestAt = 2
+
+// comboSpan is how close in time invoices suggested together on one
+// payment were issued (ADR-217: a delivery app's food and fee).
+const comboSpan = 60 * time.Minute
 
 // Invoice statuses.
 const (
@@ -40,7 +47,7 @@ type matchInvoice struct {
 	name      string
 	brand     string
 	carrier   uuid.NullUUID
-	items     []string
+	items     []invos.Item
 	dismissed bool
 }
 
@@ -53,6 +60,10 @@ type matchTx struct {
 	account uuid.UUID
 	note    string
 	paid    int64
+	// numbers are the invoices it carries (ADR-217).
+	numbers []string
+	// left is what its invoices do not explain of what it paid.
+	left int64
 }
 
 type scoredTx struct {
@@ -67,10 +78,12 @@ type matchInput struct {
 	recorded map[string]matchTx
 	// elsewhere is the caller's other budget that has a number.
 	elsewhere map[string]string
-	// purchases are the budget's purchases without a number around the period.
+	// purchases are the budget's purchases around the period with something
+	// left to explain (left > 0).
 	purchases []matchTx
-	// sellerPayee is the payee learned for a seller's tax ID.
-	sellerPayee map[string]uuid.UUID
+	// sellerPayees are the payees learned for a seller's tax ID, the latest
+	// first (ADR-215).
+	sellerPayees map[string][]uuid.UUID
 	// payees are the budget's payees' names, and the other way round.
 	payees    map[uuid.UUID]string
 	payeeByID map[string]uuid.UUID
@@ -93,8 +106,13 @@ type matchResult struct {
 	transaction *matchTx
 	elsewhere   string
 	suggestion  uuid.NullUUID
-	candidates  []scoredTx
-	guess       matchGuess
+	// together are the other invoices suggested on the same transaction.
+	together   []string
+	candidates []scoredTx
+	// brand is what the budget calls the seller, brands what it was recorded as.
+	brand  string
+	brands []string
+	guess  matchGuess
 }
 
 // matchInvoices works out each invoice's status, candidates and guess, in
@@ -124,7 +142,7 @@ func matchInvoices(in matchInput) []matchResult {
 		}
 		for j, tx := range in.purchases {
 			days := daysApart(inv.day, tx.day)
-			if tx.paid != inv.amount || days > matchWindow {
+			if tx.left != inv.amount || days > matchWindow {
 				continue
 			}
 			score := scoreMatch(in, inv, tx, days)
@@ -157,21 +175,116 @@ func matchInvoices(in matchInput) []matchResult {
 			r.suggestion = uuid.NullUUID{UUID: in.purchases[p.tx].id, Valid: true}
 		}
 	}
+	matchCombos(in, out, invoiceTaken, txTaken)
 	for i, inv := range in.invoices {
-		if s := out[i].status; s == invoiceUnrecorded || s == invoiceDismissed {
-			out[i].guess = guessTransaction(in, inv)
+		r := &out[i]
+		r.guess = guessTransaction(in, inv)
+		r.brand = r.guess.payee
+		if r.transaction != nil && r.transaction.payee != "" {
+			r.brand = r.transaction.payee
+		}
+		for _, id := range in.sellerPayees[inv.taxID] {
+			if name := in.payees[id]; name != "" && inv.taxID != "" {
+				r.brands = append(r.brands, name)
+			}
 		}
 	}
 	return out
 }
 
+// matchCombos suggests invoices left without a suggestion together on a
+// purchase: two or three issued within comboSpan whose amounts add up to
+// what is left of it (ADR-217), best score first.
+func matchCombos(in matchInput, out []matchResult, invoiceTaken, txTaken map[int]bool) {
+	var free []int
+	for i := range in.invoices {
+		if out[i].status == invoiceUnrecorded && !invoiceTaken[i] {
+			free = append(free, i)
+		}
+	}
+	if len(free) < 2 {
+		return
+	}
+	slices.SortStableFunc(free, func(a, b int) int {
+		return cmp.Or(in.invoices[a].issuedAt.Compare(in.invoices[b].issuedAt), strings.Compare(in.invoices[a].number, in.invoices[b].number))
+	})
+	type combo struct {
+		tx      int
+		members []int
+		score   int
+	}
+	var combos []combo
+	// groups lists the sets of two or three free invoices within comboSpan.
+	var groups [][]int
+	for a := range free {
+		for b := a + 1; b < len(free) && in.invoices[free[b]].issuedAt.Sub(in.invoices[free[a]].issuedAt) <= comboSpan; b++ {
+			groups = append(groups, []int{free[a], free[b]})
+			for c := b + 1; c < len(free) && in.invoices[free[c]].issuedAt.Sub(in.invoices[free[a]].issuedAt) <= comboSpan; c++ {
+				groups = append(groups, []int{free[a], free[b], free[c]})
+			}
+		}
+	}
+	for j, tx := range in.purchases {
+		if txTaken[j] {
+			continue
+		}
+		for _, g := range groups {
+			var sum int64
+			score, ok := 0, true
+			for _, i := range g {
+				inv := in.invoices[i]
+				days := daysApart(inv.day, tx.day)
+				if days > matchWindow {
+					ok = false
+					break
+				}
+				sum += inv.amount
+				score += scoreMatch(in, inv, tx, days)
+			}
+			if ok && sum == tx.left && score >= suggestAt*len(g) {
+				combos = append(combos, combo{tx: j, members: g, score: score / len(g)})
+			}
+		}
+	}
+	slices.SortStableFunc(combos, func(a, b combo) int {
+		return cmp.Or(b.score-a.score, len(a.members)-len(b.members),
+			in.purchases[a.tx].day.Compare(in.purchases[b.tx].day),
+			strings.Compare(in.invoices[a.members[0]].number, in.invoices[b.members[0]].number))
+	})
+	for _, c := range combos {
+		if txTaken[c.tx] || slices.ContainsFunc(c.members, func(i int) bool { return invoiceTaken[i] }) {
+			continue
+		}
+		txTaken[c.tx] = true
+		tx := in.purchases[c.tx]
+		for _, i := range c.members {
+			invoiceTaken[i] = true
+			r := &out[i]
+			r.status = invoiceSuggested
+			r.suggestion = uuid.NullUUID{UUID: tx.id, Valid: true}
+			for _, k := range c.members {
+				if k != i {
+					r.together = append(r.together, in.invoices[k].number)
+				}
+			}
+			if !slices.ContainsFunc(r.candidates, func(s scoredTx) bool { return s.id == tx.id }) {
+				r.candidates = append([]scoredTx{{matchTx: tx, score: c.score}}, r.candidates...)
+			}
+		}
+	}
+}
+
 // scoreMatch is how well a purchase days apart fits an invoice.
 func scoreMatch(in matchInput, inv matchInvoice, tx matchTx, days int) int {
 	score := matchWindow + 1 - days
-	if learned, ok := in.sellerPayee[inv.taxID]; ok && inv.taxID != "" && tx.payeeID.Valid && tx.payeeID.UUID == learned {
+	if inv.taxID != "" && tx.payeeID.Valid && slices.Contains(in.sellerPayees[inv.taxID], tx.payeeID.UUID) {
 		score += 4
 	}
 	if namesMeet(tx.payee, inv.brand) || namesMeet(tx.payee, sellerShortName(inv.name)) {
+		score += 2
+	}
+	// Paid from the account its carrier pays from (ADR-216).
+	if inv.carrier.Valid && in.carrierAccount[inv.carrier.UUID] == tx.account && tx.account != uuid.Nil {
 		score += 2
 	}
 	return score
@@ -202,12 +315,14 @@ func sellerShortName(name string) string {
 	return name
 }
 
-// guessTransaction is what a new transaction for the invoice would be.
+// guessTransaction is what a new transaction for the invoice would be: its
+// payee is the one the seller was last recorded as, else its brand, else
+// its short name (ADR-215).
 func guessTransaction(in matchInput, inv matchInvoice) matchGuess {
 	var g matchGuess
 	payeeID := uuid.NullUUID{}
-	if id, ok := in.sellerPayee[inv.taxID]; ok && inv.taxID != "" {
-		g.payee, payeeID = in.payees[id], uuid.NullUUID{UUID: id, Valid: true}
+	if learned := in.sellerPayees[inv.taxID]; len(learned) > 0 && inv.taxID != "" {
+		g.payee, payeeID = in.payees[learned[0]], uuid.NullUUID{UUID: learned[0], Valid: true}
 	}
 	if g.payee == "" {
 		g.payee = strings.TrimSpace(inv.brand)
@@ -231,22 +346,34 @@ func guessTransaction(in matchInput, inv matchInvoice) matchGuess {
 			g.category = uuid.NullUUID{UUID: c, Valid: true}
 		}
 	}
-	g.note = itemsNote(inv.items)
+	g.note = itemsNote([][]invos.Item{inv.items})
 	return g
 }
 
 // noteItems is how long a note made of items gets.
-const noteItems = 60
+const noteItems = 100
 
-// itemsNote lists an invoice's items as a note.
-func itemsNote(items []string) string {
-	var names []string
-	for _, it := range items {
-		if it = strings.TrimSpace(it); it != "" {
-			names = append(names, it)
+// itemsNote lists invoices' items as a note (ADR-218): names, ×quantity
+// when not one, an invoice's items separated by 、 and invoices by ；.
+func itemsNote(invoices [][]invos.Item) string {
+	var parts []string
+	for _, items := range invoices {
+		var names []string
+		for _, it := range items {
+			name := strings.TrimSpace(it.Name)
+			if name == "" {
+				continue
+			}
+			if it.Quantity != 1 && it.Quantity > 0 {
+				name += " ×" + strconv.FormatFloat(it.Quantity, 'f', -1, 64)
+			}
+			names = append(names, name)
+		}
+		if len(names) > 0 {
+			parts = append(parts, strings.Join(names, "、"))
 		}
 	}
-	note := strings.Join(names, "、")
+	note := strings.Join(parts, "；")
 	if utf8.RuneCountInString(note) > noteItems {
 		note = string([]rune(note)[:noteItems-1]) + "…"
 	}
