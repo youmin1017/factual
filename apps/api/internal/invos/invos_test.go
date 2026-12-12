@@ -149,8 +149,23 @@ func TestPeriods(t *testing.T) {
 	if !ok || from != time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) || to != time.Date(2026, 2, 28, 0, 0, 0, 0, time.UTC) {
 		t.Errorf("Span(11502) = %v %v %v", from, to, ok)
 	}
-	if got := invos.Recent(taipei(2026, 3, 5, 12), 3); fmt.Sprint(got) != "[11504 11502 11412]" {
-		t.Errorf("Recent = %v", got)
+	// 11512 ends on 12/31; three days later, in Taipei, it is settled.
+	for _, c := range []struct {
+		at   time.Time
+		want bool
+	}{
+		{taipei(2026, 12, 20, 12), false},
+		{taipei(2027, 1, 3, 23), false},
+		{taipei(2027, 1, 4, 0), true},
+		{time.Date(2027, 1, 3, 16, 0, 0, 0, time.UTC), true}, // 01/04 00:00 in Taipei
+		{taipei(2027, 6, 1, 0), true},
+	} {
+		if got := invos.Settled("11512", c.at); got != c.want {
+			t.Errorf("Settled(11512, %v) = %v", c.at, got)
+		}
+	}
+	if invos.Settled("11513", taipei(2030, 1, 1, 0)) {
+		t.Error("no period is settled")
 	}
 	for _, p := range []string{"11501", "1150", "abcde", "11514"} {
 		if invos.ValidPeriod(p) {

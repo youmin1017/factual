@@ -29,9 +29,9 @@ func TestMCPInvoiceNumbers(t *testing.T) {
 		Transactions []transactionOut `json:"transactions"`
 	}
 	call(t, s, "add_transactions", map[string]any{"transactions": []map[string]any{
-		{"account": "玉山卡", "date": "2026-11-18", "amount": -58, "payee": "全聯", "category": "飲食", "invoiceNumber": "xy87654321"},
+		{"account": "玉山卡", "date": "2026-11-18", "amount": -58, "payee": "全聯", "category": "飲食", "invoiceNumbers": []string{"xy87654321"}},
 	}}, &added)
-	if len(added.Transactions) != 1 || added.Transactions[0].InvoiceNumber != "XY87654321" {
+	if len(added.Transactions) != 1 || strings.Join(added.Transactions[0].InvoiceNumbers, " ") != "XY87654321" {
 		t.Fatalf("added = %+v", added)
 	}
 	id := added.Transactions[0].ID
@@ -44,28 +44,31 @@ func TestMCPInvoiceNumbers(t *testing.T) {
 		Transactions []transactionOut `json:"transactions"`
 	}
 	call(t, s, "get_register", map[string]any{"account": "玉山卡"}, &reg)
-	if len(reg.Transactions) == 0 || reg.Transactions[0].InvoiceNumber != "XY87654321" {
+	if len(reg.Transactions) == 0 || strings.Join(reg.Transactions[0].InvoiceNumbers, " ") != "XY87654321" {
 		t.Fatalf("get_register = %+v", reg)
 	}
 	var updated struct {
 		Transaction transactionOut `json:"transaction"`
 	}
 	call(t, s, "update_transaction", map[string]any{"id": id.String(), "note": "豆漿"}, &updated)
-	if updated.Transaction.InvoiceNumber != "XY87654321" {
+	if strings.Join(updated.Transaction.InvoiceNumbers, " ") != "XY87654321" {
 		t.Fatalf("kept = %+v", updated.Transaction)
 	}
 	var cleared struct {
 		Transaction transactionOut `json:"transaction"`
 	}
-	call(t, s, "update_transaction", map[string]any{"id": id.String(), "invoiceNumber": ""}, &cleared)
-	if got := invoiceOf(t, register(t, admin, f.budget, f.card), id); got != "" || cleared.Transaction.InvoiceNumber != "" {
+	call(t, s, "update_transaction", map[string]any{"id": id.String(), "invoiceNumbers": []string{}}, &cleared)
+	if got := invoiceOf(t, register(t, admin, f.budget, f.card), id); got != "" || len(cleared.Transaction.InvoiceNumbers) != 0 {
 		t.Fatalf("taken off: %q, %+v", got, cleared.Transaction)
 	}
 
 	// A number on two transactions is refused, as the register refuses it.
-	call(t, s, "update_transaction", map[string]any{"id": id.String(), "invoiceNumber": "AB12345678"}, &updated)
+	call(t, s, "update_transaction", map[string]any{"id": id.String(), "invoiceNumbers": []string{"AB12345678", "AB12345679"}}, &updated)
+	if strings.Join(updated.Transaction.InvoiceNumbers, " ") != "AB12345678 AB12345679" {
+		t.Fatalf("two numbers = %+v", updated.Transaction)
+	}
 	text, isErr := callText(t, s, "add_transactions", map[string]any{"transactions": []map[string]any{
-		{"account": "玉山卡", "amount": -10, "category": "飲食", "invoiceNumber": "AB12345678"},
+		{"account": "玉山卡", "amount": -10, "category": "飲食", "invoiceNumbers": []string{"AB12345678"}},
 	}})
 	if !isErr || !strings.Contains(text, "invoice") {
 		t.Fatalf("taken: %q", text)
@@ -102,7 +105,7 @@ func TestMCPListInvoices(t *testing.T) {
 	groceries := uuid.New()
 	wantStatus(t, save(admin, f.budget, []api.TransactionInput{
 		{Id: groceries, Date: day(5), Payee: "大大超市", Entries: []api.EntryInput{entry(f.card.Id, &f.food.Id, -80)}},
-		{Id: uuid.New(), Date: day(3), Payee: "麵包店", InvoiceNumber: strp("AB00000003"), Entries: []api.EntryInput{entry(f.bank.Id, &f.food.Id, -120)}},
+		{Id: uuid.New(), Date: day(3), Payee: "麵包店", InvoiceNumbers: nums("AB00000003"), Entries: []api.EntryInput{entry(f.bank.Id, &f.food.Id, -120)}},
 	}), http.StatusOK)
 
 	call(t, s, "list_invoices", map[string]any{"period": "11512"}, &out)
@@ -124,12 +127,42 @@ func TestMCPListInvoices(t *testing.T) {
 		t.Fatalf("unrecorded = %+v", b)
 	}
 
-	// Claude records what is left as the tool says, and it is then recorded.
-	var ignored map[string]any
-	call(t, s, "update_transaction", map[string]any{"id": groceries.String(), "invoiceNumber": a.Number}, &ignored)
-	call(t, s, "add_transactions", map[string]any{"transactions": []map[string]any{
-		{"account": "玉山卡", "date": b.Date, "amount": -b.Amount, "payee": b.Guess.Payee, "category": "飲食", "invoiceNumber": b.Number},
-	}}, &ignored)
+	// Claude records what is left with record_invoices (ADR-219): the
+	// suggestion linked, a new transaction from the guess with its items as
+	// the note, and the carrier's account.
+	var recorded struct {
+		Recorded []invoiceRecordedOut `json:"recorded"`
+		Carriers int                  `json:"carriers"`
+	}
+	call(t, s, "record_invoices", map[string]any{
+		"invoices": []map[string]any{
+			{"number": a.Number, "action": "link", "transactionId": a.Suggestion.ID},
+			{"number": "ab00000002", "action": "create", "account": "玉山卡", "category": "飲食", "brand": "好吃"},
+		},
+		"carriers": []map[string]any{{"carrier": "手機條碼", "account": ""}},
+	}, &recorded)
+	if len(recorded.Recorded) != 2 || recorded.Recorded[0].Number != a.Number || recorded.Recorded[0].TransactionID != groceries.String() ||
+		recorded.Carriers != 1 {
+		t.Fatalf("record_invoices = %+v", recorded)
+	}
+	for _, tx := range register(t, admin, f.budget, f.card) {
+		if tx.Id == groceries && tx.Note != "牛奶 ×2、麵包" {
+			t.Errorf("the items went into the empty note: %q", tx.Note)
+		}
+		if strings.Join(tx.InvoiceNumbers, " ") == "AB00000002" && (tx.PayeeName == nil || *tx.PayeeName != "好吃" || tx.Entries[0].Amount != -45) {
+			t.Errorf("created = %+v", tx)
+		}
+	}
+	if text, isErr := callText(t, s, "record_invoices", map[string]any{
+		"invoices": []map[string]any{{"number": "AB00000009", "action": "dismiss"}},
+	}); !isErr || !strings.Contains(text, "not in period") {
+		t.Errorf("an invoice of another period: %s", text)
+	}
+	if text, isErr := callText(t, s, "record_invoices", map[string]any{
+		"invoices": []map[string]any{{"number": "AB00000002", "action": "link", "transactionId": uuid.NewString()}},
+	}); !isErr || !strings.Contains(text, "AB00000002: transaction not found") {
+		t.Errorf("a problem names its invoice: %s", text)
+	}
 	call(t, s, "list_invoices", map[string]any{"show": "recorded"}, &out)
 	if len(out.Invoices) != 3 || out.Counts["recorded"] != 3 {
 		t.Fatalf("recorded = %+v", out)

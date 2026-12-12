@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -9,18 +10,23 @@ import (
 	"factual/apps/api/internal/api"
 )
 
-// Integration tests of a transaction's invoice number (ADR-209).
+// Integration tests of a transaction's invoice numbers (ADR-209, ADR-217).
 
 func strp(s string) *string { return &s }
+
+// nums is a transaction's invoice numbers as the input takes them.
+func nums(numbers ...string) *[]string {
+	if numbers == nil {
+		numbers = []string{}
+	}
+	return &numbers
+}
 
 func invoiceOf(t *testing.T, txs []api.Transaction, id uuid.UUID) string {
 	t.Helper()
 	for _, tx := range txs {
 		if tx.Id == id {
-			if tx.InvoiceNumber == nil {
-				return ""
-			}
-			return *tx.InvoiceNumber
+			return strings.Join(tx.InvoiceNumbers, " ")
 		}
 	}
 	t.Fatalf("transaction %s not in the register", id)
@@ -34,7 +40,7 @@ func TestInvoiceNumbers(t *testing.T) {
 
 	lunch, coffee := uuid.New(), uuid.New()
 	rec := save(admin, f.budget, []api.TransactionInput{
-		{Id: lunch, Date: day(3), Payee: "鼎泰豐", InvoiceNumber: strp(" xy-1234 5678 "),
+		{Id: lunch, Date: day(3), Payee: "鼎泰豐", InvoiceNumbers: nums(" xy-1234 5678 "),
 			Entries: []api.EntryInput{entry(f.card.Id, &f.food.Id, -2400)}},
 		{Id: coffee, Date: day(3), Payee: "路易莎", Entries: []api.EntryInput{entry(f.card.Id, &f.food.Id, -80)}},
 	})
@@ -58,14 +64,14 @@ func TestInvoiceNumbers(t *testing.T) {
 
 	// A number is on one transaction of the budget; a malformed one is refused.
 	rec = save(admin, f.budget, []api.TransactionInput{
-		{Id: coffee, Date: day(3), Payee: "路易莎", InvoiceNumber: strp("XY12345678"),
+		{Id: coffee, Date: day(3), Payee: "路易莎", InvoiceNumbers: nums("XY12345678"),
 			Entries: []api.EntryInput{entry(f.card.Id, &f.food.Id, -80)}},
 	})
 	if p := wantProblems(t, rec)[coffee]; p.Code != "invoice_taken" || p.Field != "invoice" {
 		t.Fatalf("taken = %+v", p)
 	}
 	rec = save(admin, f.budget, []api.TransactionInput{
-		{Id: coffee, Date: day(3), Payee: "路易莎", InvoiceNumber: strp("XY1234"),
+		{Id: coffee, Date: day(3), Payee: "路易莎", InvoiceNumbers: nums("XY1234"),
 			Entries: []api.EntryInput{entry(f.card.Id, &f.food.Id, -80)}},
 	})
 	if p := wantProblems(t, rec)[coffee]; p.Code != "invalid_invoice" {
@@ -73,8 +79,8 @@ func TestInvoiceNumbers(t *testing.T) {
 	}
 	other := uuid.New()
 	rec = save(admin, f.budget, []api.TransactionInput{
-		{Id: coffee, Date: day(3), InvoiceNumber: strp("AB12345678"), Entries: []api.EntryInput{entry(f.card.Id, &f.food.Id, -80)}},
-		{Id: other, Date: day(3), InvoiceNumber: strp("AB12345678"), Entries: []api.EntryInput{entry(f.card.Id, &f.food.Id, -20)}},
+		{Id: coffee, Date: day(3), InvoiceNumbers: nums("AB12345678"), Entries: []api.EntryInput{entry(f.card.Id, &f.food.Id, -80)}},
+		{Id: other, Date: day(3), InvoiceNumbers: nums("AB12345678"), Entries: []api.EntryInput{entry(f.card.Id, &f.food.Id, -20)}},
 	})
 	if p := wantProblems(t, rec)[other]; p.Code != "invoice_taken" {
 		t.Fatalf("twice in a batch = %+v", p)
@@ -82,8 +88,8 @@ func TestInvoiceNumbers(t *testing.T) {
 
 	// Moving a number in one batch: taken off one, put on the other.
 	rec = save(admin, f.budget, []api.TransactionInput{
-		{Id: lunch, Date: day(4), Payee: "鼎泰豐", InvoiceNumber: strp(""), Entries: []api.EntryInput{entry(f.card.Id, &f.food.Id, -2400)}},
-		{Id: coffee, Date: day(3), Payee: "路易莎", InvoiceNumber: strp("XY12345678"),
+		{Id: lunch, Date: day(4), Payee: "鼎泰豐", InvoiceNumbers: nums(), Entries: []api.EntryInput{entry(f.card.Id, &f.food.Id, -2400)}},
+		{Id: coffee, Date: day(3), Payee: "路易莎", InvoiceNumbers: nums("XY12345678"),
 			Entries: []api.EntryInput{entry(f.card.Id, &f.food.Id, -80)}},
 	})
 	wantStatus(t, rec, http.StatusOK)
@@ -94,11 +100,21 @@ func TestInvoiceNumbers(t *testing.T) {
 
 	// Deleting the holder frees the number in the same batch.
 	rec = save(admin, f.budget, []api.TransactionInput{
-		{Id: lunch, Date: day(4), Payee: "鼎泰豐", InvoiceNumber: strp("XY12345678"), Entries: []api.EntryInput{entry(f.card.Id, &f.food.Id, -2400)}},
+		{Id: lunch, Date: day(4), Payee: "鼎泰豐", InvoiceNumbers: nums("XY12345678"), Entries: []api.EntryInput{entry(f.card.Id, &f.food.Id, -2400)}},
 	}, coffee)
 	wantStatus(t, rec, http.StatusOK)
 	if got := invoiceOf(t, register(t, admin, f.budget, f.card), lunch); got != "XY12345678" {
 		t.Fatalf("freed by the delete: %q", got)
+	}
+
+	// Several numbers on one transaction (ADR-217), each once.
+	rec = save(admin, f.budget, []api.TransactionInput{
+		{Id: lunch, Date: day(4), Payee: "鼎泰豐", InvoiceNumbers: nums("XY12345678", "cd 00000002", "XY12345678"),
+			Entries: []api.EntryInput{entry(f.card.Id, &f.food.Id, -2400)}},
+	})
+	wantStatus(t, rec, http.StatusOK)
+	if got := invoiceOf(t, register(t, admin, f.budget, f.card), lunch); got != "CD00000002 XY12345678" {
+		t.Fatalf("several: %q", got)
 	}
 
 	// Another budget may hold the same number.
@@ -106,7 +122,7 @@ func TestInvoiceNumbers(t *testing.T) {
 	cash := createAccount(t, admin, other2, accountInput("現金", api.NewAccountKindCash, false, 0))
 	trip := uuid.New()
 	rec = save(admin, other2, []api.TransactionInput{
-		{Id: trip, Date: day(5), InvoiceNumber: strp("XY12345678"), Entries: []api.EntryInput{entry(cash.Id, nil, -100)}},
+		{Id: trip, Date: day(5), InvoiceNumbers: nums("XY12345678"), Entries: []api.EntryInput{entry(cash.Id, nil, -100)}},
 	})
 	wantStatus(t, rec, http.StatusOK)
 }

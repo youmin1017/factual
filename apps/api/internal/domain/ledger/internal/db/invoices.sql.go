@@ -27,21 +27,6 @@ func (q *Queries) ClearCarrierAccount(ctx context.Context, arg ClearCarrierAccou
 	return err
 }
 
-const clearInvoiceNumber = `-- name: ClearInvoiceNumber :exec
-update transactions set invoice_number = null, updated_at = now()
- where budget_id = $1 and invoice_number = $2
-`
-
-type ClearInvoiceNumberParams struct {
-	BudgetID      uuid.UUID
-	InvoiceNumber pgtype.Text
-}
-
-func (q *Queries) ClearInvoiceNumber(ctx context.Context, arg ClearInvoiceNumberParams) error {
-	_, err := q.db.Exec(ctx, clearInvoiceNumber, arg.BudgetID, arg.InvoiceNumber)
-	return err
-}
-
 const countInvoices = `-- name: CountInvoices :one
 select count(*)::bigint from invoices where user_id = $1
 `
@@ -99,6 +84,25 @@ func (q *Queries) DeleteInvoicesNotIn(ctx context.Context, arg DeleteInvoicesNot
 	return result.RowsAffected(), nil
 }
 
+const forgetPayeeSeller = `-- name: ForgetPayeeSeller :execrows
+delete from invoice_seller_payees
+ where budget_id = $1 and payee_id = $2 and seller_tax_id = $3
+`
+
+type ForgetPayeeSellerParams struct {
+	BudgetID    uuid.UUID
+	PayeeID     uuid.UUID
+	SellerTaxID string
+}
+
+func (q *Queries) ForgetPayeeSeller(ctx context.Context, arg ForgetPayeeSellerParams) (int64, error) {
+	result, err := q.db.Exec(ctx, forgetPayeeSeller, arg.BudgetID, arg.PayeeID, arg.SellerTaxID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getInvoiceSource = `-- name: GetInvoiceSource :one
 
 select user_id, key_sealed, key_hint, expires_on, status, error, synced_at, reminded_on
@@ -137,12 +141,14 @@ func (q *Queries) GetInvoiceSource(ctx context.Context, userID uuid.UUID) (GetIn
 const getInvoicesByID = `-- name: GetInvoicesByID :many
 select id, number, issued_on, amount, seller_tax_id, seller_name, seller_brand, carrier_id, items
   from invoices
- where user_id = $1 and id = any($2::uuid[])
+ where user_id = $1
+   and (id = any($2::uuid[]) or number = any($3::text[]))
 `
 
 type GetInvoicesByIDParams struct {
-	UserID uuid.UUID
-	Ids    []uuid.UUID
+	UserID  uuid.UUID
+	Ids     []uuid.UUID
+	Numbers []string
 }
 
 type GetInvoicesByIDRow struct {
@@ -157,8 +163,9 @@ type GetInvoicesByIDRow struct {
 	Items       []byte
 }
 
+// The caller's invoices by id or by number (the connector names them so).
 func (q *Queries) GetInvoicesByID(ctx context.Context, arg GetInvoicesByIDParams) ([]GetInvoicesByIDRow, error) {
-	rows, err := q.db.Query(ctx, getInvoicesByID, arg.UserID, arg.Ids)
+	rows, err := q.db.Query(ctx, getInvoicesByID, arg.UserID, arg.Ids, arg.Numbers)
 	if err != nil {
 		return nil, err
 	}
@@ -187,46 +194,68 @@ func (q *Queries) GetInvoicesByID(ctx context.Context, arg GetInvoicesByIDParams
 	return items, nil
 }
 
-const getTransactionInvoice = `-- name: GetTransactionInvoice :one
-select id, invoice_number, payee_id, (anchor_balance is not null or is_opening)::boolean as kept_balance
+const getLinkTarget = `-- name: GetLinkTarget :one
+select id, payee_id, note, (anchor_balance is not null or is_opening)::boolean as kept_balance
   from transactions where budget_id = $1 and id = $2
 `
 
-type GetTransactionInvoiceParams struct {
+type GetLinkTargetParams struct {
 	BudgetID uuid.UUID
 	ID       uuid.UUID
 }
 
-type GetTransactionInvoiceRow struct {
-	ID            uuid.UUID
-	InvoiceNumber pgtype.Text
-	PayeeID       uuid.NullUUID
-	KeptBalance   bool
+type GetLinkTargetRow struct {
+	ID          uuid.UUID
+	PayeeID     uuid.NullUUID
+	Note        string
+	KeptBalance bool
 }
 
-func (q *Queries) GetTransactionInvoice(ctx context.Context, arg GetTransactionInvoiceParams) (GetTransactionInvoiceRow, error) {
-	row := q.db.QueryRow(ctx, getTransactionInvoice, arg.BudgetID, arg.ID)
-	var i GetTransactionInvoiceRow
+// A transaction an invoice is linked to: whether it may be, and what of it
+// linking may change (ADR-215, ADR-218).
+func (q *Queries) GetLinkTarget(ctx context.Context, arg GetLinkTargetParams) (GetLinkTargetRow, error) {
+	row := q.db.QueryRow(ctx, getLinkTarget, arg.BudgetID, arg.ID)
+	var i GetLinkTargetRow
 	err := row.Scan(
 		&i.ID,
-		&i.InvoiceNumber,
 		&i.PayeeID,
+		&i.Note,
 		&i.KeptBalance,
 	)
 	return i, err
+}
+
+const linkInvoiceNumber = `-- name: LinkInvoiceNumber :exec
+insert into transaction_invoices (budget_id, number, transaction_id)
+values ($1, $2, $3)
+on conflict (budget_id, number) do update set transaction_id = excluded.transaction_id
+`
+
+type LinkInvoiceNumberParams struct {
+	BudgetID      uuid.UUID
+	Number        string
+	TransactionID uuid.UUID
+}
+
+// The number goes on the transaction, coming off another that had it.
+func (q *Queries) LinkInvoiceNumber(ctx context.Context, arg LinkInvoiceNumberParams) error {
+	_, err := q.db.Exec(ctx, linkInvoiceNumber, arg.BudgetID, arg.Number, arg.TransactionID)
+	return err
 }
 
 const listInvoiceCandidates = `-- name: ListInvoiceCandidates :many
 select t.id, t.date, t.payee_id, coalesce(p.name, '')::text as payee, t.note,
        sum(-e.amount) filter (where e.amount < 0 and a.kind not in ('friend', 'suspense'))::bigint as paid,
        (array_agg(e.account_id order by e.amount) filter (where e.amount < 0 and a.kind not in ('friend', 'suspense'))
-       )[1]::uuid as account_id
+       )[1]::uuid as account_id,
+       coalesce((select array_agg(ti.number order by ti.number) from transaction_invoices ti where ti.transaction_id = t.id),
+                '{}')::text[] as numbers
   from transactions t
   join entries e on e.transaction_id = t.id
   join accounts a on a.id = e.account_id
   left join payees p on p.id = t.payee_id
  where t.budget_id = $1 and t.date between $2::date and $3::date
-   and t.invoice_number is null and t.anchor_balance is null and not t.is_opening
+   and t.anchor_balance is null and not t.is_opening
    and exists (select 1
                  from entries e2
                  join accounts a2 on a2.id = e2.account_id
@@ -251,11 +280,12 @@ type ListInvoiceCandidatesRow struct {
 	Note      string
 	Paid      int64
 	AccountID uuid.UUID
+	Numbers   []string
 }
 
-// The budget's purchases between two days without an invoice number: not an
-// opening balance or an adjustment, with a categorized entry or one on a
-// friend's account, and what they paid from the budget's own accounts.
+// The budget's purchases between two days: not an opening balance or an
+// adjustment, with a categorized entry or one on a friend's account, what
+// they paid from the budget's own accounts and the invoices they carry.
 func (q *Queries) ListInvoiceCandidates(ctx context.Context, arg ListInvoiceCandidatesParams) ([]ListInvoiceCandidatesRow, error) {
 	rows, err := q.db.Query(ctx, listInvoiceCandidates, arg.BudgetID, arg.FromDate, arg.ToDate)
 	if err != nil {
@@ -273,6 +303,7 @@ func (q *Queries) ListInvoiceCandidates(ctx context.Context, arg ListInvoiceCand
 			&i.Note,
 			&i.Paid,
 			&i.AccountID,
+			&i.Numbers,
 		); err != nil {
 			return nil, err
 		}
@@ -285,10 +316,13 @@ func (q *Queries) ListInvoiceCandidates(ctx context.Context, arg ListInvoiceCand
 }
 
 const listInvoiceCarriers = `-- name: ListInvoiceCarriers :many
-select c.id, c.type, c.name, ca.account_id
+select c.id, c.type, c.name, ca.account_id,
+       count(i.id)::bigint as invoices, coalesce(max(i.issued_on)::text, '')::text as last_on
   from invoice_carriers c
   left join invoice_carrier_accounts ca on ca.carrier_id = c.id and ca.budget_id = $1
+  left join invoices i on i.carrier_id = c.id
  where c.user_id = $2
+ group by c.id, ca.account_id
  order by c.type, c.name
 `
 
@@ -302,9 +336,12 @@ type ListInvoiceCarriersRow struct {
 	Type      string
 	Name      string
 	AccountID uuid.NullUUID
+	Invoices  int64
+	LastOn    string
 }
 
-// The user's carriers and the account each pays from in the budget.
+// The user's carriers and the account each pays from in the budget, with
+// how many invoices each has and the last one's day (ADR-216).
 func (q *Queries) ListInvoiceCarriers(ctx context.Context, arg ListInvoiceCarriersParams) ([]ListInvoiceCarriersRow, error) {
 	rows, err := q.db.Query(ctx, listInvoiceCarriers, arg.BudgetID, arg.UserID)
 	if err != nil {
@@ -319,6 +356,8 @@ func (q *Queries) ListInvoiceCarriers(ctx context.Context, arg ListInvoiceCarrie
 			&i.Type,
 			&i.Name,
 			&i.AccountID,
+			&i.Invoices,
+			&i.LastOn,
 		); err != nil {
 			return nil, err
 		}
@@ -331,11 +370,11 @@ func (q *Queries) ListInvoiceCarriers(ctx context.Context, arg ListInvoiceCarrie
 }
 
 const listInvoiceHoldersElsewhere = `-- name: ListInvoiceHoldersElsewhere :many
-select t.invoice_number::text as number, b.name
-  from transactions t
-  join budgets b on b.id = t.budget_id
-  join budget_members m on m.budget_id = t.budget_id and m.user_id = $1
- where t.budget_id <> $2 and t.invoice_number = any($3::text[])
+select ti.number, b.name
+  from transaction_invoices ti
+  join budgets b on b.id = ti.budget_id
+  join budget_members m on m.budget_id = ti.budget_id and m.user_id = $1
+ where ti.budget_id <> $2 and ti.number = any($3::text[])
  order by b.created_at
 `
 
@@ -371,54 +410,33 @@ func (q *Queries) ListInvoiceHoldersElsewhere(ctx context.Context, arg ListInvoi
 	return items, nil
 }
 
-const listInvoiceRecorded = `-- name: ListInvoiceRecorded :many
-select t.id, t.date, t.payee_id, coalesce(p.name, '')::text as payee, t.note, t.invoice_number::text as number,
-       coalesce(sum(-e.amount) filter (where e.amount < 0 and a.kind not in ('friend', 'suspense')), 0)::bigint as paid,
-       (array_agg(e.account_id order by e.amount))[1]::uuid as account_id
-  from transactions t
-  join entries e on e.transaction_id = t.id
-  join accounts a on a.id = e.account_id
-  left join payees p on p.id = t.payee_id
- where t.budget_id = $1 and t.invoice_number = any($2::text[])
- group by t.id, p.name
+const listInvoicePeriods = `-- name: ListInvoicePeriods :many
+select period, fetched_at from invoice_periods
+ where user_id = $1 and period = any($2::text[])
 `
 
-type ListInvoiceRecordedParams struct {
-	BudgetID uuid.UUID
-	Numbers  []string
+type ListInvoicePeriodsParams struct {
+	UserID  uuid.UUID
+	Periods []string
 }
 
-type ListInvoiceRecordedRow struct {
-	ID        uuid.UUID
-	Date      time.Time
-	PayeeID   uuid.NullUUID
-	Payee     string
-	Note      string
-	Number    string
-	Paid      int64
-	AccountID uuid.UUID
+type ListInvoicePeriodsRow struct {
+	Period    string
+	FetchedAt time.Time
 }
 
-// The budget's transactions that carry any of the numbers, as a candidate is shown.
-func (q *Queries) ListInvoiceRecorded(ctx context.Context, arg ListInvoiceRecordedParams) ([]ListInvoiceRecordedRow, error) {
-	rows, err := q.db.Query(ctx, listInvoiceRecorded, arg.BudgetID, arg.Numbers)
+// When each of the periods was last fetched (ADR-214); a period never
+// fetched has no row.
+func (q *Queries) ListInvoicePeriods(ctx context.Context, arg ListInvoicePeriodsParams) ([]ListInvoicePeriodsRow, error) {
+	rows, err := q.db.Query(ctx, listInvoicePeriods, arg.UserID, arg.Periods)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListInvoiceRecordedRow
+	var items []ListInvoicePeriodsRow
 	for rows.Next() {
-		var i ListInvoiceRecordedRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Date,
-			&i.PayeeID,
-			&i.Payee,
-			&i.Note,
-			&i.Number,
-			&i.Paid,
-			&i.AccountID,
-		); err != nil {
+		var i ListInvoicePeriodsRow
+		if err := rows.Scan(&i.Period, &i.FetchedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -429,32 +447,63 @@ func (q *Queries) ListInvoiceRecorded(ctx context.Context, arg ListInvoiceRecord
 	return items, nil
 }
 
-const listInvoiceSourcesDue = `-- name: ListInvoiceSourcesDue :many
-select user_id from invoice_sources
- where status = 'ok' and (expires_on is null or expires_on >= $1::date)
-   and (synced_at is null or synced_at < $2::timestamptz)
- order by synced_at nulls first
+const listInvoiceRecorded = `-- name: ListInvoiceRecorded :many
+select ti.number, t.id, t.date, t.payee_id, coalesce(p.name, '')::text as payee, t.note,
+       coalesce(sum(-e.amount) filter (where e.amount < 0 and a.kind not in ('friend', 'suspense')), 0)::bigint as paid,
+       (array_agg(e.account_id order by e.amount))[1]::uuid as account_id,
+       coalesce((select array_agg(x.number order by x.number) from transaction_invoices x where x.transaction_id = t.id),
+                '{}')::text[] as numbers
+  from transaction_invoices ti
+  join transactions t on t.id = ti.transaction_id
+  join entries e on e.transaction_id = t.id
+  join accounts a on a.id = e.account_id
+  left join payees p on p.id = t.payee_id
+ where ti.budget_id = $1 and ti.number = any($2::text[])
+ group by ti.number, t.id, p.name
 `
 
-type ListInvoiceSourcesDueParams struct {
-	Today  time.Time
-	Before time.Time
+type ListInvoiceRecordedParams struct {
+	BudgetID uuid.UUID
+	Numbers  []string
 }
 
-// Working sources not fetched since the time given.
-func (q *Queries) ListInvoiceSourcesDue(ctx context.Context, arg ListInvoiceSourcesDueParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listInvoiceSourcesDue, arg.Today, arg.Before)
+type ListInvoiceRecordedRow struct {
+	Number    string
+	ID        uuid.UUID
+	Date      time.Time
+	PayeeID   uuid.NullUUID
+	Payee     string
+	Note      string
+	Paid      int64
+	AccountID uuid.UUID
+	Numbers   []string
+}
+
+// The budget's transactions that carry any of the numbers, as a candidate
+// is shown, with all the numbers each carries.
+func (q *Queries) ListInvoiceRecorded(ctx context.Context, arg ListInvoiceRecordedParams) ([]ListInvoiceRecordedRow, error) {
+	rows, err := q.db.Query(ctx, listInvoiceRecorded, arg.BudgetID, arg.Numbers)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []ListInvoiceRecordedRow
 	for rows.Next() {
-		var user_id uuid.UUID
-		if err := rows.Scan(&user_id); err != nil {
+		var i ListInvoiceRecordedRow
+		if err := rows.Scan(
+			&i.Number,
+			&i.ID,
+			&i.Date,
+			&i.PayeeID,
+			&i.Payee,
+			&i.Note,
+			&i.Paid,
+			&i.AccountID,
+			&i.Numbers,
+		); err != nil {
 			return nil, err
 		}
-		items = append(items, user_id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -493,6 +542,33 @@ func (q *Queries) ListInvoiceSourcesExpiring(ctx context.Context, arg ListInvoic
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listInvoiceSourcesWorking = `-- name: ListInvoiceSourcesWorking :many
+select user_id from invoice_sources
+ where status = 'ok' and (expires_on is null or expires_on >= $1::date)
+ order by synced_at nulls first
+`
+
+// Sources whose key is neither refused nor expired.
+func (q *Queries) ListInvoiceSourcesWorking(ctx context.Context, today time.Time) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listInvoiceSourcesWorking, today)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var user_id uuid.UUID
+		if err := rows.Scan(&user_id); err != nil {
+			return nil, err
+		}
+		items = append(items, user_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -565,6 +641,56 @@ func (q *Queries) ListInvoices(ctx context.Context, arg ListInvoicesParams) ([]L
 	return items, nil
 }
 
+const listMyInvoicesByNumber = `-- name: ListMyInvoicesByNumber :many
+select number, issued_at, amount, seller_tax_id, seller_name, items
+  from invoices
+ where user_id = $1 and number = any($2::text[])
+ order by issued_at, number
+`
+
+type ListMyInvoicesByNumberParams struct {
+	UserID  uuid.UUID
+	Numbers []string
+}
+
+type ListMyInvoicesByNumberRow struct {
+	Number      string
+	IssuedAt    time.Time
+	Amount      int64
+	SellerTaxID string
+	SellerName  string
+	Items       []byte
+}
+
+// The caller's invoices with these numbers: what a transaction carrying
+// them has explained (ADR-217), its items (ADR-218), its seller (ADR-215).
+func (q *Queries) ListMyInvoicesByNumber(ctx context.Context, arg ListMyInvoicesByNumberParams) ([]ListMyInvoicesByNumberRow, error) {
+	rows, err := q.db.Query(ctx, listMyInvoicesByNumber, arg.UserID, arg.Numbers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMyInvoicesByNumberRow
+	for rows.Next() {
+		var i ListMyInvoicesByNumberRow
+		if err := rows.Scan(
+			&i.Number,
+			&i.IssuedAt,
+			&i.Amount,
+			&i.SellerTaxID,
+			&i.SellerName,
+			&i.Items,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPayeeLastAccounts = `-- name: ListPayeeLastAccounts :many
 select distinct on (t.payee_id) t.payee_id::uuid as payee_id, e.account_id
   from transactions t
@@ -601,15 +727,56 @@ func (q *Queries) ListPayeeLastAccounts(ctx context.Context, budgetID uuid.UUID)
 	return items, nil
 }
 
+const listPayeeSellers = `-- name: ListPayeeSellers :many
+select payee_id, seller_tax_id, seller_name
+  from invoice_seller_payees
+ where budget_id = $1
+ order by payee_id, used_at desc, seller_tax_id
+`
+
+type ListPayeeSellersRow struct {
+	PayeeID     uuid.UUID
+	SellerTaxID string
+	SellerName  string
+}
+
+// The companies learned for each payee (the 收付款對象 page, ADR-215).
+func (q *Queries) ListPayeeSellers(ctx context.Context, budgetID uuid.UUID) ([]ListPayeeSellersRow, error) {
+	rows, err := q.db.Query(ctx, listPayeeSellers, budgetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPayeeSellersRow
+	for rows.Next() {
+		var i ListPayeeSellersRow
+		if err := rows.Scan(&i.PayeeID, &i.SellerTaxID, &i.SellerName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSellerPayees = `-- name: ListSellerPayees :many
-select seller_tax_id, payee_id from invoice_seller_payees where budget_id = $1
+select s.seller_tax_id, s.payee_id, s.seller_name, p.name as payee
+  from invoice_seller_payees s
+  join payees p on p.id = s.payee_id
+ where s.budget_id = $1
+ order by s.seller_tax_id, s.used_at desc, p.name
 `
 
 type ListSellerPayeesRow struct {
 	SellerTaxID string
 	PayeeID     uuid.UUID
+	SellerName  string
+	Payee       string
 }
 
+// The payees each tax ID was recorded as, the latest first (ADR-215).
 func (q *Queries) ListSellerPayees(ctx context.Context, budgetID uuid.UUID) ([]ListSellerPayeesRow, error) {
 	rows, err := q.db.Query(ctx, listSellerPayees, budgetID)
 	if err != nil {
@@ -619,7 +786,12 @@ func (q *Queries) ListSellerPayees(ctx context.Context, budgetID uuid.UUID) ([]L
 	var items []ListSellerPayeesRow
 	for rows.Next() {
 		var i ListSellerPayeesRow
-		if err := rows.Scan(&i.SellerTaxID, &i.PayeeID); err != nil {
+		if err := rows.Scan(
+			&i.SellerTaxID,
+			&i.PayeeID,
+			&i.SellerName,
+			&i.Payee,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -628,6 +800,52 @@ func (q *Queries) ListSellerPayees(ctx context.Context, budgetID uuid.UUID) ([]L
 		return nil, err
 	}
 	return items, nil
+}
+
+const listTransactionNumbers = `-- name: ListTransactionNumbers :many
+select number from transaction_invoices where budget_id = $1 and transaction_id = $2 order by number
+`
+
+type ListTransactionNumbersParams struct {
+	BudgetID      uuid.UUID
+	TransactionID uuid.UUID
+}
+
+func (q *Queries) ListTransactionNumbers(ctx context.Context, arg ListTransactionNumbersParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listTransactionNumbers, arg.BudgetID, arg.TransactionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var number string
+		if err := rows.Scan(&number); err != nil {
+			return nil, err
+		}
+		items = append(items, number)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const markInvoicePeriodFetched = `-- name: MarkInvoicePeriodFetched :exec
+insert into invoice_periods (user_id, period, fetched_at)
+values ($1, $2, $3::timestamptz)
+on conflict (user_id, period) do update set fetched_at = excluded.fetched_at
+`
+
+type MarkInvoicePeriodFetchedParams struct {
+	UserID uuid.UUID
+	Period string
+	At     time.Time
+}
+
+func (q *Queries) MarkInvoicePeriodFetched(ctx context.Context, arg MarkInvoicePeriodFetchedParams) error {
+	_, err := q.db.Exec(ctx, markInvoicePeriodFetched, arg.UserID, arg.Period, arg.At)
+	return err
 }
 
 const markInvoiceSourceFailed = `-- name: MarkInvoiceSourceFailed :exec
@@ -688,8 +906,14 @@ func (q *Queries) MarkInvoiceSourceSynced(ctx context.Context, arg MarkInvoiceSo
 }
 
 const movePayeeSellers = `-- name: MovePayeeSellers :exec
-update invoice_seller_payees set payee_id = $1
- where budget_id = $2 and payee_id = any($3::uuid[])
+insert into invoice_seller_payees (budget_id, seller_tax_id, payee_id, seller_name, used_at)
+select distinct on (src.seller_tax_id) src.budget_id, src.seller_tax_id, $1::uuid, src.seller_name, src.used_at
+  from invoice_seller_payees src
+ where src.budget_id = $2 and src.payee_id = any($3::uuid[])
+ order by src.seller_tax_id, src.used_at desc
+on conflict (budget_id, seller_tax_id, payee_id) do update
+   set used_at = greatest(invoice_seller_payees.used_at, excluded.used_at),
+       seller_name = coalesce(nullif(invoice_seller_payees.seller_name, ''), excluded.seller_name)
 `
 
 type MovePayeeSellersParams struct {
@@ -698,26 +922,35 @@ type MovePayeeSellersParams struct {
 	SourceIds []uuid.UUID
 }
 
-// Merging payees keeps what was learned (ADR-211).
+// Merging payees keeps what was learned (ADR-211): the sources' companies
+// become the target's (their own rows go with them).
 func (q *Queries) MovePayeeSellers(ctx context.Context, arg MovePayeeSellersParams) error {
 	_, err := q.db.Exec(ctx, movePayeeSellers, arg.TargetID, arg.BudgetID, arg.SourceIds)
 	return err
 }
 
 const rememberSellerPayee = `-- name: RememberSellerPayee :exec
-insert into invoice_seller_payees (budget_id, seller_tax_id, payee_id)
-values ($1, $2, $3)
-on conflict (budget_id, seller_tax_id) do update set payee_id = excluded.payee_id
+insert into invoice_seller_payees (budget_id, seller_tax_id, payee_id, seller_name, used_at)
+values ($1, $2, $3, $4, now())
+on conflict (budget_id, seller_tax_id, payee_id) do update
+   set used_at = now(),
+       seller_name = coalesce(nullif(excluded.seller_name, ''), invoice_seller_payees.seller_name)
 `
 
 type RememberSellerPayeeParams struct {
 	BudgetID    uuid.UUID
 	SellerTaxID string
 	PayeeID     uuid.UUID
+	SellerName  string
 }
 
 func (q *Queries) RememberSellerPayee(ctx context.Context, arg RememberSellerPayeeParams) error {
-	_, err := q.db.Exec(ctx, rememberSellerPayee, arg.BudgetID, arg.SellerTaxID, arg.PayeeID)
+	_, err := q.db.Exec(ctx, rememberSellerPayee,
+		arg.BudgetID,
+		arg.SellerTaxID,
+		arg.PayeeID,
+		arg.SellerName,
+	)
 	return err
 }
 
@@ -798,19 +1031,49 @@ func (q *Queries) SetInvoiceSourceExpiry(ctx context.Context, arg SetInvoiceSour
 	return result.RowsAffected(), nil
 }
 
-const setTransactionInvoice = `-- name: SetTransactionInvoice :exec
-update transactions set invoice_number = $1, updated_at = now()
+const setTransactionNote = `-- name: SetTransactionNote :exec
+update transactions set note = $1, updated_at = now()
  where budget_id = $2 and id = $3
 `
 
-type SetTransactionInvoiceParams struct {
-	InvoiceNumber pgtype.Text
-	BudgetID      uuid.UUID
-	ID            uuid.UUID
+type SetTransactionNoteParams struct {
+	Note     string
+	BudgetID uuid.UUID
+	ID       uuid.UUID
 }
 
-func (q *Queries) SetTransactionInvoice(ctx context.Context, arg SetTransactionInvoiceParams) error {
-	_, err := q.db.Exec(ctx, setTransactionInvoice, arg.InvoiceNumber, arg.BudgetID, arg.ID)
+func (q *Queries) SetTransactionNote(ctx context.Context, arg SetTransactionNoteParams) error {
+	_, err := q.db.Exec(ctx, setTransactionNote, arg.Note, arg.BudgetID, arg.ID)
+	return err
+}
+
+const setTransactionPayee = `-- name: SetTransactionPayee :exec
+update transactions set payee_id = $1, updated_at = now()
+ where budget_id = $2 and id = $3
+`
+
+type SetTransactionPayeeParams struct {
+	PayeeID  uuid.NullUUID
+	BudgetID uuid.UUID
+	ID       uuid.UUID
+}
+
+func (q *Queries) SetTransactionPayee(ctx context.Context, arg SetTransactionPayeeParams) error {
+	_, err := q.db.Exec(ctx, setTransactionPayee, arg.PayeeID, arg.BudgetID, arg.ID)
+	return err
+}
+
+const unlinkInvoiceNumber = `-- name: UnlinkInvoiceNumber :exec
+delete from transaction_invoices where budget_id = $1 and number = $2
+`
+
+type UnlinkInvoiceNumberParams struct {
+	BudgetID uuid.UUID
+	Number   string
+}
+
+func (q *Queries) UnlinkInvoiceNumber(ctx context.Context, arg UnlinkInvoiceNumberParams) error {
+	_, err := q.db.Exec(ctx, unlinkInvoiceNumber, arg.BudgetID, arg.Number)
 	return err
 }
 

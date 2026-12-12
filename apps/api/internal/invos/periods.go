@@ -55,12 +55,18 @@ func Span(p string) (time.Time, time.Time, bool) {
 	return from, from.AddDate(0, 2, -1), true
 }
 
-// Recent is the current period and the n-1 before it, newest first.
-func Recent(now time.Time, n int) []string {
-	cur := PeriodOf(now)
-	out := make([]string, 0, n)
-	for i := 0; i < n; i++ {
-		out = append(out, Shift(cur, -i))
+// SettleDays after a period ends, everything of it has been uploaded (an
+// invoice must be within 48 hours; a day to spare), so a fetch from then
+// on reads it whole (ADR-214).
+const SettleDays = 3
+
+// Settled reports whether a fetch at t read the period whole: t is at
+// least SettleDays after the period ended in Taiwan.
+func Settled(p string, t time.Time) bool {
+	_, last, ok := Span(p)
+	if !ok {
+		return false
 	}
-	return out
+	settled := time.Date(last.Year(), last.Month(), last.Day()+1+SettleDays, 0, 0, 0, 0, Taipei)
+	return !t.Before(settled)
 }

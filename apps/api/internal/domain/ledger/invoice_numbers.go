@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -42,25 +43,80 @@ func NormalizeInvoiceNumber(text string) (string, bool) {
 	return number, invoicePattern.MatchString(number)
 }
 
+// normalizeInvoiceNumbers tidies a transaction's numbers, each once; ok
+// is false when one is not a number.
+func normalizeInvoiceNumbers(texts []string) ([]string, bool) {
+	out := make([]string, 0, len(texts))
+	for _, t := range texts {
+		n, ok := NormalizeInvoiceNumber(t)
+		if !ok {
+			return nil, false
+		}
+		if n != "" && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out, true
+}
+
+// learnSellers remembers, for each transaction saved with a payee, the
+// payee as the seller of the caller's invoices it carries (ADR-215).
+func learnSellers(ctx context.Context, q *db.Queries, budgetID, user uuid.UUID, payeeOf map[uuid.UUID]uuid.UUID) error {
+	if len(payeeOf) == 0 {
+		return nil
+	}
+	ids := make([]uuid.UUID, 0, len(payeeOf))
+	for id := range payeeOf {
+		ids = append(ids, id)
+	}
+	carried, err := q.ListNumbersOf(ctx, db.ListNumbersOfParams{BudgetID: budgetID, Ids: ids})
+	if err != nil || len(carried) == 0 {
+		return err
+	}
+	txOf := make(map[string]uuid.UUID, len(carried))
+	numbers := make([]string, 0, len(carried))
+	for _, c := range carried {
+		txOf[c.Number] = c.TransactionID
+		numbers = append(numbers, c.Number)
+	}
+	mine, err := q.ListMyInvoicesByNumber(ctx, db.ListMyInvoicesByNumberParams{UserID: user, Numbers: numbers})
+	if err != nil {
+		return err
+	}
+	for _, m := range mine {
+		if m.SellerTaxID == "" {
+			continue
+		}
+		err := q.RememberSellerPayee(ctx, db.RememberSellerPayeeParams{
+			BudgetID: budgetID, SellerTaxID: m.SellerTaxID, PayeeID: payeeOf[txOf[m.Number]], SellerName: m.SellerName,
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // checkInvoiceNumbers refuses a number the batch gives twice, or one another
 // transaction of the budget keeps (one the batch deletes or gives another
 // number lets it go).
 func (s *Service) checkInvoiceNumbers(ctx context.Context, budgetID uuid.UUID, upserts []api.TransactionInput,
-	deletes []uuid.UUID, invoiceOf map[uuid.UUID]string, p *problems,
+	deletes []uuid.UUID, invoiceOf map[uuid.UUID][]string, p *problems,
 ) error {
 	wanted := map[string]uuid.UUID{}
 	var numbers []string
 	for _, u := range upserts {
-		number, ok := invoiceOf[u.Id]
-		if !ok || number == "" || p.has(u.Id) {
+		if p.has(u.Id) {
 			continue
 		}
-		if _, twice := wanted[number]; twice {
-			p.add(u.Id, "invoice", "invoice_taken", "another transaction has this invoice number")
-			continue
+		for _, number := range invoiceOf[u.Id] {
+			if _, twice := wanted[number]; twice {
+				p.add(u.Id, "invoice", "invoice_taken", "another transaction has this invoice number")
+				break
+			}
+			wanted[number] = u.Id
+			numbers = append(numbers, number)
 		}
-		wanted[number] = u.Id
-		numbers = append(numbers, number)
 	}
 	if len(numbers) == 0 {
 		return nil
@@ -88,7 +144,7 @@ func (s *Service) checkInvoiceNumbers(ctx context.Context, budgetID uuid.UUID, u
 
 func isInvoiceTaken(err error) bool {
 	var pe *pgconn.PgError
-	return errors.As(err, &pe) && pe.Code == "23505" && pe.ConstraintName == "transactions_invoice_idx"
+	return errors.As(err, &pe) && pe.Code == "23505" && pe.ConstraintName == "transaction_invoices_pkey"
 }
 
 func invoiceTakenError() error {
