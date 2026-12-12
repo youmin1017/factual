@@ -117,7 +117,7 @@ const messages: Record<string, string> = {
   invalid_period: '期別是民國年加雙數月，例如 11510',
   invalid_action: '看不懂要對這張發票做什麼',
   not_matchable: '只有新台幣的帳本能記發票',
-  transaction_has_invoice: '這筆交易已經有另一張發票',
+  invoice_required: '要說是哪一張發票（id 或號碼）',
   transaction_required: '選一筆交易',
   not_a_purchase: '期初餘額和餘額調整沒有發票',
   account_required: '新增交易要有帳戶',

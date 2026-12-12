@@ -989,9 +989,20 @@ export const invoiceKeys: Array<KeyGroup> = [
   {
     title: '記錄',
     entries: [
-      ['A', '採用建議：有相符交易就記到那筆，沒有就用右邊三欄新增交易'],
+      [
+        'A',
+        '採用建議：有相符交易就記到那筆（幾張合計相符的一起），沒有就用帳戶、類別新增交易',
+      ],
       ['Enter i', '在「交易」上：從候選交易、新增交易、不記錄裡選'],
-      ['c', '在收付款對象、帳戶、類別上：重打，這張發票就改成新增交易'],
+      [
+        'Enter i c',
+        '在「品牌」上：打店家的品牌（果果迪），這家公司以後的發票都用它當收付款對象',
+      ],
+      ['c', '在帳戶、類別上：重打，這張發票就改成新增交易'],
+      [
+        'Enter',
+        '在「品項→備註」上：切換是否用品項取代交易的備註（新交易、沒有備註的交易預設勾選）',
+      ],
       ['x', '不記錄（忽略），再按一次恢復'],
       ['dd', '拿回選擇；已記錄的會在 :w 時從交易拿掉號碼（交易留著）'],
       ['gx', '開啟交易所在帳戶的明細，篩選到那筆'],
@@ -1003,6 +1014,7 @@ export const invoiceKeys: Array<KeyGroup> = [
     entries: [
       [':w', '儲存'],
       [':accept :ignore', '採用建議、不記錄（游標那張或選取的）'],
+      [':items', '品項寫進備註（游標那張或選取的；再一次取消）'],
       [
         ':show todo / :show all / :show done / :show ignored',
         '顯示待處理（預設）、全部、已記錄、已忽略的發票',
@@ -1015,7 +1027,40 @@ export const invoiceKeys: Array<KeyGroup> = [
         ':carrier 玉山卡',
         '這張發票的載具從那個帳戶付款（悠遊卡、會員卡）；只打 :carrier 表示不是付款方式',
       ],
-      [':sync', '立刻向發票存摺取發票'],
+      [':sync', '立刻向發票存摺取這一期的發票（開啟太久沒取的一期時會自己取）'],
+      [':carriers', '載具清單：每個載具從哪個帳戶付款'],
+      [':e!', '放棄未儲存的變更'],
+      [':q', '離開'],
+    ],
+  },
+]
+
+export const carrierKeys: Array<KeyGroup> = [
+  {
+    title: '移動',
+    entries: [
+      ['j k', '下一個、上一個載具'],
+      ['h l', '左右一欄'],
+      ['gg G', '第一個、最後一個'],
+      ['V', '選取幾個（d 一起清除）'],
+    ],
+  },
+  {
+    title: '編輯',
+    entries: [
+      [
+        'Enter i c',
+        '在「付款帳戶」上：選這個載具從哪個帳戶付款（悠遊卡、會員卡）；以後它的發票猜這個帳戶',
+      ],
+      ['dd', '清除付款帳戶：不是付款方式（手機條碼通常是）'],
+      ['u Ctrl-r', '復原、重做'],
+    ],
+  },
+  {
+    title: '指令',
+    entries: [
+      [':w', '儲存'],
+      [':invoices', '回到發票'],
       [':e!', '放棄未儲存的變更'],
       [':q', '離開'],
     ],
@@ -1025,9 +1070,17 @@ export const invoiceKeys: Array<KeyGroup> = [
 /** What the 發票 page adds in standard mode. */
 export const invoiceStandard: Array<Entry> = [
   ['點「交易」', '從候選交易、新增交易、不記錄裡選'],
-  ['點收付款對象、帳戶、類別', '改了就新增交易'],
+  ['點「品牌」', '打店家的品牌，這家公司以後的發票都用它'],
+  ['點帳戶、類別', '改了就新增交易'],
+  ['點「品項→備註」', '切換是否用品項取代交易的備註'],
   ['Delete', '拿回勾選的選擇，已記錄的拿掉號碼'],
-  ['右鍵', '採用建議、不記錄、開啟交易、載具的付款帳戶'],
+  ['右鍵', '採用建議、不記錄、品項寫進備註、開啟交易、載具的付款帳戶'],
+]
+
+/** What the 載具 list adds in standard mode. */
+export const carrierStandard: Array<Entry> = [
+  ['點「付款帳戶」', '選這個載具從哪個帳戶付款'],
+  ['Delete', '清除勾選載具的付款帳戶'],
 ]
 
 /** What the 分帳 page adds in standard mode. */
@@ -1093,6 +1146,7 @@ const paneNames: Record<Pane, string> = {
   users: '使用者',
   connector: 'MCP',
   invoices: '發票',
+  carriers: '載具',
   main: '其他頁面',
 }
 

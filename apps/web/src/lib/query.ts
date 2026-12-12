@@ -23,8 +23,8 @@ import type { Transaction } from './register'
 //   amt:>500          the amount: >, >=, <, <=, = (default); a number with
 //                     its sign compares the signed amount, without one the
 //                     size (hledger's rule)
-//   inv:XY12345678    the e-invoice number, or a part of it (ADR-209);
-//                     inv:none without one, inv:any with one
+//   inv:XY12345678    an e-invoice number, or a part of one (ADR-209,
+//                     ADR-217); inv:none without one, inv:any with any
 
 export type Field =
   | 'cat'
@@ -423,15 +423,16 @@ export function matcher(query: Query, ctx: QueryContext): Matcher {
       }
       case 'inv': {
         const v = lower(t.value)
-        if (v === 'none') return !tx.invoiceNumber
-        if (v === 'any') return !!tx.invoiceNumber
-        return has(tx.invoiceNumber, t.value.replace(/[\s-]+/g, ''))
+        if (v === 'none') return tx.invoiceNumbers.length === 0
+        if (v === 'any') return tx.invoiceNumbers.length > 0
+        const part = t.value.replace(/[\s-]+/g, '')
+        return tx.invoiceNumbers.some((n) => has(n, part))
       }
       case 'text':
         return (
           has(tx.payeeName, t.value) ||
           has(tx.note, t.value) ||
-          has(tx.invoiceNumber, t.value) ||
+          tx.invoiceNumbers.some((n) => has(n, t.value)) ||
           tx.entries.some(
             (e) =>
               has(e.memo, t.value) ||

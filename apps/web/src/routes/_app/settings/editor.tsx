@@ -64,6 +64,7 @@ const paneNames: Record<Pane, string> = {
   users: '使用者',
   connector: 'MCP',
   invoices: '發票',
+  carriers: '載具',
   main: '分帳頁和其他頁面',
 }
 

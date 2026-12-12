@@ -205,8 +205,9 @@ export interface Row {
    */
   dayOrder?: number | null
   /**
-   * The e-invoice it paid for (ADR-209), as `XY12345678`; '' for none.
-   * Absent on rows from older drafts, which keep the saved one.
+   * The e-invoices it paid for (ADR-209, ADR-217), as `XY12345678`,
+   * separated by spaces; '' for none. Absent on rows from older drafts,
+   * which keep the saved ones.
    */
   invoice?: string
 }
@@ -279,7 +280,7 @@ export function rowFromTransaction(tx: Transaction, accountId: string): Row {
     splits: null,
     locked: null,
     dayOrder: tx.dayOrder ?? null,
-    invoice: tx.invoiceNumber ?? '',
+    invoice: tx.invoiceNumbers.join(' '),
   }
   const lines = linesOf(tx, accountId)
   if (!lines) {
@@ -523,6 +524,7 @@ export function plannedTransaction(o: Occurrence): Transaction {
     note: o.note,
     needsReview: false,
     isOpening: false,
+    invoiceNumbers: [],
     entries,
   }
 }
@@ -593,7 +595,7 @@ function asTransaction(row: Row, ctx: Context): Transaction {
     isOpening: row.base?.isOpening ?? false,
     anchorBalance: input.anchorBalance ?? null,
     dayOrder: input.dayOrder ?? null,
-    invoiceNumber: input.invoiceNumber || null,
+    invoiceNumbers: input.invoiceNumbers ?? row.base?.invoiceNumbers ?? [],
     entries: input.entries.map((e, i) => ({ ...e, id: `${row.id}-${i}` })),
   }
 }
@@ -877,35 +879,43 @@ export function toInput(row: Row, ctx: Context): TransactionInput {
   const anchor = anchorOf(row)
   if (anchor !== null) input.anchorBalance = anchor
   if (row.dayOrder != null) input.dayOrder = row.dayOrder
-  // A new transaction sends a number only when it has one.
+  // A new transaction sends numbers only when it has some.
   const invoice = invoiceOf(row)
   if (invoice !== null && (invoice !== '' || row.base))
-    input.invoiceNumber = invoice
+    input.invoiceNumbers = invoiceNumbers(invoice)
   return input
 }
 
 /**
- * The invoice number a row saves (ADR-209): '' for none; null for a new row
- * from an older draft, which sends none.
+ * The invoice numbers a row saves (ADR-209, ADR-217), separated by spaces:
+ * '' for none; null for a new row from an older draft, which sends none.
  */
 export function invoiceOf(row: Row): string | null {
   if (row.invoice !== undefined) return row.invoice
-  return row.base ? (row.base.invoiceNumber ?? '') : null
+  return row.base ? row.base.invoiceNumbers.join(' ') : null
+}
+
+/** A row's numbers as a list. */
+export function invoiceNumbers(text: string): Array<string> {
+  return text.split(' ').filter((n) => n !== '')
 }
 
 /**
- * A typed invoice number tidied as the server tidies it: spaces and hyphens
- * go, letters become capitals; '' for none, null when it is not a number.
+ * Typed invoice numbers tidied as the server tidies them: spaces, hyphens
+ * and commas go, letters become capitals, each number once, separated by a
+ * space; '' for none, null when what is left is not numbers.
  */
 export function normalizeInvoice(text: string): string | null {
   const tidy = text
-    .replace(/[\s\-－‐—]+/g, '')
+    .replace(/[\s\-－‐—,，、;；/]+/g, '')
     .replace(/[Ａ-Ｚａ-ｚ０-９]/g, (c) =>
       String.fromCharCode(c.charCodeAt(0) - 0xfee0),
     )
     .toUpperCase()
   if (tidy === '') return ''
-  return /^[A-Z]{2}[0-9]{8}$/.test(tidy) ? tidy : null
+  if (!/^([A-Z]{2}[0-9]{8})+$/.test(tidy)) return null
+  const numbers = tidy.match(/[A-Z]{2}[0-9]{8}/g) ?? []
+  return [...new Set(numbers)].join(' ')
 }
 
 function canonical(input: TransactionInput): string {
@@ -916,7 +926,7 @@ function canonical(input: TransactionInput): string {
     input.date,
     input.payee,
     input.note,
-    input.invoiceNumber ?? '',
+    [...(input.invoiceNumbers ?? [])].sort().join(' '),
     entries,
   ])
 }
@@ -927,7 +937,7 @@ function baseInput(tx: Transaction): TransactionInput {
     date: tx.date,
     payee: tx.payeeName ?? '',
     note: tx.note,
-    invoiceNumber: tx.invoiceNumber ?? '',
+    invoiceNumbers: tx.invoiceNumbers,
     entries: tx.entries.map((e) => ({
       accountId: e.accountId,
       categoryId: e.categoryId,
