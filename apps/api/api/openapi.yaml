@@ -1564,6 +1564,27 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
+  /budgets/{budgetId}/payees/{payeeId}/sellers/{taxId}:
+    parameters:
+      - $ref: '#/components/parameters/BudgetId'
+      - $ref: '#/components/parameters/PayeeId'
+      - name: taxId
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      operationId: forgetPayeeSeller
+      tags:
+        - ledger
+      summary: Forget that a company's invoices are this payee (ADR-215)
+      x-auth: authenticated
+      x-budget: write
+      responses:
+        '204':
+          description: Forgotten
+        '404':
+          $ref: '#/components/responses/NotFound'
   /budgets/{budgetId}/transactions/batch:
     parameters:
       - $ref: '#/components/parameters/BudgetId'
@@ -1676,13 +1697,16 @@ paths:
         - invoices
       summary: Apply the invoices page's choices in one database transaction (:w)
       description: |
-        `link` puts the invoice's number on a transaction of the budget
-        (taking it off another that had it), `unlink` takes it off, `create`
-        makes a transaction from it (dated its day, its amount paid out of
-        the account) with the number, `dismiss` and `restore` say whether the
-        caller will record it. Linking and creating remember the seller's
-        payee. `carriers` say which account a carrier pays from in this
-        budget. All or nothing, with problems per invoice (or carrier).
+        `link` adds the invoice's number to a transaction of the budget's
+        (taking it off another that had it, ADR-217), `unlink` takes it off,
+        `create` makes a transaction from it (dated its day, its amount paid
+        out of the account) with the number, `dismiss` and `restore` say
+        whether the caller will record it. An invoice is named by id or by
+        number. Linking and creating learn the seller's payee (ADR-215), and
+        `brands` learn one without recording; `itemsNote` makes the
+        transaction's note the items of its invoices (ADR-218). `carriers`
+        say which account a carrier pays from in this budget. All or nothing,
+        with problems per invoice (or carrier).
       x-auth: authenticated
       x-budget: write
       requestBody:
@@ -1734,7 +1758,7 @@ paths:
       description: |
         A key is tried once (get_current_invoice_period) before it is kept,
         sealed with the instance's encryption key and never answered; the
-        invoices are then fetched (the first time the last six periods).
+        current period's invoices are then fetched (ADR-214).
         Without `key` only the expiry day changes. Errors: `invoice_key_refused`
         (422) when 發票存摺 refuses it, `invoices_unreachable` (502),
         `encryption_key_missing` (400), `key_required` (400) without a key
@@ -1785,8 +1809,15 @@ paths:
       operationId: syncInvoices
       tags:
         - invoices
-      summary: Fetch the current and the previous period now (:sync)
+      summary: Fetch a period now (:sync, or the 發票 page opening a due period, ADR-214)
       x-auth: authenticated
+      parameters:
+        - name: period
+          in: query
+          required: false
+          description: The period, as 11512; the current one by default. A period after the current one is refused (`invalid_period`).
+          schema:
+            type: string
       responses:
         '200':
           description: Fetched
@@ -1794,6 +1825,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/InvoiceSource'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -4573,6 +4606,7 @@ components:
         - note
         - needsReview
         - isOpening
+        - invoiceNumbers
         - entries
       properties:
         id:
@@ -4619,10 +4653,11 @@ components:
           type: string
           format: date
           nullable: true
-        invoiceNumber:
-          type: string
-          nullable: true
-          description: The e-invoice (統一發票) it paid for (ADR-209), as `XY12345678`; null for none.
+        invoiceNumbers:
+          type: array
+          items:
+            type: string
+          description: The e-invoices (統一發票) it paid for (ADR-209, ADR-217), as `XY12345678`; empty for none.
         entries:
           type: array
           items:
@@ -4964,6 +4999,18 @@ components:
         - all
         - onBudget
         - offBudget
+    PayeeSeller:
+      type: object
+      required:
+        - taxId
+        - name
+      properties:
+        taxId:
+          type: string
+          description: The company's tax ID (統編).
+        name:
+          type: string
+          description: Its name as an invoice gave it.
     Payee:
       type: object
       required:
@@ -4971,6 +5018,7 @@ components:
         - name
         - lastCategoryId
         - transactionCount
+        - sellers
       properties:
         id:
           type: string
@@ -4985,6 +5033,11 @@ components:
         transactionCount:
           type: integer
           format: int32
+        sellers:
+          type: array
+          description: The companies whose invoices were recorded as this payee (ADR-215), the latest first.
+          items:
+            $ref: '#/components/schemas/PayeeSeller'
     PayeeUpdate:
       type: object
       required:
@@ -5083,11 +5136,13 @@ components:
           format: int32
           minimum: 0
           description: 'Where it stands among the transactions of its day (ADR-178). Left out, it keeps the one it has, unless its date changes: then it comes after the ordered transactions of its new day.'
-        invoiceNumber:
-          type: string
-          nullable: true
-          maxLength: 32
-          description: 'The e-invoice it paid for (ADR-209): two letters and eight digits (spaces, hyphens and lower case are tidied away). An empty string takes it off; left out or null, the transaction keeps the one it has. A number already on another transaction of the budget is refused (`invoice_taken`).'
+        invoiceNumbers:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+            maxLength: 32
+          description: 'The e-invoices it paid for (ADR-209, ADR-217): each two letters and eight digits (spaces, hyphens and lower case are tidied away). Empty takes them off; left out, the transaction keeps those it has. A number already on another transaction of the budget is refused (`invoice_taken`).'
     DayOrder:
       type: object
       required:
@@ -5221,6 +5276,7 @@ components:
         - accountId
         - note
         - paid
+        - numbers
         - score
       properties:
         id:
@@ -5241,6 +5297,11 @@ components:
           type: integer
           format: int64
           description: What it paid from the budget's own accounts.
+        numbers:
+          type: array
+          items:
+            type: string
+          description: The invoices it carries already (ADR-217).
         score:
           type: integer
           format: int32
@@ -5285,7 +5346,10 @@ components:
         - transaction
         - elsewhere
         - suggestion
+        - together
         - candidates
+        - brand
+        - brands
         - guess
       properties:
         id:
@@ -5352,6 +5416,19 @@ components:
           format: uuid
           nullable: true
           description: The candidate it is paired with (status suggested).
+        together:
+          type: array
+          items:
+            type: string
+          description: The numbers of the other invoices suggested with it on the same transaction, adding up to it (ADR-217).
+        brand:
+          type: string
+          description: What the budget calls the seller (ADR-215) - the payee it was last recorded as, else its brand, else its name before 有限公司; for a recorded invoice, its transaction's payee when it has one.
+        brands:
+          type: array
+          items:
+            type: string
+          description: The payees the seller's tax ID was recorded as, the latest first.
         candidates:
           type: array
           items:
@@ -5366,6 +5443,8 @@ components:
         - type
         - name
         - accountId
+        - invoices
+        - lastDate
       properties:
         id:
           type: string
@@ -5380,6 +5459,15 @@ components:
           format: uuid
           nullable: true
           description: The account it pays from in this budget, when it is a means of payment.
+        invoices:
+          type: integer
+          format: int64
+          description: How many of the caller's invoices it has.
+        lastDate:
+          type: string
+          format: date
+          nullable: true
+          description: The day of its latest invoice.
     InvoicePage:
       type: object
       required:
@@ -5387,6 +5475,8 @@ components:
         - currentPeriod
         - matchable
         - source
+        - fetchDue
+        - fetchedAt
         - invoices
         - carriers
       properties:
@@ -5394,6 +5484,14 @@ components:
           type: string
         currentPeriod:
           type: string
+        fetchDue:
+          type: boolean
+          description: Whether the page should fetch the period now (ADR-214) - never fetched, or not settled and not fetched for 12 hours, with a working key.
+        fetchedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the period was last fetched.
         matchable:
           type: boolean
           description: Whether the budget's invoices can be matched (a TWD budget).
@@ -5410,12 +5508,15 @@ components:
     InvoiceAction:
       type: object
       required:
-        - invoiceId
         - action
       properties:
         invoiceId:
           type: string
           format: uuid
+          description: The invoice; or give its number.
+        number:
+          type: string
+          description: The invoice's number, when its id is not given (the connector).
         action:
           type: string
           enum:
@@ -5437,7 +5538,7 @@ components:
         payee:
           type: string
           maxLength: 200
-          description: create
+          description: create, the new transaction's payee (the brand); link, the transaction's payee from now on (left out, kept).
         accountId:
           type: string
           format: uuid
@@ -5449,7 +5550,10 @@ components:
         note:
           type: string
           maxLength: 2000
-          description: create
+          description: create, when itemsNote is not set
+        itemsNote:
+          type: boolean
+          description: link and create, the transaction's note becomes the items of the invoices it carries (ADR-218).
     InvoiceCarrierAccount:
       type: object
       required:
@@ -5464,6 +5568,21 @@ components:
           format: uuid
           nullable: true
           description: null, it is not a means of payment.
+    InvoiceBrand:
+      type: object
+      required:
+        - payee
+      properties:
+        invoiceId:
+          type: string
+          format: uuid
+        number:
+          type: string
+        payee:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: What the invoice's seller is called (ADR-215), learned for its tax ID; a recorded invoice's transaction takes it as its payee.
     InvoiceBatch:
       type: object
       properties:
@@ -5475,6 +5594,10 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/InvoiceCarrierAccount'
+        brands:
+          type: array
+          items:
+            $ref: '#/components/schemas/InvoiceBrand'
     InvoiceRecorded:
       type: object
       required:

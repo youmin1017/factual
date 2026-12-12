@@ -99,9 +99,7 @@ func transactionsOut(txs []db.ListRegisterTransactionsRow, entries []db.ListRegi
 			tx.DayOrder = &t.DayOrder.Int32
 		}
 		tx.ScheduleId = idPtr(t.ScheduleID)
-		if t.InvoiceNumber.Valid {
-			tx.InvoiceNumber = &t.InvoiceNumber.String
-		}
+		tx.InvoiceNumbers = orEmpty(t.InvoiceNumbers)
 		if t.OccurrenceDate.Valid {
 			tx.OccurrenceDate = &openapi_types.Date{Time: t.OccurrenceDate.Time}
 		}
@@ -214,8 +212,9 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 	seen := make(map[uuid.UUID]bool, len(ids))
 	// Adjustments picked as a category, their balance worked out when written.
 	keepsBalance := map[uuid.UUID]bool{}
-	// The invoice numbers the batch sets, tidied (ADR-209); "" takes one off.
-	invoiceOf := map[uuid.UUID]string{}
+	// The invoice numbers the batch sets, tidied (ADR-209, ADR-217); none
+	// takes them off.
+	invoiceOf := map[uuid.UUID][]string{}
 	// u shares its entries with b.Upserts, so a category set here is saved.
 	for _, u := range b.Upserts {
 		if seen[u.Id] {
@@ -227,13 +226,13 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 			probs.add(u.Id, "", "not_found", "transaction not found")
 			continue
 		}
-		if u.InvoiceNumber != nil {
-			number, ok := NormalizeInvoiceNumber(*u.InvoiceNumber)
+		if u.InvoiceNumbers != nil {
+			numbers, ok := normalizeInvoiceNumbers(*u.InvoiceNumbers)
 			if !ok {
 				probs.add(u.Id, "invoice", "invalid_invoice", "an invoice number is two letters and eight digits")
 				continue
 			}
-			invoiceOf[u.Id] = number
+			invoiceOf[u.Id] = numbers
 		}
 		if shared[u.Id] {
 			// It may be cleared, recategorized, given a note or its payment's
@@ -352,6 +351,8 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 				return err
 			}
 		}
+		// The payee of each transaction saved, to learn sellers from (ADR-215).
+		payeeOf := map[uuid.UUID]uuid.UUID{}
 		payees := map[string]uuid.UUID{}
 		for _, u := range b.Upserts {
 			payee := uuid.NullUUID{}
@@ -366,14 +367,21 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 				}
 				payee = uuid.NullUUID{UUID: id, Valid: true}
 			}
-			number, setInvoice := invoiceOf[u.Id]
 			err := q.UpsertTransaction(ctx, db.UpsertTransactionParams{
 				ID: u.Id, BudgetID: budgetID, Date: u.Date.Time, PayeeID: payee,
 				Note: strings.TrimSpace(u.Note), CreatedBy: caller, DayOrder: nullInt4(u.DayOrder),
-				SetInvoice: setInvoice, InvoiceNumber: number,
 			})
 			if err != nil {
 				return err
+			}
+			if numbers := invoiceOf[u.Id]; len(numbers) > 0 {
+				err := q.AddTransactionInvoices(ctx, db.AddTransactionInvoicesParams{BudgetID: budgetID, TransactionID: u.Id, Numbers: numbers})
+				if err != nil {
+					return err
+				}
+			}
+			if payee.Valid {
+				payeeOf[u.Id] = payee.UUID
 			}
 			if err := q.DeleteEntriesOf(ctx, db.DeleteEntriesOfParams{BudgetID: budgetID, TransactionID: u.Id}); err != nil {
 				return err
@@ -445,7 +453,7 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 				return err
 			}
 		}
-		return nil
+		return learnSellers(ctx, q, budgetID, caller.UUID, payeeOf)
 	})
 	var twice postedTwice
 	if errors.As(err, &twice) {

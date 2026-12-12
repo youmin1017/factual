@@ -155,6 +155,27 @@ paths:
         '404':
           $ref: './common.yaml#/responses/NotFound'
 
+  payeeSeller:
+    parameters:
+      - $ref: './common.yaml#/parameters/BudgetId'
+      - $ref: './common.yaml#/parameters/PayeeId'
+      - name: taxId
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      operationId: forgetPayeeSeller
+      tags: [ledger]
+      summary: Forget that a company's invoices are this payee (ADR-215)
+      x-auth: authenticated
+      x-budget: write
+      responses:
+        '204':
+          description: Forgotten
+        '404':
+          $ref: './common.yaml#/responses/NotFound'
+
   batch:
     parameters:
       - $ref: './common.yaml#/parameters/BudgetId'
@@ -266,7 +287,7 @@ schemas:
 
   Transaction:
     type: object
-    required: [id, date, payeeId, payeeName, note, needsReview, isOpening, entries]
+    required: [id, date, payeeId, payeeName, note, needsReview, isOpening, invoiceNumbers, entries]
     properties:
       id:
         type: string
@@ -319,10 +340,11 @@ schemas:
         type: string
         format: date
         nullable: true
-      invoiceNumber:
-        type: string
-        nullable: true
-        description: The e-invoice (統一發票) it paid for (ADR-209), as `XY12345678`; null for none.
+      invoiceNumbers:
+        type: array
+        items:
+          type: string
+        description: The e-invoices (統一發票) it paid for (ADR-209, ADR-217), as `XY12345678`; empty for none.
       entries:
         type: array
         items:
@@ -330,7 +352,7 @@ schemas:
 
   Payee:
     type: object
-    required: [id, name, lastCategoryId, transactionCount]
+    required: [id, name, lastCategoryId, transactionCount, sellers]
     properties:
       id:
         type: string
@@ -345,6 +367,22 @@ schemas:
       transactionCount:
         type: integer
         format: int32
+      sellers:
+        type: array
+        description: The companies whose invoices were recorded as this payee (ADR-215), the latest first.
+        items:
+          $ref: '#/schemas/PayeeSeller'
+
+  PayeeSeller:
+    type: object
+    required: [taxId, name]
+    properties:
+      taxId:
+        type: string
+        description: The company's tax ID (統編).
+      name:
+        type: string
+        description: Its name as an invoice gave it.
 
   PayeeUpdate:
     type: object
@@ -431,16 +469,18 @@ schemas:
           Where it stands among the transactions of its day (ADR-178). Left
           out, it keeps the one it has, unless its date changes: then it
           comes after the ordered transactions of its new day.
-      invoiceNumber:
-        type: string
-        nullable: true
-        maxLength: 32
+      invoiceNumbers:
+        type: array
+        maxItems: 20
+        items:
+          type: string
+          maxLength: 32
         description: >-
-          The e-invoice it paid for (ADR-209): two letters and eight digits
-          (spaces, hyphens and lower case are tidied away). An empty string
-          takes it off; left out or null, the transaction keeps the one it
-          has. A number already on another transaction of the budget is
-          refused (`invoice_taken`).
+          The e-invoices it paid for (ADR-209, ADR-217): each two letters and
+          eight digits (spaces, hyphens and lower case are tidied away). Empty
+          takes them off; left out, the transaction keeps those it has. A
+          number already on another transaction of the budget is refused
+          (`invoice_taken`).
 
   TransactionBatch:
     type: object

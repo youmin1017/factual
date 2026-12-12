@@ -139,6 +139,8 @@ paths:
     $ref: './transactions.yaml#/paths/payee'
   /budgets/{budgetId}/payees/{payeeId}/merge:
     $ref: './transactions.yaml#/paths/payeeMerge'
+  /budgets/{budgetId}/payees/{payeeId}/sellers/{taxId}:
+    $ref: './transactions.yaml#/paths/payeeSeller'
   /budgets/{budgetId}/transactions/batch:
     $ref: './transactions.yaml#/paths/batch'
   /budgets/{budgetId}/transactions/reviewed:

@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
 	"factual/apps/api/internal/api"
@@ -19,7 +19,7 @@ import (
 	"factual/apps/api/internal/shared/reqctx"
 )
 
-// The 發票 page (ADR-211, ADR-212): a period of the caller's invoices as
+// The 發票 page (ADR-211, ADR-212, ADR-214..218): a period of the caller's invoices as
 // one budget sees them, and the batch that records them.
 
 func (h *Handlers) ListInvoices(ctx context.Context, req api.ListInvoicesRequestObject) (api.ListInvoicesResponseObject, error) {
@@ -38,14 +38,23 @@ func (h *Handlers) ListInvoices(ctx context.Context, req api.ListInvoicesRequest
 }
 
 // InvoicePage is a period of the user's invoices matched to the budget's
-// transactions.
+// transactions, and whether the page should fetch it (ADR-214).
 func (s *Service) InvoicePage(ctx context.Context, budgetID, user uuid.UUID, period string) (api.InvoicePage, error) {
-	out := api.InvoicePage{Period: period, CurrentPeriod: invos.PeriodOf(s.now()), Invoices: []api.Invoice{}, Carriers: []api.InvoiceCarrier{}}
+	now := s.now()
+	out := api.InvoicePage{Period: period, CurrentPeriod: invos.PeriodOf(now), Invoices: []api.Invoice{}, Carriers: []api.InvoiceCarrier{}}
 	source, err := s.invoiceSource(ctx, user)
 	if err != nil {
 		return out, err
 	}
 	out.Source = source
+	fetched, err := s.periodsFetched(ctx, user, []string{period})
+	if err != nil {
+		return out, err
+	}
+	if t, ok := fetched[period]; ok {
+		out.FetchedAt = &t
+	}
+	out.FetchDue = s.invos != nil && source.Status == api.InvoiceSourceStatusOk && periodDue(period, out.FetchedAt, now)
 	budget, err := s.q.GetBudgetForUser(ctx, db.GetBudgetForUserParams{BudgetID: budgetID, UserID: user})
 	if err != nil {
 		return out, err
@@ -57,7 +66,11 @@ func (s *Service) InvoicePage(ctx context.Context, budgetID, user uuid.UUID, per
 	}
 	carrierAccount := map[uuid.UUID]uuid.UUID{}
 	for _, c := range carriers {
-		out.Carriers = append(out.Carriers, api.InvoiceCarrier{Id: c.ID, Type: c.Type, Name: c.Name, AccountId: idPtr(c.AccountID)})
+		ic := api.InvoiceCarrier{Id: c.ID, Type: c.Type, Name: c.Name, AccountId: idPtr(c.AccountID), Invoices: c.Invoices}
+		if d, err := time.Parse(time.DateOnly, c.LastOn); err == nil {
+			ic.LastDate = &openapi_types.Date{Time: d}
+		}
+		out.Carriers = append(out.Carriers, ic)
 		if c.AccountID.Valid {
 			carrierAccount[c.ID] = c.AccountID.UUID
 		}
@@ -75,14 +88,10 @@ func (s *Service) InvoicePage(ctx context.Context, budgetID, user uuid.UUID, per
 		if err := json.Unmarshal(r.Items, &items[i]); err != nil {
 			return out, err
 		}
-		names := make([]string, 0, len(items[i]))
-		for _, it := range items[i] {
-			names = append(names, it.Name)
-		}
 		in.invoices = append(in.invoices, matchInvoice{
 			id: r.ID, number: r.Number, day: r.IssuedOn, issuedAt: r.IssuedAt, amount: r.Amount,
 			taxID: r.SellerTaxID, name: r.SellerName, brand: r.SellerBrand, carrier: r.CarrierID,
-			items: names, dismissed: r.DismissedAt.Valid,
+			items: items[i], dismissed: r.DismissedAt.Valid,
 		})
 		numbers = append(numbers, r.Number)
 		from, to = minTime(from, r.IssuedOn), maxTime(to, r.IssuedOn)
@@ -97,8 +106,9 @@ func (s *Service) InvoicePage(ctx context.Context, budgetID, user uuid.UUID, per
 			Amount: r.Amount, Currency: r.Currency, Prize: r.Prize,
 			SellerTaxId: r.SellerTaxID, SellerName: r.SellerName, SellerBrand: r.SellerBrand,
 			CarrierId: idPtr(r.CarrierID), Items: make([]api.InvoiceItem, 0, len(items[i])),
-			Status: api.InvoiceStatus(res.status), Suggestion: idPtr(res.suggestion),
+			Status: api.InvoiceStatus(res.status), Suggestion: idPtr(res.suggestion), Together: orEmpty(res.together),
 			Candidates: make([]api.InvoiceTransaction, 0, len(res.candidates)),
+			Brand:      res.brand, Brands: orEmpty(res.brands),
 			Guess: api.InvoiceGuess{
 				Payee: res.guess.payee, AccountId: idPtr(res.guess.account), CategoryId: idPtr(res.guess.category), Note: res.guess.note,
 			},
@@ -121,8 +131,16 @@ func (s *Service) InvoicePage(ctx context.Context, budgetID, user uuid.UUID, per
 	return out, nil
 }
 
-// loadMatchInput reads what matching needs; outside a TWD budget, only
-// which invoices are recorded where.
+// orEmpty is a list that is never null in JSON.
+func orEmpty[T any](xs []T) []T {
+	if xs == nil {
+		return []T{}
+	}
+	return xs
+}
+
+// loadMatchInput reads what matching needs; outside a TWD budget, which
+// invoices are recorded where and what sellers are called, no purchases.
 func (s *Service) loadMatchInput(ctx context.Context, budgetID, user uuid.UUID, numbers []string, from, to time.Time, matchable bool, in *matchInput) error {
 	recorded, err := s.q.ListInvoiceRecorded(ctx, db.ListInvoiceRecordedParams{BudgetID: budgetID, Numbers: numbers})
 	if err != nil {
@@ -130,7 +148,7 @@ func (s *Service) loadMatchInput(ctx context.Context, budgetID, user uuid.UUID, 
 	}
 	in.recorded = make(map[string]matchTx, len(recorded))
 	for _, r := range recorded {
-		in.recorded[r.Number] = matchTx{id: r.ID, day: r.Date, payeeID: r.PayeeID, payee: r.Payee, account: r.AccountID, note: r.Note, paid: r.Paid}
+		in.recorded[r.Number] = matchTx{id: r.ID, day: r.Date, payeeID: r.PayeeID, payee: r.Payee, account: r.AccountID, note: r.Note, paid: r.Paid, numbers: r.Numbers}
 	}
 	elsewhere, err := s.q.ListInvoiceHoldersElsewhere(ctx, db.ListInvoiceHoldersElsewhereParams{UserID: user, BudgetID: budgetID, Numbers: numbers})
 	if err != nil {
@@ -142,25 +160,13 @@ func (s *Service) loadMatchInput(ctx context.Context, budgetID, user uuid.UUID, 
 			in.elsewhere[r.Number] = r.Name
 		}
 	}
-	if !matchable {
-		return nil
-	}
-	purchases, err := s.q.ListInvoiceCandidates(ctx, db.ListInvoiceCandidatesParams{
-		BudgetID: budgetID, FromDate: from.AddDate(0, 0, -matchWindow), ToDate: to.AddDate(0, 0, matchWindow),
-	})
-	if err != nil {
-		return err
-	}
-	for _, r := range purchases {
-		in.purchases = append(in.purchases, matchTx{id: r.ID, day: r.Date, payeeID: r.PayeeID, payee: r.Payee, account: r.AccountID, note: r.Note, paid: r.Paid})
-	}
 	sellers, err := s.q.ListSellerPayees(ctx, budgetID)
 	if err != nil {
 		return err
 	}
-	in.sellerPayee = make(map[string]uuid.UUID, len(sellers))
+	in.sellerPayees = make(map[string][]uuid.UUID, len(sellers))
 	for _, r := range sellers {
-		in.sellerPayee[r.SellerTaxID] = r.PayeeID
+		in.sellerPayees[r.SellerTaxID] = append(in.sellerPayees[r.SellerTaxID], r.PayeeID)
 	}
 	payees, err := s.q.ListPayees(ctx, budgetID)
 	if err != nil {
@@ -176,6 +182,46 @@ func (s *Service) loadMatchInput(ctx context.Context, budgetID, user uuid.UUID, 
 			in.lastCategory[p.ID] = p.LastCategoryID.UUID
 		}
 	}
+	if !matchable {
+		return nil
+	}
+	purchases, err := s.q.ListInvoiceCandidates(ctx, db.ListInvoiceCandidatesParams{
+		BudgetID: budgetID, FromDate: from.AddDate(0, 0, -matchWindow), ToDate: to.AddDate(0, 0, matchWindow),
+	})
+	if err != nil {
+		return err
+	}
+	// What the invoices a purchase carries explain of it (ADR-217): only
+	// the caller's are known, so one carrying another's is left out.
+	var carried []string
+	for _, r := range purchases {
+		carried = append(carried, r.Numbers...)
+	}
+	amount := map[string]int64{}
+	if len(carried) > 0 {
+		mine, err := s.q.ListMyInvoicesByNumber(ctx, db.ListMyInvoicesByNumberParams{UserID: user, Numbers: carried})
+		if err != nil {
+			return err
+		}
+		for _, m := range mine {
+			amount[m.Number] = m.Amount
+		}
+	}
+	for _, r := range purchases {
+		left, known := r.Paid, true
+		for _, n := range r.Numbers {
+			a, ok := amount[n]
+			known = known && ok
+			left -= a
+		}
+		if !known || left <= 0 {
+			continue
+		}
+		in.purchases = append(in.purchases, matchTx{
+			id: r.ID, day: r.Date, payeeID: r.PayeeID, payee: r.Payee, account: r.AccountID, note: r.Note,
+			paid: r.Paid, numbers: r.Numbers, left: left,
+		})
+	}
 	last, err := s.q.ListPayeeLastAccounts(ctx, budgetID)
 	if err != nil {
 		return err
@@ -189,7 +235,8 @@ func (s *Service) loadMatchInput(ctx context.Context, budgetID, user uuid.UUID, 
 
 func invoiceTxOut(t matchTx, score int) api.InvoiceTransaction {
 	return api.InvoiceTransaction{
-		Id: t.id, Date: openapi_types.Date{Time: t.day}, Payee: t.payee, AccountId: t.account, Note: t.note, Paid: t.paid, Score: int32(score),
+		Id: t.id, Date: openapi_types.Date{Time: t.day}, Payee: t.payee, AccountId: t.account, Note: t.note, Paid: t.paid,
+		Numbers: orEmpty(t.numbers), Score: int32(score),
 	}
 }
 
@@ -212,6 +259,19 @@ type invoiceProblem struct{ p api.BatchProblem }
 
 func (e invoiceProblem) Error() string { return e.p.Code }
 
+// invoiceRef names an invoice of a batch: its id, or its number (the
+// connector, ADR-219).
+func invoiceRef(id *uuid.UUID, number *string) (uuid.UUID, string) {
+	if id != nil {
+		return *id, ""
+	}
+	if number != nil {
+		n, _ := NormalizeInvoiceNumber(*number)
+		return uuid.Nil, n
+	}
+	return uuid.Nil, ""
+}
+
 func (h *Handlers) SaveInvoices(ctx context.Context, req api.SaveInvoicesRequestObject) (api.SaveInvoicesResponseObject, error) {
 	budgetID := req.BudgetId
 	user := reqctx.Caller(ctx).UserID
@@ -223,22 +283,57 @@ func (h *Handlers) SaveInvoices(ctx context.Context, req api.SaveInvoicesRequest
 	if req.Body.Carriers != nil {
 		carriers = *req.Body.Carriers
 	}
+	var brands []api.InvoiceBrand
+	if req.Body.Brands != nil {
+		brands = *req.Body.Brands
+	}
 
-	ids := make([]uuid.UUID, 0, len(actions))
+	var ids []uuid.UUID
+	var numbers []string
 	txIDs := make([]uuid.UUID, 0, len(actions))
+	name := func(id *uuid.UUID, number *string) {
+		if i, n := invoiceRef(id, number); i != uuid.Nil {
+			ids = append(ids, i)
+		} else if n != "" {
+			numbers = append(numbers, n)
+		}
+	}
 	for _, a := range actions {
-		ids = append(ids, a.InvoiceId)
+		name(a.InvoiceId, a.Number)
 		if a.TransactionId != nil {
 			txIDs = append(txIDs, *a.TransactionId)
 		}
 	}
-	rows, err := h.s.q.GetInvoicesByID(ctx, db.GetInvoicesByIDParams{UserID: user, Ids: ids})
+	for _, b := range brands {
+		name(b.InvoiceId, b.Number)
+	}
+	rows, err := h.s.q.GetInvoicesByID(ctx, db.GetInvoicesByIDParams{UserID: user, Ids: ids, Numbers: numbers})
 	if err != nil {
 		return nil, err
 	}
-	invoices := make(map[uuid.UUID]db.GetInvoicesByIDRow, len(rows))
+	byID := make(map[uuid.UUID]db.GetInvoicesByIDRow, len(rows))
+	byNumber := make(map[string]db.GetInvoicesByIDRow, len(rows))
 	for _, r := range rows {
-		invoices[r.ID] = r
+		byID[r.ID], byNumber[r.Number] = r, r
+	}
+	var probs problems
+	// find is the invoice named, or a problem said.
+	find := func(id *uuid.UUID, number *string) (db.GetInvoicesByIDRow, bool) {
+		i, n := invoiceRef(id, number)
+		r, ok := byID[i]
+		if i == uuid.Nil {
+			r, ok = byNumber[n]
+		}
+		switch {
+		case ok:
+		case i != uuid.Nil:
+			probs.add(i, "", "not_found", "invoice not found")
+		case n != "":
+			probs.add(uuid.Nil, "number", "not_found", "invoice "+n+" not found")
+		default:
+			probs.add(uuid.Nil, "", "invoice_required", "name the invoice by its id or number")
+		}
+		return r, ok
 	}
 	budget, err := h.s.q.GetBudgetForUser(ctx, db.GetBudgetForUserParams{BudgetID: budgetID, UserID: user})
 	if err != nil {
@@ -279,22 +374,32 @@ func (h *Handlers) SaveInvoices(ctx context.Context, req api.SaveInvoicesRequest
 	for _, c := range mine {
 		isMine[c.ID] = true
 	}
+	payeeName := func(id uuid.UUID, p *string) bool {
+		if p != nil && utf8.RuneCountInString(strings.TrimSpace(*p)) > maxPayeeLen {
+			probs.add(id, "payee", "invalid_payee_name", "a payee name is at most 64 characters")
+			return false
+		}
+		return true
+	}
 
-	var probs problems
+	type step struct {
+		a   api.InvoiceAction
+		inv db.GetInvoicesByIDRow
+	}
+	var steps []step
 	seen := map[uuid.UUID]bool{}
 	created := map[uuid.UUID]uuid.UUID{} // invoice -> its new transaction
 	for _, a := range actions {
-		id := a.InvoiceId
+		inv, ok := find(a.InvoiceId, a.Number)
+		if !ok {
+			continue
+		}
+		id := inv.ID
 		if seen[id] {
 			probs.add(id, "", "duplicate_id", "the invoice appears twice in the batch")
 			continue
 		}
 		seen[id] = true
-		inv, ok := invoices[id]
-		if !ok {
-			probs.add(id, "", "not_found", "invoice not found")
-			continue
-		}
 		switch a.Action {
 		case api.InvoiceActionLink:
 			if a.TransactionId == nil {
@@ -307,6 +412,7 @@ func (h *Handlers) SaveInvoices(ctx context.Context, req api.SaveInvoicesRequest
 			} else if o.IsOpening || o.AnchorBalance.Valid {
 				probs.add(id, "transaction", "not_a_purchase", "an opening balance or an adjustment has no invoice")
 			}
+			payeeName(id, a.Payee)
 		case api.InvoiceActionCreate:
 			if budget.Currency != "TWD" {
 				probs.add(id, "", "not_matchable", "invoices are recorded only in a TWD budget")
@@ -333,6 +439,26 @@ func (h *Handlers) SaveInvoices(ctx context.Context, req api.SaveInvoicesRequest
 		case api.InvoiceActionUnlink, api.InvoiceActionDismiss, api.InvoiceActionRestore:
 		default:
 			probs.add(id, "", "invalid_action", "an action is link, unlink, create, dismiss or restore")
+		}
+		steps = append(steps, step{a: a, inv: inv})
+	}
+	type brand struct {
+		inv   db.GetInvoicesByIDRow
+		payee string
+	}
+	var named []brand
+	for _, b := range brands {
+		inv, ok := find(b.InvoiceId, b.Number)
+		if !ok {
+			continue
+		}
+		p := strings.TrimSpace(b.Payee)
+		if p == "" {
+			probs.add(inv.ID, "payee", "invalid_payee_name", "a brand has a name")
+			continue
+		}
+		if payeeName(inv.ID, &p) {
+			named = append(named, brand{inv: inv, payee: p})
 		}
 	}
 	seenCarrier := map[uuid.UUID]bool{}
@@ -368,57 +494,100 @@ func (h *Handlers) SaveInvoices(ctx context.Context, req api.SaveInvoicesRequest
 				return err
 			}
 		}
+		payees := map[string]uuid.UUID{}
+		payeeOf := func(name string) (uuid.NullUUID, error) {
+			name = strings.TrimSpace(name)
+			if name == "" {
+				return uuid.NullUUID{}, nil
+			}
+			id, ok := payees[name]
+			if !ok {
+				var err error
+				if id, err = q.UpsertPayee(ctx, db.UpsertPayeeParams{BudgetID: budgetID, Name: name}); err != nil {
+					return uuid.NullUUID{}, err
+				}
+				payees[name] = id
+			}
+			return uuid.NullUUID{UUID: id, Valid: true}, nil
+		}
 		remember := func(inv db.GetInvoicesByIDRow, payee uuid.NullUUID) error {
 			if inv.SellerTaxID == "" || !payee.Valid {
 				return nil
 			}
-			return q.RememberSellerPayee(ctx, db.RememberSellerPayeeParams{BudgetID: budgetID, SellerTaxID: inv.SellerTaxID, PayeeID: payee.UUID})
+			return q.RememberSellerPayee(ctx, db.RememberSellerPayeeParams{
+				BudgetID: budgetID, SellerTaxID: inv.SellerTaxID, PayeeID: payee.UUID, SellerName: inv.SellerName,
+			})
 		}
-		for _, a := range actions {
-			inv := invoices[a.InvoiceId]
-			number := db.ClearInvoiceNumberParams{BudgetID: budgetID, InvoiceNumber: pgtype.Text{String: inv.Number, Valid: true}}
+		// The note of the items of the caller's invoices a transaction carries.
+		itemsOf := func(txID uuid.UUID) (string, error) {
+			numbers, err := q.ListTransactionNumbers(ctx, db.ListTransactionNumbersParams{BudgetID: budgetID, TransactionID: txID})
+			if err != nil {
+				return "", err
+			}
+			mine, err := q.ListMyInvoicesByNumber(ctx, db.ListMyInvoicesByNumberParams{UserID: user, Numbers: numbers})
+			if err != nil {
+				return "", err
+			}
+			lists := make([][]invos.Item, len(mine))
+			for i, m := range mine {
+				if err := json.Unmarshal(m.Items, &lists[i]); err != nil {
+					return "", err
+				}
+			}
+			return itemsNote(lists), nil
+		}
+		for _, st := range steps {
+			a, inv := st.a, st.inv
 			switch a.Action {
 			case api.InvoiceActionLink:
-				cur, err := q.GetTransactionInvoice(ctx, db.GetTransactionInvoiceParams{BudgetID: budgetID, ID: *a.TransactionId})
+				cur, err := q.GetLinkTarget(ctx, db.GetLinkTargetParams{BudgetID: budgetID, ID: *a.TransactionId})
 				if err != nil {
 					return err
 				}
-				if cur.InvoiceNumber.Valid && cur.InvoiceNumber.String != inv.Number {
-					return invoiceProblem{api.BatchProblem{Id: inv.ID, Field: "transaction", Code: "transaction_has_invoice",
-						Message: "the transaction has another invoice (" + cur.InvoiceNumber.String + ")"}}
-				}
-				if err := q.ClearInvoiceNumber(ctx, number); err != nil {
-					return err
-				}
-				err = q.SetTransactionInvoice(ctx, db.SetTransactionInvoiceParams{BudgetID: budgetID, ID: cur.ID, InvoiceNumber: pgtype.Text{String: inv.Number, Valid: true}})
+				err = q.LinkInvoiceNumber(ctx, db.LinkInvoiceNumberParams{BudgetID: budgetID, Number: inv.Number, TransactionID: cur.ID})
 				if err != nil {
 					return err
 				}
-				if err := remember(inv, cur.PayeeID); err != nil {
+				payee := cur.PayeeID
+				if a.Payee != nil && strings.TrimSpace(*a.Payee) != "" {
+					if payee, err = payeeOf(*a.Payee); err != nil {
+						return err
+					}
+					if err := q.SetTransactionPayee(ctx, db.SetTransactionPayeeParams{BudgetID: budgetID, ID: cur.ID, PayeeID: payee}); err != nil {
+						return err
+					}
+				}
+				if err := remember(inv, payee); err != nil {
 					return err
 				}
-				recorded = append(recorded, api.InvoiceRecorded{InvoiceId: inv.ID, TransactionId: cur.ID})
-			case api.InvoiceActionUnlink:
-				if err := q.ClearInvoiceNumber(ctx, number); err != nil {
-					return err
-				}
-			case api.InvoiceActionCreate:
-				if err := q.ClearInvoiceNumber(ctx, number); err != nil {
-					return err
-				}
-				t := invoiceTransaction(a, inv, created[inv.ID])
-				payee := uuid.NullUUID{}
-				if name := strings.TrimSpace(t.Payee); name != "" {
-					id, err := q.UpsertPayee(ctx, db.UpsertPayeeParams{BudgetID: budgetID, Name: name})
+				if a.ItemsNote != nil && *a.ItemsNote {
+					note, err := itemsOf(cur.ID)
 					if err != nil {
 						return err
 					}
-					payee = uuid.NullUUID{UUID: id, Valid: true}
+					if err := q.SetTransactionNote(ctx, db.SetTransactionNoteParams{BudgetID: budgetID, ID: cur.ID, Note: note}); err != nil {
+						return err
+					}
 				}
-				err := q.UpsertTransaction(ctx, db.UpsertTransactionParams{
-					ID: t.Id, BudgetID: budgetID, Date: inv.IssuedOn, PayeeID: payee, Note: strings.TrimSpace(t.Note),
-					CreatedBy: caller, SetInvoice: true, InvoiceNumber: inv.Number,
+				recorded = append(recorded, api.InvoiceRecorded{InvoiceId: inv.ID, TransactionId: cur.ID})
+			case api.InvoiceActionUnlink:
+				if err := q.UnlinkInvoiceNumber(ctx, db.UnlinkInvoiceNumberParams{BudgetID: budgetID, Number: inv.Number}); err != nil {
+					return err
+				}
+			case api.InvoiceActionCreate:
+				t := invoiceTransaction(a, inv, created[inv.ID])
+				payee, err := payeeOf(t.Payee)
+				if err != nil {
+					return err
+				}
+				err = q.UpsertTransaction(ctx, db.UpsertTransactionParams{
+					ID: t.Id, BudgetID: budgetID, Date: inv.IssuedOn, PayeeID: payee, Note: strings.TrimSpace(t.Note), CreatedBy: caller,
 				})
+				if err != nil {
+					return err
+				}
+				// The number comes off a transaction that had it.
+				err = q.LinkInvoiceNumber(ctx, db.LinkInvoiceNumberParams{BudgetID: budgetID, Number: inv.Number, TransactionID: t.Id})
 				if err != nil {
 					return err
 				}
@@ -439,6 +608,26 @@ func (h *Handlers) SaveInvoices(ctx context.Context, req api.SaveInvoicesRequest
 			if a.Action != api.InvoiceActionUnlink {
 				err := q.SetInvoiceDismissed(ctx, db.SetInvoiceDismissedParams{UserID: user, ID: inv.ID, Dismissed: a.Action == api.InvoiceActionDismiss})
 				if err != nil {
+					return err
+				}
+			}
+		}
+		// Brands typed are learned, and a recorded invoice's transaction
+		// takes its brand as its payee (ADR-215).
+		for _, b := range named {
+			payee, err := payeeOf(b.payee)
+			if err != nil {
+				return err
+			}
+			if err := remember(b.inv, payee); err != nil {
+				return err
+			}
+			holders, err := q.ListInvoiceHolders(ctx, db.ListInvoiceHoldersParams{BudgetID: budgetID, Numbers: []string{b.inv.Number}})
+			if err != nil {
+				return err
+			}
+			for _, t := range holders {
+				if err := q.SetTransactionPayee(ctx, db.SetTransactionPayeeParams{BudgetID: budgetID, ID: t.ID, PayeeID: payee}); err != nil {
 					return err
 				}
 			}
@@ -467,6 +656,13 @@ func invoiceTransaction(a api.InvoiceAction, inv db.GetInvoicesByIDRow, id uuid.
 	}
 	if a.Note != nil {
 		t.Note = *a.Note
+	}
+	// Items as its note (ADR-218).
+	if a.ItemsNote != nil && *a.ItemsNote {
+		var items []invos.Item
+		if json.Unmarshal(inv.Items, &items) == nil {
+			t.Note = itemsNote([][]invos.Item{items})
+		}
 	}
 	if a.AccountId != nil {
 		t.Entries = []api.EntryInput{{AccountId: *a.AccountId, CategoryId: a.CategoryId, Amount: -inv.Amount, Cleared: api.Uncleared}}

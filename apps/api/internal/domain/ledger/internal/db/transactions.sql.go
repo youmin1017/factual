@@ -36,9 +36,24 @@ func (q *Queries) AccountBalanceThrough(ctx context.Context, arg AccountBalanceT
 	return column_1, err
 }
 
+const addTransactionInvoices = `-- name: AddTransactionInvoices :exec
+insert into transaction_invoices (budget_id, transaction_id, number)
+select $1::uuid, $2::uuid, unnest($3::text[])
+`
+
+type AddTransactionInvoicesParams struct {
+	BudgetID      uuid.UUID
+	TransactionID uuid.UUID
+	Numbers       []string
+}
+
+func (q *Queries) AddTransactionInvoices(ctx context.Context, arg AddTransactionInvoicesParams) error {
+	_, err := q.db.Exec(ctx, addTransactionInvoices, arg.BudgetID, arg.TransactionID, arg.Numbers)
+	return err
+}
+
 const clearInvoiceNumbers = `-- name: ClearInvoiceNumbers :exec
-update transactions set invoice_number = null
- where budget_id = $1 and id = any($2::uuid[]) and invoice_number is not null
+delete from transaction_invoices where budget_id = $1 and transaction_id = any($2::uuid[])
 `
 
 type ClearInvoiceNumbersParams struct {
@@ -46,8 +61,8 @@ type ClearInvoiceNumbersParams struct {
 	Ids      []uuid.UUID
 }
 
-// Before a batch writes numbers, those it moves are taken off first, so the
-// unique index never sees one number twice midway.
+// Before a batch writes numbers, those of the transactions it sets them on
+// are taken off first, so a number moving between them is never twice.
 func (q *Queries) ClearInvoiceNumbers(ctx context.Context, arg ClearInvoiceNumbersParams) error {
 	_, err := q.db.Exec(ctx, clearInvoiceNumbers, arg.BudgetID, arg.Ids)
 	return err
@@ -220,9 +235,9 @@ func (q *Queries) ListCategoryRefs(ctx context.Context, budgetID uuid.UUID) ([]L
 }
 
 const listInvoiceHolders = `-- name: ListInvoiceHolders :many
-select id, invoice_number::text as invoice_number
-  from transactions
- where budget_id = $1 and invoice_number = any($2::text[])
+select transaction_id as id, number as invoice_number
+  from transaction_invoices
+ where budget_id = $1 and number = any($2::text[])
 `
 
 type ListInvoiceHoldersParams struct {
@@ -235,7 +250,7 @@ type ListInvoiceHoldersRow struct {
 	InvoiceNumber string
 }
 
-// The budget's transactions that carry any of the numbers (ADR-209).
+// The budget's transactions that carry any of the numbers (ADR-217).
 func (q *Queries) ListInvoiceHolders(ctx context.Context, arg ListInvoiceHoldersParams) ([]ListInvoiceHoldersRow, error) {
 	rows, err := q.db.Query(ctx, listInvoiceHolders, arg.BudgetID, arg.Numbers)
 	if err != nil {
@@ -246,6 +261,42 @@ func (q *Queries) ListInvoiceHolders(ctx context.Context, arg ListInvoiceHolders
 	for rows.Next() {
 		var i ListInvoiceHoldersRow
 		if err := rows.Scan(&i.ID, &i.InvoiceNumber); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNumbersOf = `-- name: ListNumbersOf :many
+select transaction_id, number from transaction_invoices
+ where budget_id = $1 and transaction_id = any($2::uuid[])
+`
+
+type ListNumbersOfParams struct {
+	BudgetID uuid.UUID
+	Ids      []uuid.UUID
+}
+
+type ListNumbersOfRow struct {
+	TransactionID uuid.UUID
+	Number        string
+}
+
+// The invoice numbers the transactions carry.
+func (q *Queries) ListNumbersOf(ctx context.Context, arg ListNumbersOfParams) ([]ListNumbersOfRow, error) {
+	rows, err := q.db.Query(ctx, listNumbersOf, arg.BudgetID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListNumbersOfRow
+	for rows.Next() {
+		var i ListNumbersOfRow
+		if err := rows.Scan(&i.TransactionID, &i.Number); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -312,7 +363,9 @@ func (q *Queries) ListRegisterEntries(ctx context.Context, arg ListRegisterEntri
 
 const listRegisterTransactions = `-- name: ListRegisterTransactions :many
 select t.id, t.date, t.payee_id, p.name as payee_name, t.note, t.needs_review, t.is_opening, t.shared_expense_id,
-       t.anchor_balance, t.schedule_id, t.occurrence_date, t.day_order, t.invoice_number
+       t.anchor_balance, t.schedule_id, t.occurrence_date, t.day_order,
+       coalesce((select array_agg(ti.number order by ti.number) from transaction_invoices ti where ti.transaction_id = t.id),
+                '{}')::text[] as invoice_numbers
   from transactions t
   left join payees p on p.id = t.payee_id
  where t.budget_id = $1
@@ -338,7 +391,7 @@ type ListRegisterTransactionsRow struct {
 	ScheduleID      uuid.NullUUID
 	OccurrenceDate  pgtype.Date
 	DayOrder        pgtype.Int4
-	InvoiceNumber   pgtype.Text
+	InvoiceNumbers  []string
 }
 
 // Transactions with an entry on the account, oldest first.
@@ -364,7 +417,7 @@ func (q *Queries) ListRegisterTransactions(ctx context.Context, arg ListRegister
 			&i.ScheduleID,
 			&i.OccurrenceDate,
 			&i.DayOrder,
-			&i.InvoiceNumber,
+			&i.InvoiceNumbers,
 		); err != nil {
 			return nil, err
 		}
@@ -436,7 +489,9 @@ func (q *Queries) ListScopeEntries(ctx context.Context, arg ListScopeEntriesPara
 
 const listScopeTransactions = `-- name: ListScopeTransactions :many
 select t.id, t.date, t.payee_id, p.name as payee_name, t.note, t.needs_review, t.is_opening, t.shared_expense_id,
-       t.anchor_balance, t.schedule_id, t.occurrence_date, t.day_order, t.invoice_number
+       t.anchor_balance, t.schedule_id, t.occurrence_date, t.day_order,
+       coalesce((select array_agg(ti.number order by ti.number) from transaction_invoices ti where ti.transaction_id = t.id),
+                '{}')::text[] as invoice_numbers
   from transactions t
   left join payees p on p.id = t.payee_id
  where t.budget_id = $1
@@ -466,7 +521,7 @@ type ListScopeTransactionsRow struct {
 	ScheduleID      uuid.NullUUID
 	OccurrenceDate  pgtype.Date
 	DayOrder        pgtype.Int4
-	InvoiceNumber   pgtype.Text
+	InvoiceNumbers  []string
 }
 
 // Transactions with an entry on an account in the scope (on_budget null:
@@ -493,7 +548,7 @@ func (q *Queries) ListScopeTransactions(ctx context.Context, arg ListScopeTransa
 			&i.ScheduleID,
 			&i.OccurrenceDate,
 			&i.DayOrder,
-			&i.InvoiceNumber,
+			&i.InvoiceNumbers,
 		); err != nil {
 			return nil, err
 		}
@@ -648,37 +703,32 @@ func (q *Queries) UpsertPayee(ctx context.Context, arg UpsertPayeeParams) (uuid.
 }
 
 const upsertTransaction = `-- name: UpsertTransaction :exec
-insert into transactions (id, budget_id, date, payee_id, note, created_by, day_order, invoice_number)
+insert into transactions (id, budget_id, date, payee_id, note, created_by, day_order)
 values ($1, $2, $3, $4, $5, $6,
-        $7,
-        case when $8::boolean then nullif($9::text, '') end)
+        $7)
 on conflict (id) do update
    set date = excluded.date, payee_id = excluded.payee_id, note = excluded.note,
        day_order = coalesce(excluded.day_order,
                             case when transactions.date = excluded.date then transactions.day_order end),
-       invoice_number = case when $8::boolean then excluded.invoice_number
-                             else transactions.invoice_number end,
        -- Saving an edit is reviewing it (ADR-085).
        needs_review = false, updated_at = now()
  where transactions.budget_id = excluded.budget_id
 `
 
 type UpsertTransactionParams struct {
-	ID            uuid.UUID
-	BudgetID      uuid.UUID
-	Date          time.Time
-	PayeeID       uuid.NullUUID
-	Note          string
-	CreatedBy     uuid.NullUUID
-	DayOrder      pgtype.Int4
-	SetInvoice    bool
-	InvoiceNumber string
+	ID        uuid.UUID
+	BudgetID  uuid.UUID
+	Date      time.Time
+	PayeeID   uuid.NullUUID
+	Note      string
+	CreatedBy uuid.NullUUID
+	DayOrder  pgtype.Int4
 }
 
 // The caller has checked that an existing id belongs to this budget.
 // Without a day order it keeps its own, unless it moves to another day,
 // where it comes after those that were ordered (ADR-178). Its invoice
-// number changes only when set_invoice says so (ADR-209: empty clears it).
+// numbers are rows of their own (ADR-217).
 func (q *Queries) UpsertTransaction(ctx context.Context, arg UpsertTransactionParams) error {
 	_, err := q.db.Exec(ctx, upsertTransaction,
 		arg.ID,
@@ -688,8 +738,6 @@ func (q *Queries) UpsertTransaction(ctx context.Context, arg UpsertTransactionPa
 		arg.Note,
 		arg.CreatedBy,
 		arg.DayOrder,
-		arg.SetInvoice,
-		arg.InvoiceNumber,
 	)
 	return err
 }
