@@ -665,7 +665,7 @@ schemas:
     properties:
       kind:
         type: string
-        enum: [expenses, friend_request, friend_accepted, group_invite, placeholder_set]
+        enum: [expenses, friend_request, friend_accepted, group_invite, placeholder_set, invoices]
       text:
         type: string
         description: What happened, in words to show (zh-TW).
@@ -679,7 +679,7 @@ schemas:
         format: uuid
       kind:
         type: string
-        enum: [expenses, friend_request, friend_accepted, group_invite, placeholder_set]
+        enum: [expenses, friend_request, friend_accepted, group_invite, placeholder_set, invoices]
       text:
         type: string
       createdAt:

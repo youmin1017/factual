@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"factual/apps/api/internal/domain/ledger/internal/db"
+	"factual/apps/api/internal/invos"
 	"factual/apps/api/internal/secretbox"
 	"factual/apps/api/internal/shared/apperr"
 	"factual/apps/api/internal/shared/events"
@@ -68,7 +69,9 @@ type Service struct {
 	box *secretbox.Box
 	// events reaches users who have the app open (M15); nil: nobody.
 	events *events.Broker
-	now    func() time.Time
+	// invos fetches invoices from 發票存摺 (ADR-210); nil: not fetched.
+	invos *invos.Client
+	now   func() time.Time
 }
 
 // New builds the service on the app database; cal says which days are off

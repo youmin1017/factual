@@ -26,7 +26,10 @@ type Config struct {
 	// APIDocs serves the API reference at /api/docs (FACTUAL_API_DOCS,
 	// default false; on in local development).
 	APIDocs bool
-	Auth    Auth
+	// InvosMCPURL is 發票存摺's MCP server, where users' invoices are fetched
+	// from (FACTUAL_INVOS_MCP_URL, default its public address; ADR-210).
+	InvosMCPURL string
+	Auth        Auth
 }
 
 // Auth configures sessions and logins.
@@ -67,6 +70,7 @@ func Load() (Config, error) {
 		HTTPAddr:    getenv("FACTUAL_HTTP_ADDR", ":8080"),
 		PublicURL:   strings.TrimRight(getenv("FACTUAL_PUBLIC_URL", "http://localhost:3000"), "/"),
 		DatabaseURL: os.Getenv("FACTUAL_DATABASE_URL"),
+		InvosMCPURL: getenv("FACTUAL_INVOS_MCP_URL", "https://mdata-mcp.invos.com.tw/invoice/mcp"),
 		Auth: Auth{
 			CookieName:    "factual_session",
 			EncryptionKey: os.Getenv("FACTUAL_ENCRYPTION_KEY"),
@@ -81,6 +85,9 @@ func Load() (Config, error) {
 	}
 	if !strings.HasPrefix(cfg.PublicURL, "http://") && !strings.HasPrefix(cfg.PublicURL, "https://") {
 		return Config{}, errors.New("FACTUAL_PUBLIC_URL must start with http:// or https://")
+	}
+	if !strings.HasPrefix(cfg.InvosMCPURL, "http://") && !strings.HasPrefix(cfg.InvosMCPURL, "https://") {
+		return Config{}, errors.New("FACTUAL_INVOS_MCP_URL must start with http:// or https://")
 	}
 
 	var err error

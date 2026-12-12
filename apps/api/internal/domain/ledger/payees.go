@@ -74,6 +74,10 @@ func (h *Handlers) MergePayees(ctx context.Context, req api.MergePayeesRequestOb
 		if err := q.MovePayeeSchedules(ctx, db.MovePayeeSchedulesParams{BudgetID: req.BudgetId, TargetID: target, SourceIds: sources}); err != nil {
 			return err
 		}
+		// What invoices taught about the sellers stays (ADR-211).
+		if err := q.MovePayeeSellers(ctx, db.MovePayeeSellersParams{BudgetID: req.BudgetId, TargetID: req.PayeeId, SourceIds: sources}); err != nil {
+			return err
+		}
 		return q.DeletePayees(ctx, db.DeletePayeesParams{BudgetID: req.BudgetId, Ids: sources})
 	})
 	if err != nil {

@@ -379,6 +379,7 @@ func newMCPServer(m *mcpCaller, cache *mcp.SchemaCache, write bool) *mcp.Server 
 		"The shared expenses with one friend or in one group, newest first: who paid, how it was divided and the caller's side."),
 		answer(m.expenses))
 
+	addInvoiceTools(srv, m, tool)
 	addVimTools(srv, m, write)
 	if write {
 		addWriteTools(srv, m)

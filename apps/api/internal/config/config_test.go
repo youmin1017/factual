@@ -12,6 +12,7 @@ func clear(t *testing.T) {
 		"FACTUAL_HTTP_ADDR", "FACTUAL_PUBLIC_URL", "FACTUAL_DATABASE_URL", "FACTUAL_DB_AUTO_MIGRATE",
 		"FACTUAL_PASSWORD_LOGIN", "FACTUAL_COOKIE_SECURE", "FACTUAL_SESSION_IDLE_TIMEOUT", "FACTUAL_SESSION_MAX_AGE",
 		"FACTUAL_ENCRYPTION_KEY", "FACTUAL_BOOTSTRAP_ADMIN_USERNAME", "FACTUAL_BOOTSTRAP_ADMIN_PASSWORD",
+		"FACTUAL_INVOS_MCP_URL",
 	} {
 		t.Setenv(k, "")
 	}
@@ -32,7 +33,8 @@ func TestLoad(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if cfg.HTTPAddr != ":8080" || !cfg.AutoMigrate || cfg.PublicURL != "http://localhost:3000" {
+		if cfg.HTTPAddr != ":8080" || !cfg.AutoMigrate || cfg.PublicURL != "http://localhost:3000" ||
+			cfg.InvosMCPURL != "https://mdata-mcp.invos.com.tw/invoice/mcp" {
 			t.Fatalf("unexpected defaults: %+v", cfg)
 		}
 		a := cfg.Auth
@@ -49,11 +51,13 @@ func TestLoad(t *testing.T) {
 		t.Setenv("FACTUAL_PUBLIC_URL", "https://money.example.com/")
 		t.Setenv("FACTUAL_SESSION_IDLE_TIMEOUT", "2h")
 		t.Setenv("FACTUAL_PASSWORD_LOGIN", "false")
+		t.Setenv("FACTUAL_INVOS_MCP_URL", "http://localhost:9999/mcp")
 		cfg, err := Load()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if cfg.HTTPAddr != ":9000" || cfg.AutoMigrate || cfg.PublicURL != "https://money.example.com" {
+		if cfg.HTTPAddr != ":9000" || cfg.AutoMigrate || cfg.PublicURL != "https://money.example.com" ||
+			cfg.InvosMCPURL != "http://localhost:9999/mcp" {
 			t.Fatalf("overrides not applied: %+v", cfg)
 		}
 		if cfg.Auth.IdleTimeout != 2*time.Hour || cfg.Auth.PasswordLogin {
@@ -84,6 +88,7 @@ func TestLoad(t *testing.T) {
 			"FACTUAL_SESSION_MAX_AGE":      "forever",
 			"FACTUAL_SESSION_IDLE_TIMEOUT": "-1h",
 			"FACTUAL_PUBLIC_URL":           "money.example.com",
+			"FACTUAL_INVOS_MCP_URL":        "mdata-mcp.invos.com.tw",
 		} {
 			clear(t)
 			t.Setenv("FACTUAL_DATABASE_URL", "postgres://x")
