@@ -5,7 +5,7 @@ import {
   RefreshCwIcon,
   TrophyIcon,
 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { SourceLine } from '#/components/invoices/source-line'
 import { PickerSheet } from '#/components/phone/picker-sheet'
 import { usePhoneToast } from '#/components/phone/toast'
@@ -21,6 +21,8 @@ import { apiErrorMessage, errorCodeMessage } from '#/lib/apiError'
 import {
   NEW,
   accept,
+  brandChoices,
+  brandParts,
   canCreate,
   carrierLabel,
   choiceText,
@@ -31,15 +33,18 @@ import {
   invoiceProblem,
   invoiceProblemMessages,
   isShown,
+  itemsNoteOf,
   itemsText,
+  patchBrand,
   periodText,
   registerLink,
-  sellerText,
   shiftPeriod,
   shortDate,
   statusText,
   statusTone,
   takeBack,
+  takesItemsNote,
+  togetherIds,
   toggleDismiss,
   usableAccounts,
   usableCategories,
@@ -57,7 +62,17 @@ import type { Context } from '#/lib/register'
 
 // The 發票 page on the phone (ADR-212, ADR-156): the period's invoices as
 // cards; a tap opens what can be done to one (採用建議, a candidate, 不記錄,
-// 開啟交易), each saved at once through the page's batch.
+// its brand, 品項→備註, its carrier's account, 開啟交易), each saved at once
+// through the page's batch. A period not fetched lately is fetched when
+// it is opened (ADR-214).
+
+/** 品項→備註 on the phone: as the line would have it, or said otherwise (ADR-218). */
+type ItemsNote = 'auto' | 'yes' | 'no'
+const itemsNoteLabels: Record<ItemsNote, string> = {
+  auto: '自動',
+  yes: '寫入',
+  no: '不改',
+}
 
 const tone = {
   done: 'text-positive',
@@ -70,6 +85,7 @@ export function PhoneInvoices({
   budgetId,
   page,
   ctx: base,
+  payees,
   readOnly,
   reload,
   onSaved,
@@ -78,6 +94,8 @@ export function PhoneInvoices({
   budgetId: string
   page: InvoicePage
   ctx: Context
+  /** The budget's payees' names, offered as brands. */
+  payees: Array<string>
   readOnly: boolean
   reload: () => Promise<InvoicePage>
   onSaved: () => Promise<void>
@@ -89,8 +107,12 @@ export function PhoneInvoices({
   const [open, setOpen] = useState<string | null>(null)
   /** The new transaction being chosen in the sheet (its account, category). */
   const [draft, setDraft] = useState<InvoiceLine | null>(null)
-  const [picking, setPicking] = useState<'account' | 'category' | null>(null)
+  const [picking, setPicking] = useState<
+    'account' | 'category' | 'brand' | 'carrier' | null
+  >(null)
+  const [itemsNote, setItemsNote] = useState<ItemsNote>('auto')
   const [busy, setBusy] = useState(false)
+  const fetched = useRef('')
 
   const ctx: InvoiceContext = {
     ...base,
@@ -101,13 +123,38 @@ export function PhoneInvoices({
   const line = lines.find((l) => l.id === open) ?? null
   const money = (n: number) => formatAmount(n, base.minorUnits)
 
+  // A period not fetched lately is fetched once when it is opened.
+  useEffect(() => {
+    if (!page.fetchDue || page.source.status !== 'ok') return
+    if (fetched.current === page.period) return
+    fetched.current = page.period
+    void sync()
+  })
+
   function close() {
     setOpen(null)
     setDraft(null)
+    setItemsNote('auto')
   }
 
-  /** Saves one line's choice at once. */
-  async function apply(next: InvoiceLine | string) {
+  /** The line with 品項→備註 as chosen in the sheet. */
+  function withItemsNote(next: InvoiceLine): InvoiceLine {
+    return itemsNote === 'auto'
+      ? next
+      : { ...next, itemsNote: itemsNote === 'yes' }
+  }
+
+  /**
+   * Saves one line's choice at once (with the invoices suggested together
+   * with it, `also`); the sheet stays open for a brand or a carrier.
+   */
+  async function apply(
+    next: InvoiceLine | string,
+    {
+      also = [],
+      keepOpen = false,
+    }: { also?: Array<InvoiceLine>; keepOpen?: boolean } = {},
+  ) {
     if (typeof next === 'string') return say(next, 'error')
     if (readOnly) return say('你只能檢視這個帳本', 'error')
     const problem = invoiceProblem(next, ctx)
@@ -119,7 +166,10 @@ export function PhoneInvoices({
     try {
       const { error, response } = await api.POST(
         '/budgets/{budgetId}/invoices/batch',
-        { params: { path: { budgetId } }, body: invoiceBatch([next]) },
+        {
+          params: { path: { budgetId } },
+          body: invoiceBatch([next, ...also]),
+        },
       )
       if (response.status === 422 && error && 'errors' in error) {
         const code = error.errors[0]?.code ?? ''
@@ -130,8 +180,36 @@ export function PhoneInvoices({
       }
       if (error) return say(apiErrorMessage(error), 'error')
       await Promise.all([reload(), onSaved()])
-      say(`已儲存：${choiceText(next, ctx)}`)
+      if (keepOpen) {
+        setDraft(null)
+        say(`已儲存：品牌「${next.brand}」`)
+        return
+      }
+      say(
+        `已儲存：${choiceText(next, ctx)}${also.length > 0 ? `（和另外 ${also.length} 張）` : ''}`,
+      )
       close()
+    } catch {
+      say('無法連線至伺服器', 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** The carrier pays from this account here, saved at once (ADR-216). */
+  async function saveCarrier(carrierId: string, accountId: string | null) {
+    if (readOnly) return say('你只能檢視這個帳本', 'error')
+    setBusy(true)
+    try {
+      const { error } = await api.POST('/budgets/{budgetId}/invoices/batch', {
+        params: { path: { budgetId } },
+        body: { actions: [], carriers: [{ carrierId, accountId }] },
+      })
+      if (error) return say(apiErrorMessage(error), 'error')
+      await reload()
+      const name = accountId ? ctx.accounts.get(accountId)?.name : null
+      const carrier = carrierLabel(ctx.carriers.get(carrierId))
+      say(name ? `${carrier}從「${name}」付款` : `${carrier}不是付款方式`)
     } catch {
       say('無法連線至伺服器', 'error')
     } finally {
@@ -142,10 +220,12 @@ export function PhoneInvoices({
   async function sync() {
     setBusy(true)
     try {
-      const { error } = await api.POST('/invoice-source/sync')
+      const { error } = await api.POST('/invoice-source/sync', {
+        params: { query: { period: page.period } },
+      })
       if (error) return say(apiErrorMessage(error), 'error')
       const fresh = await reload()
-      say(`已更新：這一期 ${fresh.invoices.length} 張發票`)
+      say(`已取得：這一期 ${fresh.invoices.length} 張發票`)
     } catch {
       say('無法連線至伺服器', 'error')
     } finally {
@@ -155,7 +235,23 @@ export function PhoneInvoices({
 
   const sheetLine = draft ?? line
   const accepted = line ? accept(line) : null
+  const together = line
+    ? lines.filter((l) => togetherIds(lines, line).includes(l.id))
+    : []
   const link = line ? registerLink(line) : null
+  const brandOf = (l: InvoiceLine) => {
+    const { brand, company } = brandParts(l)
+    return (
+      <>
+        {brand}
+        {company && (
+          <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+            {company}
+          </span>
+        )}
+      </>
+    )
+  }
 
   return (
     <div className="-mx-4 -my-5 flex h-[calc(100%+2.5rem)] flex-col">
@@ -233,7 +329,7 @@ export function PhoneInvoices({
                 {shortDate(l.base.date)}
               </span>
               <span className="min-w-0 flex-1">
-                <span className="block truncate">{sellerText(l.base)}</span>
+                <span className="block truncate">{brandOf(l)}</span>
                 <span className="block truncate text-xs text-muted-foreground">
                   {itemsText(l.base)}
                 </span>
@@ -272,7 +368,7 @@ export function PhoneInvoices({
             <>
               <SheetHeader>
                 <SheetTitle>
-                  {sellerText(line.base)}{' '}
+                  {brandOf(line)}{' '}
                   <span className="amount">{money(line.base.amount)}</span>
                 </SheetTitle>
                 <SheetDescription>
@@ -292,6 +388,41 @@ export function PhoneInvoices({
                 <p className={tone[statusTone(line)]}>{statusText(line)}</p>
                 {!readOnly && page.matchable && (
                   <div className="space-y-2">
+                    <SheetRow
+                      label="品牌"
+                      value={line.brand || '選擇'}
+                      disabled={busy || line.base.status === 'elsewhere'}
+                      onClick={() => setPicking('brand')}
+                    />
+                    {line.base.items.length > 0 &&
+                      line.base.status !== 'recorded' && (
+                        <div className="flex items-center justify-between rounded-md border border-rule px-3 py-1.5">
+                          <span className="text-muted-foreground">
+                            品項→備註
+                          </span>
+                          <span className="flex gap-1" role="radiogroup">
+                            {(
+                              Object.keys(itemsNoteLabels) as Array<ItemsNote>
+                            ).map((k) => (
+                              <button
+                                key={k}
+                                type="button"
+                                role="radio"
+                                aria-checked={itemsNote === k}
+                                className={cn(
+                                  'rounded-full px-2.5 py-1 text-xs',
+                                  itemsNote === k
+                                    ? 'bg-accent text-foreground'
+                                    : 'text-muted-foreground',
+                                )}
+                                onClick={() => setItemsNote(k)}
+                              >
+                                {itemsNoteLabels[k]}
+                              </button>
+                            ))}
+                          </span>
+                        </div>
+                      )}
                     {draft?.on === NEW ? (
                       <NewTransaction
                         line={draft}
@@ -306,15 +437,28 @@ export function PhoneInvoices({
                           onClick={() =>
                             accepted.on === NEW
                               ? setDraft(accepted)
-                              : void apply(accepted)
+                              : void apply(withItemsNote(accepted), {
+                                  also: together
+                                    .map(accept)
+                                    .filter(
+                                      (l): l is InvoiceLine =>
+                                        typeof l !== 'string',
+                                    )
+                                    .map(withItemsNote),
+                                })
                           }
                         >
                           採用建議：{choiceText(accepted, ctx)}
+                          {together.length > 0 &&
+                            `（和另外 ${together.length} 張合計相符）`}
                         </Action>
                       )
                     )}
                     {draft?.on === NEW && (
-                      <Action disabled={busy} onClick={() => void apply(draft)}>
+                      <Action
+                        disabled={busy}
+                        onClick={() => void apply(withItemsNote(draft))}
+                      >
                         儲存新增交易
                       </Action>
                     )}
@@ -326,10 +470,17 @@ export function PhoneInvoices({
                           disabled={busy}
                           quiet
                           onClick={() =>
-                            void apply({ ...line, on: c.id, dismissed: false })
+                            void apply(
+                              withItemsNote({
+                                ...line,
+                                on: c.id,
+                                dismissed: false,
+                              }),
+                            )
                           }
                         >
-                          記到 {describeTransaction(c, ctx)}
+                          {c.numbers.length > 0 ? '加到' : '記到'}{' '}
+                          {describeTransaction(c, ctx)}
                         </Action>
                       ))}
                     {canCreate(line) && draft?.on !== NEW && (
@@ -341,6 +492,33 @@ export function PhoneInvoices({
                         }
                       >
                         新增一筆交易…
+                      </Action>
+                    )}
+                    {line.base.status === 'recorded' &&
+                      takesItemsNote(line) &&
+                      !itemsNoteOf(line) && (
+                        <Action
+                          disabled={busy}
+                          quiet
+                          onClick={() =>
+                            void apply({ ...line, itemsNote: true })
+                          }
+                        >
+                          把品項寫進交易的備註
+                        </Action>
+                      )}
+                    {line.base.carrierId && (
+                      <Action
+                        disabled={busy}
+                        quiet
+                        onClick={() => setPicking('carrier')}
+                      >
+                        {carrierLabel(ctx.carriers.get(line.base.carrierId))}
+                        的付款帳戶：
+                        {ctx.accounts.get(
+                          ctx.carriers.get(line.base.carrierId)?.accountId ??
+                            '',
+                        )?.name ?? '不是付款方式'}
                       </Action>
                     )}
                     {line.base.status === 'recorded' ? (
@@ -382,6 +560,57 @@ export function PhoneInvoices({
         </SheetContent>
       </Sheet>
 
+      <PickerSheet
+        open={picking === 'brand'}
+        onOpenChange={(o) => !o && setPicking(null)}
+        title="品牌"
+        selected={line?.brand}
+        autoFocus
+        options={(q) =>
+          line
+            ? rank(brandChoices(line, payees), q, (o) => o.label).map((o) => ({
+                id: o.value,
+                label: o.label,
+                hint: o.hint,
+              }))
+            : []
+        }
+        fresh={(q) => {
+          const t = q.trim()
+          return t && !payees.includes(t) && t !== line?.brand ? t : null
+        }}
+        onFresh={(value) => {
+          setPicking(null)
+          if (line) void apply(patchBrand(line, value), { keepOpen: true })
+        }}
+        onPick={(value) => {
+          setPicking(null)
+          if (line && value !== line.brand)
+            void apply(patchBrand(line, value), { keepOpen: true })
+        }}
+      />
+      <PickerSheet
+        open={picking === 'carrier'}
+        onOpenChange={(o) => !o && setPicking(null)}
+        title="這個載具從哪個帳戶付款"
+        selected={
+          line?.base.carrierId
+            ? (ctx.carriers.get(line.base.carrierId)?.accountId ?? 'none')
+            : null
+        }
+        options={(q) => [
+          { id: 'none', label: '不是付款方式' },
+          ...rank(usableAccounts(ctx), q, (a) => a.name).map((a) => ({
+            id: a.id,
+            label: a.name,
+          })),
+        ]}
+        onPick={(id) => {
+          setPicking(null)
+          const carrier = line?.base.carrierId
+          if (carrier) void saveCarrier(carrier, id === 'none' ? null : id)
+        }}
+      />
       <PickerSheet
         open={picking === 'account'}
         onOpenChange={(o) => !o && setPicking(null)}
@@ -433,7 +662,7 @@ function NewTransaction({
   return (
     <div className="space-y-2">
       <p className="text-muted-foreground">
-        新增交易：{line.payee || '（沒有收付款對象）'}
+        新增交易：{line.brand || '（沒有品牌）'}
       </p>
       <button type="button" className={row} onClick={() => onPick('account')}>
         <span className="text-muted-foreground">帳戶</span>
@@ -444,6 +673,30 @@ function NewTransaction({
         <span>{ctx.categories.get(line.categoryId ?? '')?.path ?? '選擇'}</span>
       </button>
     </div>
+  )
+}
+
+function SheetRow({
+  label,
+  value,
+  onClick,
+  disabled,
+}: {
+  label: string
+  value: string
+  onClick: () => void
+  disabled?: boolean
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      className="flex w-full items-center justify-between rounded-md border border-rule px-3 py-2.5 active:bg-accent disabled:opacity-50"
+    >
+      <span className="text-muted-foreground">{label}</span>
+      <span>{value}</span>
+    </button>
   )
 }
 

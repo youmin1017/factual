@@ -1118,6 +1118,27 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/budgets/{budgetId}/payees/{payeeId}/sellers/{taxId}': {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        budgetId: components['parameters']['BudgetId']
+        payeeId: components['parameters']['PayeeId']
+        taxId: string
+      }
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    post?: never
+    /** Forget that a company's invoices are this payee (ADR-215) */
+    delete: operations['forgetPayeeSeller']
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/budgets/{budgetId}/transactions/batch': {
     parameters: {
       query?: never
@@ -1201,13 +1222,16 @@ export interface paths {
     put?: never
     /**
      * Apply the invoices page's choices in one database transaction (:w)
-     * @description `link` puts the invoice's number on a transaction of the budget
-     *     (taking it off another that had it), `unlink` takes it off, `create`
-     *     makes a transaction from it (dated its day, its amount paid out of
-     *     the account) with the number, `dismiss` and `restore` say whether the
-     *     caller will record it. Linking and creating remember the seller's
-     *     payee. `carriers` say which account a carrier pays from in this
-     *     budget. All or nothing, with problems per invoice (or carrier).
+     * @description `link` adds the invoice's number to a transaction of the budget's
+     *     (taking it off another that had it, ADR-217), `unlink` takes it off,
+     *     `create` makes a transaction from it (dated its day, its amount paid
+     *     out of the account) with the number, `dismiss` and `restore` say
+     *     whether the caller will record it. An invoice is named by id or by
+     *     number. Linking and creating learn the seller's payee (ADR-215), and
+     *     `brands` learn one without recording; `itemsNote` makes the
+     *     transaction's note the items of its invoices (ADR-218). `carriers`
+     *     say which account a carrier pays from in this budget. All or nothing,
+     *     with problems per invoice (or carrier).
      */
     post: operations['saveInvoices']
     delete?: never
@@ -1229,7 +1253,7 @@ export interface paths {
      * Save the caller's 發票存摺 key, or the day it expires
      * @description A key is tried once (get_current_invoice_period) before it is kept,
      *     sealed with the instance's encryption key and never answered; the
-     *     invoices are then fetched (the first time the last six periods).
+     *     current period's invoices are then fetched (ADR-214).
      *     Without `key` only the expiry day changes. Errors: `invoice_key_refused`
      *     (422) when 發票存摺 refuses it, `invoices_unreachable` (502),
      *     `encryption_key_missing` (400), `key_required` (400) without a key
@@ -1253,7 +1277,7 @@ export interface paths {
     }
     get?: never
     put?: never
-    /** Fetch the current and the previous period now (:sync) */
+    /** Fetch a period now (:sync, or the 發票 page opening a due period, ADR-214) */
     post: operations['syncInvoices']
     delete?: never
     options?: never
@@ -2918,8 +2942,8 @@ export interface components {
       scheduleId?: string | null
       /** Format: date */
       occurrenceDate?: string | null
-      /** @description The e-invoice (統一發票) it paid for (ADR-209), as `XY12345678`; null for none. */
-      invoiceNumber?: string | null
+      /** @description The e-invoices (統一發票) it paid for (ADR-209, ADR-217), as `XY12345678`; empty for none. */
+      invoiceNumbers: string[]
       entries: components['schemas']['Entry'][]
     }
     OpenStatement: {
@@ -3121,6 +3145,12 @@ export interface components {
     }
     /** @enum {string} */
     RegisterScope: 'all' | 'onBudget' | 'offBudget'
+    PayeeSeller: {
+      /** @description The company's tax ID (統編). */
+      taxId: string
+      /** @description Its name as an invoice gave it. */
+      name: string
+    }
     Payee: {
       /** Format: uuid */
       id: string
@@ -3132,6 +3162,8 @@ export interface components {
       lastCategoryId: string | null
       /** Format: int32 */
       transactionCount: number
+      /** @description The companies whose invoices were recorded as this payee (ADR-215), the latest first. */
+      sellers: components['schemas']['PayeeSeller'][]
     }
     PayeeUpdate: {
       name: string
@@ -3176,8 +3208,8 @@ export interface components {
        * @description Where it stands among the transactions of its day (ADR-178). Left out, it keeps the one it has, unless its date changes: then it comes after the ordered transactions of its new day.
        */
       dayOrder?: number
-      /** @description The e-invoice it paid for (ADR-209): two letters and eight digits (spaces, hyphens and lower case are tidied away). An empty string takes it off; left out or null, the transaction keeps the one it has. A number already on another transaction of the budget is refused (`invoice_taken`). */
-      invoiceNumber?: string | null
+      /** @description The e-invoices it paid for (ADR-209, ADR-217): each two letters and eight digits (spaces, hyphens and lower case are tidied away). Empty takes them off; left out, the transaction keeps those it has. A number already on another transaction of the budget is refused (`invoice_taken`). */
+      invoiceNumbers?: string[]
     }
     DayOrder: {
       /** Format: uuid */
@@ -3253,6 +3285,8 @@ export interface components {
        * @description What it paid from the budget's own accounts.
        */
       paid: number
+      /** @description The invoices it carries already (ADR-217). */
+      numbers: string[]
       /**
        * Format: int32
        * @description How well it fits the invoice (ADR-211); 0 for the one it is recorded on.
@@ -3310,6 +3344,12 @@ export interface components {
        * @description The candidate it is paired with (status suggested).
        */
       suggestion: string | null
+      /** @description The numbers of the other invoices suggested with it on the same transaction, adding up to it (ADR-217). */
+      together: string[]
+      /** @description What the budget calls the seller (ADR-215) - the payee it was last recorded as, else its brand, else its name before 有限公司; for a recorded invoice, its transaction's payee when it has one. */
+      brand: string
+      /** @description The payees the seller's tax ID was recorded as, the latest first. */
+      brands: string[]
       /** @description Purchases it may be, best first. */
       candidates: components['schemas']['InvoiceTransaction'][]
       guess: components['schemas']['InvoiceGuess']
@@ -3325,10 +3365,27 @@ export interface components {
        * @description The account it pays from in this budget, when it is a means of payment.
        */
       accountId: string | null
+      /**
+       * Format: int64
+       * @description How many of the caller's invoices it has.
+       */
+      invoices: number
+      /**
+       * Format: date
+       * @description The day of its latest invoice.
+       */
+      lastDate: string | null
     }
     InvoicePage: {
       period: string
       currentPeriod: string
+      /** @description Whether the page should fetch the period now (ADR-214) - never fetched, or not settled and not fetched for 12 hours, with a working key. */
+      fetchDue: boolean
+      /**
+       * Format: date-time
+       * @description When the period was last fetched.
+       */
+      fetchedAt: string | null
       /** @description Whether the budget's invoices can be matched (a TWD budget). */
       matchable: boolean
       source: components['schemas']['InvoiceSource']
@@ -3336,8 +3393,13 @@ export interface components {
       carriers: components['schemas']['InvoiceCarrier'][]
     }
     InvoiceAction: {
-      /** Format: uuid */
-      invoiceId: string
+      /**
+       * Format: uuid
+       * @description The invoice; or give its number.
+       */
+      invoiceId?: string
+      /** @description The invoice's number, when its id is not given (the connector). */
+      number?: string
       /** @enum {string} */
       action: 'link' | 'unlink' | 'create' | 'dismiss' | 'restore'
       /**
@@ -3345,7 +3407,7 @@ export interface components {
        * @description link, the transaction; create, the new transaction's id (made up when left out).
        */
       transactionId?: string
-      /** @description create */
+      /** @description create, the new transaction's payee (the brand); link, the transaction's payee from now on (left out, kept). */
       payee?: string
       /**
        * Format: uuid
@@ -3357,8 +3419,10 @@ export interface components {
        * @description create (an on-budget account needs one)
        */
       categoryId?: string
-      /** @description create */
+      /** @description create, when itemsNote is not set */
       note?: string
+      /** @description link and create, the transaction's note becomes the items of the invoices it carries (ADR-218). */
+      itemsNote?: boolean
     }
     InvoiceCarrierAccount: {
       /** Format: uuid */
@@ -3369,9 +3433,17 @@ export interface components {
        */
       accountId: string | null
     }
+    InvoiceBrand: {
+      /** Format: uuid */
+      invoiceId?: string
+      number?: string
+      /** @description What the invoice's seller is called (ADR-215), learned for its tax ID; a recorded invoice's transaction takes it as its payee. */
+      payee: string
+    }
     InvoiceBatch: {
       actions?: components['schemas']['InvoiceAction'][]
       carriers?: components['schemas']['InvoiceCarrierAccount'][]
+      brands?: components['schemas']['InvoiceBrand'][]
     }
     InvoiceRecorded: {
       /** Format: uuid */
@@ -5984,6 +6056,29 @@ export interface operations {
       404: components['responses']['NotFound']
     }
   }
+  forgetPayeeSeller: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        budgetId: components['parameters']['BudgetId']
+        payeeId: components['parameters']['PayeeId']
+        taxId: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Forgotten */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      404: components['responses']['NotFound']
+    }
+  }
   saveTransactions: {
     parameters: {
       query?: never
@@ -6202,7 +6297,10 @@ export interface operations {
   }
   syncInvoices: {
     parameters: {
-      query?: never
+      query?: {
+        /** @description The period, as 11512; the current one by default. A period after the current one is refused (`invalid_period`). */
+        period?: string
+      }
       header?: never
       path?: never
       cookie?: never
@@ -6218,6 +6316,7 @@ export interface operations {
           'application/json': components['schemas']['InvoiceSource']
         }
       }
+      400: components['responses']['BadRequest']
       401: components['responses']['Unauthorized']
       404: components['responses']['NotFound']
       409: components['responses']['Conflict']

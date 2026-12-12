@@ -5,14 +5,16 @@ import type { Option } from './form'
 import type { Context } from './register.ts'
 
 // The 發票 page (ADR-212): one period of the caller's e-invoices, fetched
-// from 發票存摺 (ADR-210) and matched to the budget's transactions on the
-// server (ADR-211). A line is an invoice and what the owner wants of it:
-// the transaction it is recorded on (`on`: an id, NEW for a new one, or
-// null) and whether it is dismissed; how that differs from what is saved
-// is what `:w` sends (`invoiceBatch`). Being a wanted state rather than an
-// action, an undo laid over what standard mode saved meanwhile sends the
-// opposite (ADR-155). Nothing goes into a draft: the lines come from the
-// server again. Pure, tested with node.
+// from 發票存摺 (ADR-210, ADR-214) and matched to the budget's transactions
+// on the server (ADR-211, ADR-217). A line is an invoice and what the owner
+// wants of it: the transaction it is recorded on (`on`: an id, NEW for a
+// new one, or null), whether it is dismissed, what its seller is called
+// (`brand`, ADR-215) and whether its items become the note (`itemsNote`,
+// ADR-218); how that differs from what is saved is what `:w` sends
+// (`invoiceBatch`). Being a wanted state rather than an action, an undo
+// laid over what standard mode saved meanwhile sends the opposite
+// (ADR-155). Nothing goes into a draft: the lines come from the server
+// again. Pure, tested with node.
 
 export type Invoice = Schemas['Invoice']
 export type InvoicePage = Schemas['InvoicePage']
@@ -24,44 +26,44 @@ export type InvoiceAction = Schemas['InvoiceAction']
 
 export type InvoiceColumn =
   | 'date'
-  | 'seller'
+  | 'brand'
   | 'items'
   | 'amount'
   | 'carrier'
   | 'status'
   | 'transaction'
-  | 'payee'
   | 'account'
   | 'category'
+  | 'itemsNote'
 
 export const invoiceColumns: Array<InvoiceColumn> = [
   'date',
-  'seller',
+  'brand',
   'items',
   'amount',
   'carrier',
   'status',
   'transaction',
-  'payee',
   'account',
   'category',
+  'itemsNote',
 ]
 
 export const invoiceLabels: Record<InvoiceColumn, string> = {
   date: '日期',
-  seller: '店家',
+  brand: '品牌',
   items: '品項',
   amount: '金額',
   carrier: '載具',
   status: '狀態',
   transaction: '交易',
-  payee: '收付款對象',
   account: '帳戶',
   category: '類別',
+  itemsNote: '品項→備註',
 }
 
 /** The columns of a new transaction's parts. */
-export const newColumns: Array<InvoiceColumn> = ['payee', 'account', 'category']
+export const newColumns: Array<InvoiceColumn> = ['account', 'category']
 
 /** `on` for a transaction made from the invoice. */
 export const NEW = 'new'
@@ -76,11 +78,13 @@ export interface InvoiceLine {
   /** The transaction it is to be on: an id, NEW, or null for none. */
   on: string | null
   dismissed: boolean
+  /** What the seller is called (ADR-215): a payee, the server's guess until typed. */
+  brand: string
+  /** Whether the items become the transaction's note; null for the default (`itemsNoteOf`). */
+  itemsNote: boolean | null
   /** A new transaction's parts, from the guesses until typed. */
-  payee: string
   accountId: string | null
   categoryId: string | null
-  note: string
 }
 
 export function invoiceLines(invoices: Array<Invoice>): Array<InvoiceLine> {
@@ -90,23 +94,67 @@ export function invoiceLines(invoices: Array<Invoice>): Array<InvoiceLine> {
     deleted: false,
     on: savedOn(inv),
     dismissed: inv.status === 'dismissed',
-    payee: inv.guess.payee,
+    brand: inv.brand,
+    itemsNote: null,
     accountId: inv.guess.accountId,
     categoryId: inv.guess.categoryId,
-    note: inv.guess.note,
   }))
 }
 
 /** The transaction of the budget the saved invoice is on. */
-function savedOn(inv: Invoice): string | null {
+export function savedOn(inv: Invoice): string | null {
   return inv.status === 'recorded' ? (inv.transaction?.id ?? null) : null
 }
 
 export function isChanged(line: InvoiceLine): boolean {
   return (
     line.on !== savedOn(line.base) ||
-    line.dismissed !== (line.base.status === 'dismissed')
+    line.dismissed !== (line.base.status === 'dismissed') ||
+    brandChanged(line) ||
+    itemsNoteChanged(line)
   )
+}
+
+/** Whether the brand was typed otherwise than the server called it. */
+export function brandChanged(line: InvoiceLine): boolean {
+  return line.brand.trim() !== line.base.brand
+}
+
+/**
+ * Whether the items become the note unless the owner says otherwise
+ * (ADR-218): for a new transaction, and for one linked now whose note is
+ * empty; not when nothing is recorded or the line stays as it is.
+ */
+export function defaultItemsNote(line: InvoiceLine): boolean {
+  if (line.on === NEW) return true
+  if (line.on === null || line.on === savedOn(line.base)) return false
+  return (transactionOf(line, line.on)?.note.trim() ?? '') === ''
+}
+
+export function itemsNoteOf(line: InvoiceLine): boolean {
+  return line.itemsNote ?? defaultItemsNote(line)
+}
+
+export function itemsNoteChanged(line: InvoiceLine): boolean {
+  return line.itemsNote !== null && line.itemsNote !== defaultItemsNote(line)
+}
+
+/** Whether 品項→備註 means anything: the line is (or will be) on a transaction. */
+export function takesItemsNote(line: InvoiceLine): boolean {
+  return line.on !== null && line.base.items.length > 0
+}
+
+/** The 品項→備註 tick switched; back to the default when it is that. */
+export function toggleItemsNote(line: InvoiceLine): InvoiceLine | string {
+  if (!takesItemsNote(line))
+    return line.base.items.length === 0
+      ? '這張發票沒有品項'
+      : '先選要記到哪筆交易'
+  const want = !itemsNoteOf(line)
+  return {
+    ...line,
+    itemsNote: want === defaultItemsNote(line) ? null : want,
+  }
 }
 
 /** Lines changed since: unchanged ones take the newly saved invoice. */
@@ -164,10 +212,13 @@ export function statusText(line: InvoiceLine): string {
   if (line.on !== savedOn(inv)) {
     if (line.on === null) return '將拿掉號碼'
     if (line.on === NEW) return '將新增交易'
-    return '將記到交易'
+    const t = transactionOf(line, line.on)
+    return t && t.numbers.length > 0 ? '將加到交易' : '將記到交易'
   }
   if (line.dismissed !== (inv.status === 'dismissed'))
     return line.dismissed ? '將忽略' : '將恢復'
+  if (itemsNoteChanged(line)) return '將寫入品項'
+  if (brandChanged(line)) return '將改品牌'
   switch (inv.status) {
     case 'recorded':
       return '已記錄'
@@ -176,7 +227,9 @@ export function statusText(line: InvoiceLine): string {
     case 'dismissed':
       return '已忽略'
     case 'suggested':
-      return '有相符交易'
+      return inv.together.length > 0
+        ? `${inv.together.length + 1} 張合計相符`
+        : '有相符交易'
     case 'unrecorded':
       return '未記錄'
   }
@@ -231,21 +284,77 @@ const carrierKinds: Record<string, string> = {
   '1H0001': '一卡通',
 }
 
+/** A carrier's kind as people know it, else its type code. */
+export function carrierKindText(type: string): string {
+  return carrierKinds[type] ?? `其他（${type}）`
+}
+
 export function carrierLabel(c: InvoiceCarrier | undefined): string {
   if (!c) return ''
   return carrierKinds[c.type] ?? (c.name || c.type)
 }
 
-/** The shop as people call it: its brand, else its name before 有限公司. */
-export function sellerText(inv: Invoice): string {
-  if (inv.sellerBrand) return inv.sellerBrand
-  const name = inv.sellerName.trim()
+/** A company's name as people say it: before 股份有限公司 or 有限公司. */
+export function companyText(inv: Invoice): string {
+  return companyShort(inv.sellerName)
+}
+
+export function companyShort(full: string): string {
+  const name = full.trim()
   for (const suffix of ['股份有限公司', '有限公司']) {
     const i = name.indexOf(suffix)
     if (i > 0) return name.slice(0, i).trim()
     if (i === 0) return name
   }
   return name
+}
+
+/**
+ * The 品牌 cell (ADR-215): the brand, and the company after it, dim, when
+ * it says something else (果果迪 澐怡商行).
+ */
+export function brandParts(line: InvoiceLine): {
+  brand: string
+  company: string
+} {
+  const company = companyText(line.base)
+  const brand = line.brand.trim()
+  return { brand, company: company && company !== brand ? company : '' }
+}
+
+/** The company in full on hover: its name and tax ID. */
+export function companyTitle(inv: Invoice): string {
+  return [inv.sellerName, inv.sellerTaxId && `統編 ${inv.sellerTaxId}`]
+    .filter(Boolean)
+    .join('　')
+}
+
+/** Whether the brand is only the server's guess from the invoice (dim). */
+export function isBrandGuess(line: InvoiceLine): boolean {
+  const inv = line.base
+  return (
+    !brandChanged(line) && inv.status !== 'recorded' && inv.brands.length === 0
+  )
+}
+
+/** The brands the 品牌 cell offers: the company's first, then every payee. */
+export function brandChoices(
+  line: InvoiceLine,
+  payees: Array<string>,
+): Array<Option & { hint?: string }> {
+  const out: Array<Option & { hint?: string }> = []
+  const seen = new Set<string>()
+  for (const b of line.base.brands) {
+    if (seen.has(b)) continue
+    seen.add(b)
+    out.push({ value: b, label: b, hint: '這家公司' })
+  }
+  for (const p of payees) {
+    if (seen.has(p)) continue
+    seen.add(p)
+    out.push({ value: p, label: p })
+  }
+  return out
 }
 
 export function itemsText(inv: Invoice): string {
@@ -277,8 +386,10 @@ export function invoiceCellText(
   switch (col) {
     case 'date':
       return shortDate(inv.date)
-    case 'seller':
-      return sellerText(inv)
+    case 'brand': {
+      const { brand, company } = brandParts(line)
+      return company ? `${brand} ${company}` : brand
+    }
     case 'items':
       return itemsText(inv)
     case 'amount':
@@ -297,8 +408,8 @@ export function invoiceCellText(
         return `記在${inv.elsewhere ?? '其他帳本'}`
       return ''
     }
-    case 'payee':
-      return showsParts(line) ? line.payee : ''
+    case 'itemsNote':
+      return takesItemsNote(line) && itemsNoteOf(line) ? '✓' : ''
     case 'account':
       return showsParts(line)
         ? (ctx.accounts.get(line.accountId ?? '')?.name ?? '')
@@ -317,6 +428,27 @@ export function showsParts(line: InvoiceLine): boolean {
 }
 
 // ---------- what the keys do, each a new line or a message why not
+
+/**
+ * The lines `A` takes with this one: those suggested together on the same
+ * transaction (ADR-217) and not chosen otherwise yet.
+ */
+export function togetherIds(
+  lines: Array<InvoiceLine>,
+  line: InvoiceLine,
+): Array<string> {
+  const inv = line.base
+  if (inv.together.length === 0 || !inv.suggestion) return []
+  return lines
+    .filter(
+      (l) =>
+        l.id !== line.id &&
+        inv.together.includes(l.base.number) &&
+        l.base.suggestion === inv.suggestion &&
+        !isChanged(l),
+    )
+    .map((l) => l.id)
+}
 
 /** `A`: the suggestion, or a new transaction from the guesses. */
 export function accept(line: InvoiceLine): InvoiceLine | string {
@@ -365,9 +497,16 @@ export function transactionOptions(
     out.push({
       value: c.id,
       label: describeTransaction(c, ctx),
-      hint: c.id === inv.suggestion ? '相符' : c.note || undefined,
+      hint:
+        c.id === inv.suggestion && inv.together.length > 0
+          ? `和 ${inv.together.length} 張合計相符`
+          : c.numbers.length > 0
+            ? `加到這筆（已有 ${c.numbers.length} 張）`
+            : c.id === inv.suggestion
+              ? '相符'
+              : c.note || undefined,
     })
-  out.push({ value: NEW, label: '新增交易', hint: '用右邊三欄' })
+  out.push({ value: NEW, label: '新增交易', hint: '用帳戶、類別兩欄' })
   out.push(
     inv.status === 'recorded'
       ? { value: 'none', label: '拿掉號碼' }
@@ -390,10 +529,25 @@ export function pickTransaction(
   return { ...line, on: value, dismissed: false }
 }
 
+/**
+ * The brand typed (ADR-215): it does not change what the line does; empty
+ * is the server's again.
+ */
+export function patchBrand(
+  line: InvoiceLine,
+  text: string,
+): InvoiceLine | string {
+  if (line.base.status === 'elsewhere' && line.on === null)
+    return `記在${line.base.elsewhere ?? '其他帳本'}：到那個帳本改品牌`
+  const t = text.trim()
+  if ([...t].length > 64) return '品牌最多 64 個字'
+  return { ...line, brand: t === '' ? line.base.brand : t }
+}
+
 /** Typing a new transaction's part makes the line a new transaction. */
 export function patchPart(
   line: InvoiceLine,
-  col: 'payee' | 'account' | 'category',
+  col: 'account' | 'category',
   text: string,
   ctx: InvoiceContext,
 ): InvoiceLine | string {
@@ -401,8 +555,6 @@ export function patchPart(
   const t = text.trim()
   const next: InvoiceLine = { ...line, on: NEW, dismissed: false }
   switch (col) {
-    case 'payee':
-      return { ...next, payee: t }
     case 'account': {
       if (t === '') return { ...next, accountId: null }
       const found = usableAccounts(ctx).find((a) => a.name === t)
@@ -439,27 +591,62 @@ export function invoiceProblem(
   return null
 }
 
+/**
+ * What linking sends of the brand (ADR-215): the brand typed, or the
+ * server's for a transaction without a payee; nothing keeps its own.
+ */
+function linkPayee(line: InvoiceLine, txId: string): string | undefined {
+  const brand = line.brand.trim()
+  if (brand === '') return undefined
+  if (brandChanged(line)) return brand
+  return transactionOf(line, txId)?.payee ? undefined : brand
+}
+
 /** The batch action of a changed line. */
 export function actionOf(line: InvoiceLine): InvoiceAction | null {
   const saved = savedOn(line.base)
   const invoiceId = line.id
+  const itemsNote = itemsNoteOf(line)
   if (line.on !== saved) {
     if (line.on === null) return { invoiceId, action: 'unlink' }
     if (line.on === NEW)
       return {
         invoiceId,
         action: 'create',
-        payee: line.payee,
+        payee: line.brand.trim(),
         accountId: line.accountId ?? undefined,
         categoryId: line.categoryId ?? undefined,
-        note: line.note,
+        itemsNote,
       }
-    return { invoiceId, action: 'link', transactionId: line.on }
+    return {
+      invoiceId,
+      action: 'link',
+      transactionId: line.on,
+      payee: linkPayee(line, line.on),
+      itemsNote,
+    }
   }
+  // Staying on its transaction, with its brand or items written now.
+  if (saved !== null && (brandChanged(line) || itemsNoteChanged(line)))
+    return {
+      invoiceId,
+      action: 'link',
+      transactionId: saved,
+      payee: brandChanged(line) ? line.brand.trim() : undefined,
+      itemsNote,
+    }
   const wasDismissed = line.base.status === 'dismissed'
   if (line.dismissed !== wasDismissed)
     return { invoiceId, action: line.dismissed ? 'dismiss' : 'restore' }
   return null
+}
+
+/** The brand a line teaches without recording it (InvoiceBatch.brands). */
+export function brandOf(line: InvoiceLine): string | null {
+  if (!brandChanged(line)) return null
+  const a = actionOf(line)
+  if (a && (a.action === 'link' || a.action === 'create')) return null
+  return line.brand.trim()
 }
 
 export function invoiceBatch(
@@ -469,8 +656,13 @@ export function invoiceBatch(
   const actions = lines
     .map(actionOf)
     .filter((a): a is InvoiceAction => a !== null)
+  const brands = lines.flatMap((l) => {
+    const payee = brandOf(l)
+    return payee === null ? [] : [{ invoiceId: l.id, payee }]
+  })
   return {
     actions,
+    brands,
     carriers: [...carriers].map(([carrierId, accountId]) => ({
       carrierId,
       accountId,
@@ -482,7 +674,7 @@ export function invoiceBatch(
 export const invoiceProblemMessages: Record<string, string> = {
   not_found: '找不到這張發票或這筆交易',
   transaction_required: '選一筆交易',
-  transaction_has_invoice: '這筆交易已經有另一張發票',
+  invalid_payee_name: '品牌最多 64 個字',
   not_a_purchase: '期初餘額和餘額調整沒有發票',
   not_matchable: '只有新台幣的帳本能記發票',
   account_required: '新增交易要有帳戶',
@@ -667,7 +859,7 @@ export function sourceText(
 export function choiceText(line: InvoiceLine, ctx: InvoiceContext): string {
   if (line.on === NEW) {
     const parts = [
-      line.payee || '（沒有收付款對象）',
+      line.brand || '（沒有品牌）',
       ctx.accounts.get(line.accountId ?? '')?.name ?? '（選帳戶）',
     ]
     const category = ctx.categories.get(line.categoryId ?? '')?.path

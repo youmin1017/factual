@@ -3,6 +3,7 @@ import {
   ArrowUpRightIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  CreditCardIcon,
   RefreshCwIcon,
   TrophyIcon,
 } from 'lucide-react'
@@ -26,12 +27,15 @@ import {
   NEW,
   accept,
   accountChoices,
+  brandChoices,
+  brandParts,
   canCreate,
   carrierAccount,
   carrierChanges,
   carrierLabel,
   carrierWants,
   categoryChoices,
+  companyTitle,
   inShow,
   invoiceBatch,
   invoiceCellText,
@@ -40,24 +44,32 @@ import {
   invoiceLines,
   invoiceProblem,
   invoiceProblemMessages,
+  isBrandGuess,
   isChanged,
   isGuess,
   isShown,
+  itemsNoteOf,
   itemsText,
   mergeSaved,
   parsePeriod,
   parseShow,
+  patchBrand,
   patchPart,
   periodText,
   pickTransaction,
   registerLink,
+  savedOn,
   shiftPeriod,
+  shortMoment,
   showLabels,
   showsParts,
   statusText,
   statusTone,
   takeBack,
+  takesItemsNote,
+  togetherIds,
   toggleDismiss,
+  toggleItemsNote,
   transactionOf,
   transactionOptions,
   withCarrierAccount,
@@ -83,31 +95,33 @@ import type { Context } from '#/lib/register'
 import type { Suggestion } from '../register/cell-editor'
 
 // The 發票 page's grid (ADR-212): one period of the caller's invoices,
-// matched on the server (ADR-211). A line's choice (the transaction it is
-// to be on, a new one, or none; dismissed or not) waits in the buffer until
-// :w, which sends every change in one batch; standard mode (ADR-155)
-// ticks, clicks and saves as it goes. Nothing is kept in a draft: every
-// line comes from the server again.
+// matched on the server (ADR-211, ADR-217). A line's choice (the
+// transaction it is to be on, a new one, or none; dismissed or not), its
+// brand (ADR-215) and whether its items become the note (ADR-218) wait in
+// the buffer until :w, which sends every change in one batch; standard
+// mode (ADR-155) ticks, clicks and saves as it goes. Nothing is kept in a
+// draft: every line comes from the server again. A period not fetched
+// lately is fetched when the grid opens (ADR-214).
 
 const ROW_HEIGHT = 32
 const GUTTER = 28
 const STANDARD_GUTTER = 52
 const widths: Record<InvoiceColumn, number> = {
   date: 60,
-  seller: 120,
+  brand: 160,
   items: 150,
   amount: 76,
   carrier: 76,
   status: 104,
   transaction: 184,
-  payee: 120,
   account: 104,
   category: 132,
+  itemsNote: 84,
 }
 const stretch: Partial<Record<InvoiceColumn, number>> = {
   items: 0.35,
   transaction: 0.3,
-  seller: 0.15,
+  brand: 0.15,
   category: 0.2,
 }
 
@@ -167,12 +181,28 @@ interface Step {
 const COMMANDS = commandsOf(invoiceKeys)
 
 const editableColumns = new Set<InvoiceColumn>([
+  'brand',
   'transaction',
-  'payee',
   'account',
   'category',
+  'itemsNote',
 ])
 const transactionCol = invoiceColumns.indexOf('transaction')
+const brandCol = invoiceColumns.indexOf('brand')
+
+/** What a cell holds while typed in: the brand alone, without the company. */
+function editText(line: InvoiceLine, col: InvoiceColumn, ctx: InvoiceContext) {
+  return col === 'brand' ? line.brand : invoiceCellText(line, col, ctx)
+}
+
+/** What a save did to a line, for the message after it. */
+function savedKind(l: InvoiceLine) {
+  if (l.on !== savedOn(l.base))
+    return l.on === null ? 'off' : l.on === NEW ? 'made' : 'recorded'
+  if (l.dismissed !== (l.base.status === 'dismissed'))
+    return l.dismissed ? 'ignored' : 'back'
+  return 'named'
+}
 
 const toneClass = {
   done: 'text-positive',
@@ -191,13 +221,14 @@ export function InvoiceGrid({
   reload,
   onSaved,
   onPeriod,
+  onCarriers,
   onQuit,
 }: {
   budgetId: string
   /** The period's invoices, as last loaded. */
   page: InvoicePage
   ctx: Context
-  /** The budget's payees' names, offered in 收付款對象. */
+  /** The budget's payees' names, offered in 品牌. */
   payees: Array<string>
   keymap: Keymap
   /** A viewer: the lines are shown, nothing is changed. */
@@ -208,6 +239,8 @@ export function InvoiceGrid({
   onSaved: () => Promise<void>
   /** Goes to another period (the grid is made again for it). */
   onPeriod: (period: string) => void
+  /** The carriers' list (ADR-216). */
+  onCarriers: () => void
   onQuit: () => void
 }) {
   const navigate = useNavigate()
@@ -252,6 +285,7 @@ export function InvoiceGrid({
   const tickFrom = useRef(0)
   const tried = useRef('')
   const latest = useRef({ lines, wants })
+  const fetched = useRef(false)
 
   const ctx: InvoiceContext = {
     ...base,
@@ -288,6 +322,12 @@ export function InvoiceGrid({
   useEffect(() => {
     latest.current = { lines, wants }
   }, [lines, wants])
+  // A period not fetched lately is fetched once when it is opened (ADR-214).
+  useEffect(() => {
+    if (fetched.current || !page.fetchDue || page.source.status !== 'ok') return
+    fetched.current = true
+    void sync(true)
+  })
 
   // Standard mode saves as it goes (ADR-155): the line being typed in and
   // lines with problems wait; the same changes are not tried twice.
@@ -439,12 +479,38 @@ export function InvoiceGrid({
     tell(vim + tail, plain + tail)
   }
 
-  /** `A`: the suggestion, or a new transaction from the guesses. */
+  /**
+   * `A`: the suggestion, or a new transaction from the guesses; invoices
+   * suggested together on one transaction go with it (ADR-217).
+   */
   function acceptLines(ids: Array<string>) {
-    applyEach(ids, accept, (n) => [
+    const all = new Set(ids)
+    for (const l of linesOf(ids))
+      for (const id of togetherIds(lines, l)) all.add(id)
+    applyEach([...all], accept, (n) => [
       `${n} 張採用建議（:w 儲存）`,
       `${n} 張採用建議`,
     ])
+  }
+
+  /** 品項→備註: switched on each line (ADR-218), on when some are off. */
+  function itemsNoteLines(ids: Array<string>) {
+    const targets = linesOf(ids).filter(takesItemsNote)
+    const on = targets.some((l) => !itemsNoteOf(l))
+    applyEach(
+      ids,
+      (l) => {
+        if (!takesItemsNote(l)) return toggleItemsNote(l)
+        return itemsNoteOf(l) === on ? l : toggleItemsNote(l)
+      },
+      (n) =>
+        on
+          ? [
+              `${n} 張的品項會寫進交易的備註（:w 儲存）`,
+              `${n} 張的品項會寫進交易的備註`,
+            ]
+          : [`${n} 張不改備註（:w 儲存）`, `${n} 張不改備註`],
+    )
   }
 
   /** `x`: dismissed, or brought back when all are. */
@@ -524,6 +590,13 @@ export function InvoiceGrid({
     )
   }
 
+  /** `:carriers`: the carriers' list, once nothing waits to be saved. */
+  function goCarriers() {
+    if (dirty > 0 && !standard)
+      return say(`還有 ${dirty} 個未儲存（:w 儲存，:e! 放棄）`, 'error')
+    onCarriers()
+  }
+
   /** `[` `]` and `:period`: another period, once nothing waits to be saved. */
   function goPeriod(period: string) {
     if (period > page.currentPeriod) return say('還沒到這一期', 'error')
@@ -542,19 +615,25 @@ export function InvoiceGrid({
     say(`顯示${showLabels[next]}的發票`)
   }
 
-  async function sync() {
-    if (dirty > 0 && !standard)
+  /**
+   * `:sync`: the shown period fetched now; `auto` when the grid opens on a
+   * period not fetched lately. What was chosen meanwhile stays.
+   */
+  async function sync(auto = false) {
+    if (!auto && dirty > 0 && !standard)
       return say(`還有 ${dirty} 個未儲存（:w 儲存，:e! 放棄）`, 'error')
-    say('向發票存摺取發票…')
+    say(`向發票存摺取 ${periodText(page.period)} 的發票…`)
     try {
-      const { error } = await api.POST('/invoice-source/sync')
+      const { error } = await api.POST('/invoice-source/sync', {
+        params: { query: { period: page.period } },
+      })
       if (error) return say(apiErrorMessage(error), 'error')
       const fresh = await reload()
       setLines(
         mergeSaved(fresh.invoices, latest.current.lines.filter(isChanged)),
       )
       setCarriers(fresh.carriers)
-      say(`已更新：這一期 ${fresh.invoices.length} 張發票`)
+      say(`已取得：這一期 ${fresh.invoices.length} 張發票`)
     } catch {
       say('無法連線至伺服器', 'error')
     }
@@ -568,8 +647,6 @@ export function InvoiceGrid({
     switch (col) {
       case 'date':
         return `${inv.issuedAt.slice(0, 10)} 開立，發票號碼 ${inv.number}`
-      case 'seller':
-        return `${inv.sellerName}${inv.sellerTaxId ? `（統編 ${inv.sellerTaxId}）` : ''}`
       case 'items':
         return itemsText(inv) || '這張發票沒有品項'
       case 'amount':
@@ -590,6 +667,16 @@ export function InvoiceGrid({
     }
     if (readOnly) return '你只能檢視這個帳本，不能記錄發票'
     if (!page.matchable) return '只有新台幣的帳本能記發票'
+    if (col === 'brand')
+      return inv.status === 'elsewhere' && line.on === null
+        ? `記在${inv.elsewhere ?? '其他帳本'}：到那個帳本改品牌`
+        : null
+    if (col === 'itemsNote')
+      return takesItemsNote(line)
+        ? null
+        : inv.items.length === 0
+          ? '這張發票沒有品項'
+          : '先選要記到哪筆交易，才能把品項寫進備註'
     if (col !== 'transaction' && !canCreate(line))
       return '已記錄的發票：dd 拿掉號碼才能另外新增交易'
     return null
@@ -602,15 +689,15 @@ export function InvoiceGrid({
     setCursor({ row: index, col: colIndex })
     const reason = editable(line, col)
     if (reason) return say(reason, editableColumns.has(col) ? 'error' : 'info')
-    setEdit(clear ? '' : invoiceCellText(line, col, ctx))
+    if (col === 'itemsNote') return itemsNoteLines([line.id])
+    setEdit(clear ? '' : editText(line, col, ctx))
     setPick(0)
     setNavigated(false)
     setMode('insert')
   }
 
   /** The cell's text when typing in it began: Enter on it unchanged changes nothing. */
-  const own =
-    mode === 'insert' && current ? invoiceCellText(current, column, ctx) : ''
+  const own = mode === 'insert' && current ? editText(current, column, ctx) : ''
 
   function suggestions(): Array<Suggestion> {
     if (mode !== 'insert' || !current) return []
@@ -622,11 +709,14 @@ export function InvoiceGrid({
           own,
           (o) => o.label,
         ).map((o) => ({ value: o.value, label: o.label, hint: o.hint }))
-      case 'payee':
-        return rankCell(payees, edit, own, (p) => p, 8).map((p) => ({
-          value: p,
-          label: p,
-        }))
+      case 'brand':
+        return rankCell(
+          brandChoices(current, payees),
+          edit,
+          own,
+          (o) => o.label,
+          8,
+        ).map((o) => ({ value: o.value, label: o.label, hint: o.hint }))
       case 'account':
         return rankCell(accountChoices(ctx), edit, own, (o) => o.label)
       case 'category':
@@ -643,10 +733,10 @@ export function InvoiceGrid({
     if (edit === '') return -1
     const exact = options.findIndex((o) => o.label === edit)
     if (exact >= 0) return exact
-    // The cell's own text that is no option (記在…) takes nothing; a payee
+    // The cell's own text that is no option (記在…) takes nothing; a brand
     // is free text: Enter keeps what is typed.
     if (edit === own) return -1
-    return column === 'payee' ? -1 : 0
+    return column === 'brand' ? -1 : 0
   }
 
   function chosenText(): string {
@@ -668,9 +758,11 @@ export function InvoiceGrid({
     const next =
       column === 'transaction'
         ? pickTransaction(current, value)
-        : column === 'payee' || column === 'account' || column === 'category'
-          ? patchPart(current, column, value, ctx)
-          : current
+        : column === 'brand'
+          ? patchBrand(current, value)
+          : column === 'account' || column === 'category'
+            ? patchPart(current, column, value, ctx)
+            : current
     if (typeof next === 'string') {
       say(next, 'error')
       return null
@@ -699,17 +791,21 @@ export function InvoiceGrid({
         setMode('normal')
         return true
       }
-      if (editableColumns.has(c) && !editable(line, c)) break
+      if (editableColumns.has(c) && c !== 'itemsNote' && !editable(line, c))
+        break
     }
     setCursor((at) => ({ ...at, col }))
-    setEdit(invoiceCellText(line, invoiceColumns[col], ctx))
+    setEdit(editText(line, invoiceColumns[col], ctx))
     setCaretPoint(null)
     setPick(0)
     setNavigated(false)
     return true
   }
 
-  /** Enter or `i` on a cell: the four of a choice are typed; the rest say what they are. */
+  /**
+   * Enter or `i` on a cell: the brand and the choice's cells are typed,
+   * 品項→備註 is switched; the rest say what they are.
+   */
   function actOnCell(index: number, col: number, clear = false) {
     startInsertAt(index, col, clear)
   }
@@ -793,21 +889,21 @@ export function InvoiceGrid({
       setWants(nextWants)
       setProblems(found)
       if (!standard) history.current = { undo: [], redo: [] }
-      const count = (fn: (l: InvoiceLine) => boolean) =>
-        sending.filter(fn).length
-      const recorded = count((l) => l.on !== null && l.on !== NEW)
-      const made = count((l) => l.on === NEW)
-      const off = count((l) => l.on === null && l.base.status === 'recorded')
-      const ignored = count(
-        (l) => l.on === null && l.base.status !== 'recorded' && l.dismissed,
-      )
-      const back = sending.length - recorded - made - off - ignored
+      const count = (kind: ReturnType<typeof savedKind>) =>
+        sending.filter((l) => savedKind(l) === kind).length
+      const recorded = count('recorded')
+      const made = count('made')
+      const off = count('off')
+      const ignored = count('ignored')
+      const back = count('back')
+      const named = count('named')
       const done = [
         recorded ? `記到交易 ${recorded} 張` : '',
         made ? `新增交易 ${made} 筆` : '',
         off ? `拿掉號碼 ${off} 張` : '',
         ignored ? `不記錄 ${ignored} 張` : '',
         back ? `恢復 ${back} 張` : '',
+        named ? `改品牌或備註 ${named} 張` : '',
         carriersSent.size ? `載具 ${carriersSent.size} 個` : '',
       ]
         .filter(Boolean)
@@ -850,6 +946,8 @@ export function InvoiceGrid({
     else if (cmd === 'e!') await discard()
     else if (cmd === 'accept') acceptLines(ids)
     else if (cmd === 'ignore') dismissLines(ids)
+    else if (cmd === 'items') itemsNoteLines(ids)
+    else if (cmd === 'carriers') goCarriers()
     else if (name === 'show') {
       const next = parseShow(arg)
       if (!next)
@@ -1290,6 +1388,23 @@ export function InvoiceGrid({
                 選交易…{keys('Enter')}
               </ContextMenuItem>
             )}
+            {one && (
+              <ContextMenuItem
+                onSelect={act(() => {
+                  setCaretPoint(null)
+                  startInsertAt(visible.indexOf(one), brandCol)
+                })}
+              >
+                改品牌…
+              </ContextMenuItem>
+            )}
+            <ContextMenuItem
+              disabled={!chosen.some(takesItemsNote)}
+              onSelect={act(() => itemsNoteLines(ids))}
+            >
+              品項寫進備註{count}
+              {keys(':items')}
+            </ContextMenuItem>
             <ContextMenuItem onSelect={act(() => dismissLines(ids))}>
               {allDismissed ? '恢復待處理' : '不記錄'}
               {count}
@@ -1392,7 +1507,12 @@ export function InvoiceGrid({
             <button
               type="button"
               className={cn(button, 'text-muted-foreground')}
-              title={standard ? '立刻取得發票' : '立刻取得發票 :sync'}
+              title={
+                (page.fetchedAt
+                  ? `${shortMoment(page.fetchedAt)} 取得過；`
+                  : '這一期還沒取得過；') +
+                (standard ? '立刻取得這一期' : '立刻取得這一期 :sync')
+              }
               onMouseDown={keep}
               onClick={() => void sync()}
             >
@@ -1400,6 +1520,20 @@ export function InvoiceGrid({
               取得
             </button>
           )}
+          <button
+            type="button"
+            className={cn(button, 'text-muted-foreground')}
+            title={
+              standard
+                ? '載具清單：設定每個載具從哪個帳戶付款'
+                : '載具清單 :carriers'
+            }
+            onMouseDown={keep}
+            onClick={goCarriers}
+          >
+            <CreditCardIcon className="size-3.5" />
+            載具
+          </button>
         </div>
         <div className="flex items-center gap-1" aria-label="顯示">
           {(Object.keys(showLabels) as Array<InvoiceShow>).map((k) => (
@@ -1439,6 +1573,10 @@ export function InvoiceGrid({
               : [
                   { label: '採用建議', run: () => acceptLines(targetIds()) },
                   { label: '不記錄', run: () => dismissLines(targetIds()) },
+                  {
+                    label: '品項→備註',
+                    run: () => itemsNoteLines(targetIds()),
+                  },
                   {
                     label: '拿回',
                     run: () => takeBackLines(targetIds()),
@@ -1696,7 +1834,7 @@ export function InvoiceGrid({
                     : '',
                   `${showLabels[show]}${hidden > 0 ? `（另有 ${hidden} 張）` : ''}`,
                   standard
-                    ? '點「交易」選交易 · 右鍵更多動作 · 改完自動儲存'
+                    ? '點「交易」選交易 · 點「品牌」改品牌 · 右鍵更多動作 · 改完自動儲存'
                     : 'A 採用 · Enter 選交易 · x 不記錄 · dd 拿回 · gx 開啟交易 · [ ] 換期 · :w 儲存 · ? 快捷鍵',
                 ]
                   .filter(Boolean)
@@ -1815,15 +1953,53 @@ function InvoiceRow({
                 {text(c)}
               </span>
             )
-          case 'seller':
+          case 'brand': {
+            // The brand, and the company after it, dim (ADR-215).
+            const { brand, company } = brandParts(line)
             return (
               <span
                 key={c}
                 data-col={col}
-                className={cell}
-                title={`${inv.sellerName}${inv.sellerTaxId ? ` · 統編 ${inv.sellerTaxId}` : ''}`}
+                className={cn(cell, 'gap-1.5')}
+                title={
+                  companyTitle(inv) +
+                  (isBrandGuess(line)
+                    ? '\n還沒有品牌：打上品牌，這家公司以後的發票都會用它'
+                    : '')
+                }
               >
-                <span className="truncate">{text(c)}</span>
+                <span className="truncate">{brand}</span>
+                {company && (
+                  <span className="truncate text-xs text-muted-foreground">
+                    {company}
+                  </span>
+                )}
+              </span>
+            )
+          }
+          case 'itemsNote':
+            return (
+              <span
+                key={c}
+                data-col={col}
+                className={cn(cell, 'justify-center')}
+                title={
+                  takesItemsNote(line)
+                    ? itemsNoteOf(line)
+                      ? '品項會寫進交易的備註'
+                      : '交易的備註不變'
+                    : undefined
+                }
+              >
+                {takesItemsNote(line) && (
+                  <Checkbox
+                    aria-label="品項寫進備註"
+                    checked={itemsNoteOf(line)}
+                    onClick={(e) => e.preventDefault()}
+                    onKeyDown={(e) => e.preventDefault()}
+                    tabIndex={-1}
+                  />
+                )}
               </span>
             )
           case 'items':
@@ -1890,7 +2066,6 @@ function InvoiceRow({
                 )}
               </span>
             )
-          case 'payee':
           case 'account':
           case 'category':
             return (

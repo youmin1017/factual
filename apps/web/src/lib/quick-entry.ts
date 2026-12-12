@@ -487,7 +487,8 @@ export function entryProblem(
   if (e.invoice && normalizeInvoice(e.invoice) === null) {
     return {
       field: 'invoice',
-      message: '發票號碼是兩個英文字母加八個數字，例如 XY12345678',
+      message:
+        '發票號碼是兩個英文字母加八個數字，例如 XY12345678；幾張就用空白分開',
     }
   }
   const row = entryRow(e, ctx, base)

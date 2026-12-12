@@ -279,13 +279,15 @@ assert.deepEqual(entryInput(lunch, ctx), {
   ],
 })
 // The e-invoice number (ADR-209): tidied, and refused when it is no number.
-assert.equal(
-  entryInput({ ...lunch, invoice: 'xy 12345678' }, ctx)?.invoiceNumber,
-  'XY12345678',
+assert.deepEqual(
+  entryInput({ ...lunch, invoice: 'xy 12345678 ab00000001' }, ctx)
+    ?.invoiceNumbers,
+  ['XY12345678', 'AB00000001'],
 )
 assert.deepEqual(entryProblem({ ...lunch, invoice: 'XY1234' }, ctx), {
   field: 'invoice',
-  message: '發票號碼是兩個英文字母加八個數字，例如 XY12345678',
+  message:
+    '發票號碼是兩個英文字母加八個數字，例如 XY12345678；幾張就用空白分開',
 })
 const pay: QuickEntry = {
   ...blank,
@@ -331,6 +333,7 @@ assert.equal(readEntryDraft(JSON.stringify({ version: 1, entry: {} })), null)
     note: '早餐',
     needsReview: false,
     isOpening: false,
+    invoiceNumbers: [],
     dayOrder: 2,
     entries: [
       {

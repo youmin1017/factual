@@ -132,6 +132,7 @@ const tx = (
   note: '',
   needsReview: false,
   isOpening: false,
+  invoiceNumbers: [],
   entries,
   ...extra,
 })
@@ -152,30 +153,47 @@ assert.equal(
   'clean',
 )
 
-// The e-invoice number (ADR-209): tidied as typed, part of the status.
+// The e-invoice numbers (ADR-209, ADR-217): tidied as typed, separated by
+// spaces, part of the status.
 assert.equal(normalizeInvoice(' xy-1234 5678 '), 'XY12345678')
 assert.equal(normalizeInvoice('ＸＹ１２３４５６７８'), 'XY12345678')
+assert.equal(
+  normalizeInvoice('xy12345678, ab00000001 XY12345678'),
+  'XY12345678 AB00000001',
+)
 assert.equal(normalizeInvoice(''), '')
 assert.equal(normalizeInvoice('XY1234'), null)
+assert.equal(normalizeInvoice('XY12345678 AB1'), null)
 assert.equal(lunchRow.invoice, '')
-assert.equal(toInput(lunchRow, ctx).invoiceNumber, '')
-const numberedLunch = { ...lunchRow, invoice: 'XY12345678' }
+assert.deepEqual(toInput(lunchRow, ctx).invoiceNumbers, [])
+const numberedLunch = { ...lunchRow, invoice: 'XY12345678 AB00000001' }
 assert.equal(rowStatus(numberedLunch, ctx), 'changed')
-assert.equal(toInput(numberedLunch, ctx).invoiceNumber, 'XY12345678')
+assert.deepEqual(toInput(numberedLunch, ctx).invoiceNumbers, [
+  'XY12345678',
+  'AB00000001',
+])
 const savedNumber = tx('inv', [entry(card, food, -58)], {
-  invoiceNumber: 'XY87654321',
+  invoiceNumbers: ['AB00000001', 'XY87654321'],
 })
 const savedRow = rowFromTransaction(savedNumber, card)
-assert.equal(savedRow.invoice, 'XY87654321')
+assert.equal(savedRow.invoice, 'AB00000001 XY87654321')
 assert.equal(rowStatus(savedRow, ctx), 'clean')
+assert.equal(
+  rowStatus({ ...savedRow, invoice: 'XY87654321 AB00000001' }, ctx),
+  'clean',
+  'the order typed is no change',
+)
 assert.equal(rowStatus({ ...savedRow, invoice: '' }, ctx), 'changed')
-// A row from an older draft has no field: it keeps the saved number, and a
+// A row from an older draft has no field: it keeps the saved numbers, and a
 // new one sends none.
 const { invoice: _dropped, ...olderDraft } = savedRow
 assert.equal(rowStatus(olderDraft, ctx), 'clean')
-assert.equal(toInput(olderDraft, ctx).invoiceNumber, 'XY87654321')
+assert.deepEqual(toInput(olderDraft, ctx).invoiceNumbers, [
+  'AB00000001',
+  'XY87654321',
+])
 const { invoice: _none, ...olderNew } = newRow('o', '2026-11-03', card)
-assert.equal(toInput(olderNew, ctx).invoiceNumber, undefined)
+assert.equal(toInput(olderNew, ctx).invoiceNumbers, undefined)
 assert.equal(
   isBlankNew({ ...newRow('b', '2026-11-03', card), invoice: 'AB12345678' }),
   false,
@@ -735,7 +753,7 @@ assert.deepEqual(
   numbered.map((r) => r.invoice),
   ['AB12345678', 'AB12345678', ''],
 )
-assert.equal(toInput(numbered[1], ctx).invoiceNumber, 'AB12345678')
+assert.deepEqual(toInput(numbered[1], ctx).invoiceNumbers, ['AB12345678'])
 // A new transfer gets a row on the other account when it is shown.
 const fresh = {
   ...newRow('n', '2026-11-06', bank),

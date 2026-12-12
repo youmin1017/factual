@@ -180,6 +180,7 @@ function tx(
     note,
     needsReview: false,
     isOpening: false,
+    invoiceNumbers: [],
     entries: entries.map(([accountId, categoryId, amount, memo], i) => ({
       id: `${id}-${i}`,
       accountId,
@@ -244,9 +245,9 @@ assert.deepEqual(hits('外食'), [lunch.id, shared.id], 'free text: category')
 assert.deepEqual(hits('台新 菜'), [market.id], 'free words all hold')
 assert.deepEqual(hits('-全聯 date:2026-11'), [lunch.id])
 
-// The e-invoice number (ADR-209).
+// The e-invoice numbers (ADR-209, ADR-217).
 {
-  const withInvoice = { ...lunch, invoiceNumber: 'XY12345678' }
+  const withInvoice = { ...lunch, invoiceNumbers: ['AB00000001', 'XY12345678'] }
   const m = (text: string) => {
     const x = matcher(q(text), ctx)
     return [withInvoice, market]
