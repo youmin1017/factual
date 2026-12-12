@@ -68,9 +68,9 @@ func (s *server) GetHealth(ctx context.Context, _ api.GetHealthRequestObject) (a
 
 	if err := s.deps.DB.Ping(ctx); err != nil {
 		slog.Warn("health check: database unreachable", "err", err)
-		return api.GetHealth503JSONResponse{Status: api.Degraded}, nil
+		return api.GetHealth503JSONResponse{Status: api.HealthStatusDegraded}, nil
 	}
-	return api.GetHealth200JSONResponse{Status: api.Ok}, nil
+	return api.GetHealth200JSONResponse{Status: api.HealthStatusOk}, nil
 }
 
 // New builds the echo instance.

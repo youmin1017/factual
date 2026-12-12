@@ -51,8 +51,8 @@ func TestHealth(t *testing.T) {
 		wantStatus int
 		wantBody   api.HealthStatus
 	}{
-		{"database up", fakeDB{}, http.StatusOK, api.Ok},
-		{"database down", fakeDB{err: errors.New("connection refused")}, http.StatusServiceUnavailable, api.Degraded},
+		{"database up", fakeDB{}, http.StatusOK, api.HealthStatusOk},
+		{"database down", fakeDB{err: errors.New("connection refused")}, http.StatusServiceUnavailable, api.HealthStatusDegraded},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

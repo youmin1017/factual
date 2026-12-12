@@ -29,6 +29,7 @@ tags:
   - name: calendar
   - name: splitting
   - name: users
+  - name: invoices
 paths:
   /healthz:
     $ref: './system.yaml#/paths/health'
@@ -142,6 +143,14 @@ paths:
     $ref: './transactions.yaml#/paths/batch'
   /budgets/{budgetId}/transactions/reviewed:
     $ref: './transactions.yaml#/paths/reviewed'
+  /budgets/{budgetId}/invoices:
+    $ref: './invoices.yaml#/paths/invoices'
+  /budgets/{budgetId}/invoices/batch:
+    $ref: './invoices.yaml#/paths/batch'
+  /invoice-source:
+    $ref: './invoices.yaml#/paths/source'
+  /invoice-source/sync:
+    $ref: './invoices.yaml#/paths/sync'
 
   /budgets/{budgetId}/schedules:
     $ref: './schedules.yaml#/paths/schedules'

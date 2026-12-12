@@ -1169,6 +1169,98 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/budgets/{budgetId}/invoices': {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        budgetId: components['parameters']['BudgetId']
+      }
+      cookie?: never
+    }
+    /** The caller's invoices of a period, matched to the budget's transactions */
+    get: operations['listInvoices']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/budgets/{budgetId}/invoices/batch': {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        budgetId: components['parameters']['BudgetId']
+      }
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Apply the invoices page's choices in one database transaction (:w)
+     * @description `link` puts the invoice's number on a transaction of the budget
+     *     (taking it off another that had it), `unlink` takes it off, `create`
+     *     makes a transaction from it (dated its day, its amount paid out of
+     *     the account) with the number, `dismiss` and `restore` say whether the
+     *     caller will record it. Linking and creating remember the seller's
+     *     payee. `carriers` say which account a carrier pays from in this
+     *     budget. All or nothing, with problems per invoice (or carrier).
+     */
+    post: operations['saveInvoices']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/invoice-source': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /** Whether the caller's 發票存摺 is connected */
+    get: operations['getInvoiceSource']
+    /**
+     * Save the caller's 發票存摺 key, or the day it expires
+     * @description A key is tried once (get_current_invoice_period) before it is kept,
+     *     sealed with the instance's encryption key and never answered; the
+     *     invoices are then fetched (the first time the last six periods).
+     *     Without `key` only the expiry day changes. Errors: `invoice_key_refused`
+     *     (422) when 發票存摺 refuses it, `invoices_unreachable` (502),
+     *     `encryption_key_missing` (400), `key_required` (400) without a key
+     *     saved before.
+     */
+    put: operations['saveInvoiceSource']
+    post?: never
+    /** Forget the caller's key (the invoices fetched stay) */
+    delete: operations['deleteInvoiceSource']
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/invoice-source/sync': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /** Fetch the current and the previous period now (:sync) */
+    post: operations['syncInvoices']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/budgets/{budgetId}/schedules': {
     parameters: {
       query?: never
@@ -3115,6 +3207,188 @@ export interface components {
        */
       reviewed: number
     }
+    InvoiceSource: {
+      /**
+       * @description none without a key; invalid once 發票存摺 refused it; expired after the day it expires.
+       * @enum {string}
+       */
+      status: 'none' | 'ok' | 'invalid' | 'expired'
+      /** @description The key's last four characters. */
+      keyHint: string
+      /** Format: date */
+      expiresOn: string | null
+      /** @description Why the last fetch failed, or empty. */
+      error: string
+      /** Format: date-time */
+      syncedAt: string | null
+      /**
+       * Format: int64
+       * @description How many of the caller's invoices are kept.
+       */
+      invoices: number
+      /** @description Whether the server can keep a key (it has FACTUAL_ENCRYPTION_KEY). */
+      canSave: boolean
+    }
+    InvoiceItem: {
+      name: string
+      /** Format: double */
+      quantity: number
+      /** Format: double */
+      amount: number
+    }
+    InvoiceTransaction: {
+      /** Format: uuid */
+      id: string
+      /** Format: date */
+      date: string
+      payee: string
+      /**
+       * Format: uuid
+       * @description The account it paid from.
+       */
+      accountId: string
+      note: string
+      /**
+       * Format: int64
+       * @description What it paid from the budget's own accounts.
+       */
+      paid: number
+      /**
+       * Format: int32
+       * @description How well it fits the invoice (ADR-211); 0 for the one it is recorded on.
+       */
+      score: number
+    }
+    /** @description What a new transaction for it would be. */
+    InvoiceGuess: {
+      payee: string
+      /** Format: uuid */
+      accountId: string | null
+      /** Format: uuid */
+      categoryId: string | null
+      note: string
+    }
+    Invoice: {
+      /** Format: uuid */
+      id: string
+      number: string
+      /** Format: date-time */
+      issuedAt: string
+      /**
+       * Format: date
+       * @description Its day in Taiwan.
+       */
+      date: string
+      /**
+       * Format: int64
+       * @description In TWD, the budget's minor units when it is a TWD budget.
+       */
+      amount: number
+      /** @description What it was issued in (the amount is always TWD). */
+      currency: string
+      /** Format: int64 */
+      prize: number
+      sellerTaxId: string
+      sellerName: string
+      sellerBrand: string
+      /** Format: uuid */
+      carrierId: string | null
+      items: components['schemas']['InvoiceItem'][]
+      /** @enum {string} */
+      status:
+        | 'recorded'
+        | 'elsewhere'
+        | 'dismissed'
+        | 'suggested'
+        | 'unrecorded'
+      /** @description The transaction of the budget it is recorded on. */
+      transaction: components['schemas']['InvoiceTransaction'] | null
+      /** @description The caller's other budget it is recorded in. */
+      elsewhere: string | null
+      /**
+       * Format: uuid
+       * @description The candidate it is paired with (status suggested).
+       */
+      suggestion: string | null
+      /** @description Purchases it may be, best first. */
+      candidates: components['schemas']['InvoiceTransaction'][]
+      guess: components['schemas']['InvoiceGuess']
+    }
+    InvoiceCarrier: {
+      /** Format: uuid */
+      id: string
+      /** @description 發票存摺's carrier type, as 3J0002 (手機條碼) or 1K0001 (悠遊卡). */
+      type: string
+      name: string
+      /**
+       * Format: uuid
+       * @description The account it pays from in this budget, when it is a means of payment.
+       */
+      accountId: string | null
+    }
+    InvoicePage: {
+      period: string
+      currentPeriod: string
+      /** @description Whether the budget's invoices can be matched (a TWD budget). */
+      matchable: boolean
+      source: components['schemas']['InvoiceSource']
+      invoices: components['schemas']['Invoice'][]
+      carriers: components['schemas']['InvoiceCarrier'][]
+    }
+    InvoiceAction: {
+      /** Format: uuid */
+      invoiceId: string
+      /** @enum {string} */
+      action: 'link' | 'unlink' | 'create' | 'dismiss' | 'restore'
+      /**
+       * Format: uuid
+       * @description link, the transaction; create, the new transaction's id (made up when left out).
+       */
+      transactionId?: string
+      /** @description create */
+      payee?: string
+      /**
+       * Format: uuid
+       * @description create
+       */
+      accountId?: string
+      /**
+       * Format: uuid
+       * @description create (an on-budget account needs one)
+       */
+      categoryId?: string
+      /** @description create */
+      note?: string
+    }
+    InvoiceCarrierAccount: {
+      /** Format: uuid */
+      carrierId: string
+      /**
+       * Format: uuid
+       * @description null, it is not a means of payment.
+       */
+      accountId: string | null
+    }
+    InvoiceBatch: {
+      actions?: components['schemas']['InvoiceAction'][]
+      carriers?: components['schemas']['InvoiceCarrierAccount'][]
+    }
+    InvoiceRecorded: {
+      /** Format: uuid */
+      invoiceId: string
+      /** Format: uuid */
+      transactionId: string
+    }
+    InvoiceBatchSaved: {
+      /** @description Each invoice linked or recorded, with its transaction. */
+      recorded: components['schemas']['InvoiceRecorded'][]
+    }
+    InvoiceSourceInput: {
+      /** @description The key made in the app (inv_…); left out, the saved one stays. */
+      key?: string
+      /** Format: date */
+      expiresOn?: string | null
+    }
     /**
      * @description How the schedule counts in its envelope's target (ADR-086): not at
      *     all, the sum of its occurrences in their month, or each occurrence
@@ -3567,6 +3841,7 @@ export interface components {
         | 'friend_accepted'
         | 'group_invite'
         | 'placeholder_set'
+        | 'invoices'
       text: string
       /** Format: date-time */
       createdAt: string
@@ -3585,6 +3860,7 @@ export interface components {
         | 'friend_accepted'
         | 'group_invite'
         | 'placeholder_set'
+        | 'invoices'
       /** @description What happened, in words to show (zh-TW). */
       text: string
     }
@@ -5772,6 +6048,197 @@ export interface operations {
       }
       400: components['responses']['BadRequest']
       404: components['responses']['NotFound']
+    }
+  }
+  listInvoices: {
+    parameters: {
+      query?: {
+        /** @description The period, as 11512 (ROC year and the pair's even month); the current one by default. */
+        period?: string
+      }
+      header?: never
+      path: {
+        budgetId: components['parameters']['BudgetId']
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The period's invoices */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['InvoicePage']
+        }
+      }
+      400: components['responses']['BadRequest']
+      401: components['responses']['Unauthorized']
+      404: components['responses']['NotFound']
+    }
+  }
+  saveInvoices: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        budgetId: components['parameters']['BudgetId']
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['InvoiceBatch']
+      }
+    }
+    responses: {
+      /** @description Saved */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['InvoiceBatchSaved']
+        }
+      }
+      400: components['responses']['BadRequest']
+      403: components['responses']['Forbidden']
+      404: components['responses']['NotFound']
+      /** @description Nothing was saved; the invoices listed have problems */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['BatchErrors']
+        }
+      }
+    }
+  }
+  getInvoiceSource: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The source (status none when there is no key) */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['InvoiceSource']
+        }
+      }
+      401: components['responses']['Unauthorized']
+    }
+  }
+  saveInvoiceSource: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['InvoiceSourceInput']
+      }
+    }
+    responses: {
+      /** @description Saved */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['InvoiceSource']
+        }
+      }
+      400: components['responses']['BadRequest']
+      401: components['responses']['Unauthorized']
+      /** @description 發票存摺 refused the key */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['Error']
+        }
+      }
+      /** @description 發票存摺 could not be reached */
+      502: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['Error']
+        }
+      }
+    }
+  }
+  deleteInvoiceSource: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Forgotten */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      401: components['responses']['Unauthorized']
+    }
+  }
+  syncInvoices: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Fetched */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['InvoiceSource']
+        }
+      }
+      401: components['responses']['Unauthorized']
+      404: components['responses']['NotFound']
+      409: components['responses']['Conflict']
+      /** @description 發票存摺 refused the key */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['Error']
+        }
+      }
+      /** @description 發票存摺 could not be reached or answered what could not be read */
+      502: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['Error']
+        }
+      }
     }
   }
   listSchedules: {

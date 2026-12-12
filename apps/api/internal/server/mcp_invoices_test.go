@@ -1,8 +1,14 @@
 package server
 
 import (
+	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
+
+	"factual/apps/api/internal/api"
+	"factual/apps/api/internal/invos/invostest"
 )
 
 // Integration tests of e-invoices through the connector (ADR-209, ADR-213).
@@ -63,5 +69,77 @@ func TestMCPInvoiceNumbers(t *testing.T) {
 	}})
 	if !isErr || !strings.Contains(text, "invoice") {
 		t.Fatalf("taken: %q", text)
+	}
+}
+
+func TestMCPListInvoices(t *testing.T) {
+	hs := newHarness(t)
+	fake := fakeInvoices(t, hs)
+	srv := newTestServer(t, hs)
+	admin := hs.browser().mustLogin(adminName, adminPassword)
+	f := newLedgerFixture(t, admin)
+	fake.SetPeriod("11512",
+		invostest.Invoice{Number: "AB00000001", Time: nov(5, "18:30:00"), Amount: "80", TaxID: "12345678", Seller: "大大股份有限公司", Brand: "大大超市",
+			Items: []invostest.Item{{Name: "牛奶", Quantity: "2", Total: "60"}, {Name: "麵包", Quantity: "1", Total: "20"}}},
+		invostest.Invoice{Number: "AB00000002", Time: nov(12, "12:00:00"), Amount: "45", Seller: "好吃小吃店股份有限公司",
+			CarrierType: "3J0002", Barcode: "/AAA1111"},
+		invostest.Invoice{Number: "AB00000003", Time: nov(3, "09:00:00"), Amount: "120", Seller: "麵包店"},
+	)
+	_, token := newToken(t, admin, "Claude", true)
+	s, err := connect(t, srv, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+
+	var out invoicesOut
+	call(t, s, "list_invoices", map[string]any{}, &out)
+	if !strings.Contains(out.Source, "not connected") || len(out.Invoices) != 0 || out.Period != "11512" {
+		t.Fatalf("before a key: %+v", out)
+	}
+
+	wantStatus(t, admin.do(http.MethodPut, "/api/invoice-source", api.InvoiceSourceInput{Key: strp(invoiceKey)}), http.StatusOK)
+	groceries := uuid.New()
+	wantStatus(t, save(admin, f.budget, []api.TransactionInput{
+		{Id: groceries, Date: day(5), Payee: "大大超市", Entries: []api.EntryInput{entry(f.card.Id, &f.food.Id, -80)}},
+		{Id: uuid.New(), Date: day(3), Payee: "麵包店", InvoiceNumber: strp("AB00000003"), Entries: []api.EntryInput{entry(f.bank.Id, &f.food.Id, -120)}},
+	}), http.StatusOK)
+
+	call(t, s, "list_invoices", map[string]any{"period": "11512"}, &out)
+	if !strings.Contains(out.Source, "connected, last fetched") || len(out.Invoices) != 2 ||
+		out.Counts["suggested"] != 1 || out.Counts["unrecorded"] != 1 || out.Counts["recorded"] != 1 {
+		t.Fatalf("todo = %+v", out)
+	}
+	byNum := map[string]invoiceOut{}
+	for _, inv := range out.Invoices {
+		byNum[inv.Number] = inv
+	}
+	a := byNum["AB00000001"]
+	if a.Status != "suggested" || a.Suggestion == nil || a.Suggestion.ID != groceries.String() || a.Suggestion.Account != "玉山卡" ||
+		a.Seller != "大大超市" || a.Time != "18:30" || strings.Join(a.Items, "、") != "牛奶 ×2、麵包" || a.Guess != nil {
+		t.Fatalf("suggested = %+v", a)
+	}
+	b := byNum["AB00000002"]
+	if b.Status != "unrecorded" || b.Carrier != "手機條碼" || b.Guess == nil || b.Guess.Payee != "好吃小吃店" || b.Seller != "好吃小吃店股份有限公司" {
+		t.Fatalf("unrecorded = %+v", b)
+	}
+
+	// Claude records what is left as the tool says, and it is then recorded.
+	var ignored map[string]any
+	call(t, s, "update_transaction", map[string]any{"id": groceries.String(), "invoiceNumber": a.Number}, &ignored)
+	call(t, s, "add_transactions", map[string]any{"transactions": []map[string]any{
+		{"account": "玉山卡", "date": b.Date, "amount": -b.Amount, "payee": b.Guess.Payee, "category": "飲食", "invoiceNumber": b.Number},
+	}}, &ignored)
+	call(t, s, "list_invoices", map[string]any{"show": "recorded"}, &out)
+	if len(out.Invoices) != 3 || out.Counts["recorded"] != 3 {
+		t.Fatalf("recorded = %+v", out)
+	}
+	for _, inv := range out.Invoices {
+		if inv.Recorded == nil || inv.Recorded.Paid != inv.Amount {
+			t.Errorf("%s recorded on %+v", inv.Number, inv.Recorded)
+		}
+	}
+	if text, isErr := callText(t, s, "list_invoices", map[string]any{"show": "some"}); !isErr || !strings.Contains(text, "show is") {
+		t.Errorf("a wrong show: %s", text)
 	}
 }

@@ -26,6 +26,7 @@ tags:
   - name: calendar
   - name: splitting
   - name: users
+  - name: invoices
 paths:
   /healthz:
     get:
@@ -1636,6 +1637,181 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
+  /budgets/{budgetId}/invoices:
+    parameters:
+      - $ref: '#/components/parameters/BudgetId'
+    get:
+      operationId: listInvoices
+      tags:
+        - invoices
+      summary: The caller's invoices of a period, matched to the budget's transactions
+      x-auth: authenticated
+      x-budget: read
+      parameters:
+        - name: period
+          in: query
+          required: false
+          description: The period, as 11512 (ROC year and the pair's even month); the current one by default.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The period's invoices
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoicePage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /budgets/{budgetId}/invoices/batch:
+    parameters:
+      - $ref: '#/components/parameters/BudgetId'
+    post:
+      operationId: saveInvoices
+      tags:
+        - invoices
+      summary: Apply the invoices page's choices in one database transaction (:w)
+      description: |
+        `link` puts the invoice's number on a transaction of the budget
+        (taking it off another that had it), `unlink` takes it off, `create`
+        makes a transaction from it (dated its day, its amount paid out of
+        the account) with the number, `dismiss` and `restore` say whether the
+        caller will record it. Linking and creating remember the seller's
+        payee. `carriers` say which account a carrier pays from in this
+        budget. All or nothing, with problems per invoice (or carrier).
+      x-auth: authenticated
+      x-budget: write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvoiceBatch'
+      responses:
+        '200':
+          description: Saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceBatchSaved'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          description: Nothing was saved; the invoices listed have problems
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchErrors'
+  /invoice-source:
+    get:
+      operationId: getInvoiceSource
+      tags:
+        - invoices
+      summary: Whether the caller's 發票存摺 is connected
+      x-auth: authenticated
+      responses:
+        '200':
+          description: The source (status none when there is no key)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSource'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    put:
+      operationId: saveInvoiceSource
+      tags:
+        - invoices
+      summary: Save the caller's 發票存摺 key, or the day it expires
+      description: |
+        A key is tried once (get_current_invoice_period) before it is kept,
+        sealed with the instance's encryption key and never answered; the
+        invoices are then fetched (the first time the last six periods).
+        Without `key` only the expiry day changes. Errors: `invoice_key_refused`
+        (422) when 發票存摺 refuses it, `invoices_unreachable` (502),
+        `encryption_key_missing` (400), `key_required` (400) without a key
+        saved before.
+      x-auth: authenticated
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvoiceSourceInput'
+      responses:
+        '200':
+          description: Saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSource'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          description: 發票存摺 refused the key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: 發票存摺 could not be reached
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    delete:
+      operationId: deleteInvoiceSource
+      tags:
+        - invoices
+      summary: Forget the caller's key (the invoices fetched stay)
+      x-auth: authenticated
+      responses:
+        '204':
+          description: Forgotten
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /invoice-source/sync:
+    post:
+      operationId: syncInvoices
+      tags:
+        - invoices
+      summary: Fetch the current and the previous period now (:sync)
+      x-auth: authenticated
+      responses:
+        '200':
+          description: Fetched
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceSource'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          description: 發票存摺 refused the key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: 發票存摺 could not be reached or answered what could not be read
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /budgets/{budgetId}/schedules:
     parameters:
       - $ref: '#/components/parameters/BudgetId'
@@ -4981,6 +5157,358 @@ components:
           type: integer
           format: int32
           description: Transactions that needed review and no longer do.
+    InvoiceSource:
+      type: object
+      required:
+        - status
+        - keyHint
+        - expiresOn
+        - error
+        - syncedAt
+        - invoices
+        - canSave
+      properties:
+        status:
+          type: string
+          enum:
+            - none
+            - ok
+            - invalid
+            - expired
+          description: none without a key; invalid once 發票存摺 refused it; expired after the day it expires.
+        keyHint:
+          type: string
+          description: The key's last four characters.
+        expiresOn:
+          type: string
+          format: date
+          nullable: true
+        error:
+          type: string
+          description: Why the last fetch failed, or empty.
+        syncedAt:
+          type: string
+          format: date-time
+          nullable: true
+        invoices:
+          type: integer
+          format: int64
+          description: How many of the caller's invoices are kept.
+        canSave:
+          type: boolean
+          description: Whether the server can keep a key (it has FACTUAL_ENCRYPTION_KEY).
+    InvoiceItem:
+      type: object
+      required:
+        - name
+        - quantity
+        - amount
+      properties:
+        name:
+          type: string
+        quantity:
+          type: number
+          format: double
+        amount:
+          type: number
+          format: double
+    InvoiceTransaction:
+      type: object
+      required:
+        - id
+        - date
+        - payee
+        - accountId
+        - note
+        - paid
+        - score
+      properties:
+        id:
+          type: string
+          format: uuid
+        date:
+          type: string
+          format: date
+        payee:
+          type: string
+        accountId:
+          type: string
+          format: uuid
+          description: The account it paid from.
+        note:
+          type: string
+        paid:
+          type: integer
+          format: int64
+          description: What it paid from the budget's own accounts.
+        score:
+          type: integer
+          format: int32
+          description: How well it fits the invoice (ADR-211); 0 for the one it is recorded on.
+    InvoiceGuess:
+      type: object
+      required:
+        - payee
+        - accountId
+        - categoryId
+        - note
+      description: What a new transaction for it would be.
+      properties:
+        payee:
+          type: string
+        accountId:
+          type: string
+          format: uuid
+          nullable: true
+        categoryId:
+          type: string
+          format: uuid
+          nullable: true
+        note:
+          type: string
+    Invoice:
+      type: object
+      required:
+        - id
+        - number
+        - issuedAt
+        - date
+        - amount
+        - currency
+        - prize
+        - sellerTaxId
+        - sellerName
+        - sellerBrand
+        - carrierId
+        - items
+        - status
+        - transaction
+        - elsewhere
+        - suggestion
+        - candidates
+        - guess
+      properties:
+        id:
+          type: string
+          format: uuid
+        number:
+          type: string
+        issuedAt:
+          type: string
+          format: date-time
+        date:
+          type: string
+          format: date
+          description: Its day in Taiwan.
+        amount:
+          type: integer
+          format: int64
+          description: In TWD, the budget's minor units when it is a TWD budget.
+        currency:
+          type: string
+          description: What it was issued in (the amount is always TWD).
+        prize:
+          type: integer
+          format: int64
+        sellerTaxId:
+          type: string
+        sellerName:
+          type: string
+        sellerBrand:
+          type: string
+        carrierId:
+          type: string
+          format: uuid
+          nullable: true
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/InvoiceItem'
+        status:
+          type: string
+          enum:
+            - recorded
+            - elsewhere
+            - dismissed
+            - suggested
+            - unrecorded
+          x-enum-varnames:
+            - InvoiceStatusRecorded
+            - InvoiceStatusElsewhere
+            - InvoiceStatusDismissed
+            - InvoiceStatusSuggested
+            - InvoiceStatusUnrecorded
+        transaction:
+          allOf:
+            - $ref: '#/components/schemas/InvoiceTransaction'
+          nullable: true
+          description: The transaction of the budget it is recorded on.
+        elsewhere:
+          type: string
+          nullable: true
+          description: The caller's other budget it is recorded in.
+        suggestion:
+          type: string
+          format: uuid
+          nullable: true
+          description: The candidate it is paired with (status suggested).
+        candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/InvoiceTransaction'
+          description: Purchases it may be, best first.
+        guess:
+          $ref: '#/components/schemas/InvoiceGuess'
+    InvoiceCarrier:
+      type: object
+      required:
+        - id
+        - type
+        - name
+        - accountId
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          description: 發票存摺's carrier type, as 3J0002 (手機條碼) or 1K0001 (悠遊卡).
+        name:
+          type: string
+        accountId:
+          type: string
+          format: uuid
+          nullable: true
+          description: The account it pays from in this budget, when it is a means of payment.
+    InvoicePage:
+      type: object
+      required:
+        - period
+        - currentPeriod
+        - matchable
+        - source
+        - invoices
+        - carriers
+      properties:
+        period:
+          type: string
+        currentPeriod:
+          type: string
+        matchable:
+          type: boolean
+          description: Whether the budget's invoices can be matched (a TWD budget).
+        source:
+          $ref: '#/components/schemas/InvoiceSource'
+        invoices:
+          type: array
+          items:
+            $ref: '#/components/schemas/Invoice'
+        carriers:
+          type: array
+          items:
+            $ref: '#/components/schemas/InvoiceCarrier'
+    InvoiceAction:
+      type: object
+      required:
+        - invoiceId
+        - action
+      properties:
+        invoiceId:
+          type: string
+          format: uuid
+        action:
+          type: string
+          enum:
+            - link
+            - unlink
+            - create
+            - dismiss
+            - restore
+          x-enum-varnames:
+            - InvoiceActionLink
+            - InvoiceActionUnlink
+            - InvoiceActionCreate
+            - InvoiceActionDismiss
+            - InvoiceActionRestore
+        transactionId:
+          type: string
+          format: uuid
+          description: link, the transaction; create, the new transaction's id (made up when left out).
+        payee:
+          type: string
+          maxLength: 200
+          description: create
+        accountId:
+          type: string
+          format: uuid
+          description: create
+        categoryId:
+          type: string
+          format: uuid
+          description: create (an on-budget account needs one)
+        note:
+          type: string
+          maxLength: 2000
+          description: create
+    InvoiceCarrierAccount:
+      type: object
+      required:
+        - carrierId
+        - accountId
+      properties:
+        carrierId:
+          type: string
+          format: uuid
+        accountId:
+          type: string
+          format: uuid
+          nullable: true
+          description: null, it is not a means of payment.
+    InvoiceBatch:
+      type: object
+      properties:
+        actions:
+          type: array
+          items:
+            $ref: '#/components/schemas/InvoiceAction'
+        carriers:
+          type: array
+          items:
+            $ref: '#/components/schemas/InvoiceCarrierAccount'
+    InvoiceRecorded:
+      type: object
+      required:
+        - invoiceId
+        - transactionId
+      properties:
+        invoiceId:
+          type: string
+          format: uuid
+        transactionId:
+          type: string
+          format: uuid
+    InvoiceBatchSaved:
+      type: object
+      required:
+        - recorded
+      properties:
+        recorded:
+          type: array
+          description: Each invoice linked or recorded, with its transaction.
+          items:
+            $ref: '#/components/schemas/InvoiceRecorded'
+    InvoiceSourceInput:
+      type: object
+      properties:
+        key:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: The key made in the app (inv_…); left out, the saved one stays.
+        expiresOn:
+          type: string
+          format: date
+          nullable: true
     BudgetMode:
       type: string
       enum:
@@ -5768,6 +6296,7 @@ components:
             - friend_accepted
             - group_invite
             - placeholder_set
+            - invoices
         text:
           type: string
         createdAt:
@@ -5802,6 +6331,7 @@ components:
             - friend_accepted
             - group_invite
             - placeholder_set
+            - invoices
         text:
           type: string
           description: What happened, in words to show (zh-TW).

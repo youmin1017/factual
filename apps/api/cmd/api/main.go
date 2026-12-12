@@ -19,6 +19,7 @@ import (
 	"factual/apps/api/internal/domain/calendar"
 	"factual/apps/api/internal/domain/identity"
 	"factual/apps/api/internal/domain/ledger"
+	"factual/apps/api/internal/invos"
 	"factual/apps/api/internal/secretbox"
 	"factual/apps/api/internal/server"
 	"factual/apps/api/internal/shared/events"
@@ -91,6 +92,8 @@ func run() error {
 	ledgerSvc := ledger.New(pool, cal, box)
 	ledgerSvc.SetEvents(events.New())
 	go ledgerSvc.RunScheduler(ctx, time.Hour)
+	ledgerSvc.SetInvoiceClient(invos.New(cfg.InvosMCPURL))
+	go ledgerSvc.RunInvoiceSync(ctx, time.Hour)
 
 	web := webui.FS()
 	if web == nil {
