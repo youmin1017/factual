@@ -10,8 +10,10 @@ import { amountInputValue } from './money.ts'
 import {
   adjustmentCategory,
   evalAmount,
+  invoiceOf,
   lineCategoryMode,
   newRow,
+  normalizeInvoice,
   rank,
   splittingProblem,
   toInput,
@@ -45,6 +47,8 @@ export interface QuickEntry {
   note: string
   /** 和朋友分: a shared expense with a friend or a group (`quick-split.ts`). */
   shared?: SharedPart | null
+  /** The e-invoice's number as typed (ADR-209); absent in older drafts. */
+  invoice?: string
 }
 
 export function newEntry(
@@ -345,6 +349,10 @@ export function entryRow(
     note: e.note.trim(),
     categoryId: needsCategory(e, ctx) ? e.categoryId : null,
     amount: e.direction === 'out' ? -value : value,
+    // A number that does not read is entryProblem's to say.
+    ...(e.invoice === undefined
+      ? {}
+      : { invoice: normalizeInvoice(e.invoice) ?? e.invoice.trim() }),
   }
   if (!base) return { ...newRow(e.id, e.date, e.accountId), ...fields }
   return {
@@ -369,6 +377,7 @@ export function entryFromRow(row: Row, minorUnits: number): QuickEntry {
     accountId: row.accountId,
     date: row.date,
     note: row.note,
+    invoice: invoiceOf(row) ?? '',
   }
 }
 
@@ -453,6 +462,7 @@ export type EntryField =
   | 'account'
   | 'date'
   | 'split'
+  | 'invoice'
 
 export interface EntryProblem {
   field: EntryField | null
@@ -474,6 +484,12 @@ export function entryProblem(
   }
   if (value <= 0) return { field: 'amount', message: '金額要大於 0' }
   if (e.accountId === null) return { field: 'account', message: '請選帳戶' }
+  if (e.invoice && normalizeInvoice(e.invoice) === null) {
+    return {
+      field: 'invoice',
+      message: '發票號碼是兩個英文字母加八個數字，例如 XY12345678',
+    }
+  }
   const row = entryRow(e, ctx, base)
   if (!row) return { field: 'amount', message: '請輸入金額' }
   const problem = validateRow(row, ctx)

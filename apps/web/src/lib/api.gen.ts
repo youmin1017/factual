@@ -2826,6 +2826,8 @@ export interface components {
       scheduleId?: string | null
       /** Format: date */
       occurrenceDate?: string | null
+      /** @description The e-invoice (統一發票) it paid for (ADR-209), as `XY12345678`; null for none. */
+      invoiceNumber?: string | null
       entries: components['schemas']['Entry'][]
     }
     OpenStatement: {
@@ -3082,6 +3084,8 @@ export interface components {
        * @description Where it stands among the transactions of its day (ADR-178). Left out, it keeps the one it has, unless its date changes: then it comes after the ordered transactions of its new day.
        */
       dayOrder?: number
+      /** @description The e-invoice it paid for (ADR-209): two letters and eight digits (spaces, hyphens and lower case are tidied away). An empty string takes it off; left out or null, the transaction keeps the one it has. A number already on another transaction of the budget is refused (`invoice_taken`). */
+      invoiceNumber?: string | null
     }
     DayOrder: {
       /** Format: uuid */

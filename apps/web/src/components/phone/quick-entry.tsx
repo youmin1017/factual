@@ -5,6 +5,7 @@ import {
   ChevronRightIcon,
   HandCoinsIcon,
   LandmarkIcon,
+  ReceiptTextIcon,
   StickyNoteIcon,
   StoreIcon,
   TagIcon,
@@ -75,6 +76,7 @@ import {
   categoryRefs,
   formatDate,
   isoDate,
+  normalizeInvoice,
   problemMessages,
   rank,
 } from '#/lib/register'
@@ -285,6 +287,7 @@ type Picker =
   | 'account'
   | 'date'
   | 'note'
+  | 'invoice'
   | 'scope'
   | 'split'
   | LinePick
@@ -794,6 +797,20 @@ function EntryForm({
             <Placeholder>{shared ? '例如：晚餐' : '可留空'}</Placeholder>
           )}
         </FieldRow>
+        {!shared && (
+          <FieldRow
+            icon={<ReceiptTextIcon />}
+            label="發票"
+            flagged={flagged('invoice')}
+            onClick={() => setPicker('invoice')}
+          >
+            {entry.invoice ? (
+              <span className="font-mono text-sm">{entry.invoice}</span>
+            ) : (
+              <Placeholder>可留空</Placeholder>
+            )}
+          </FieldRow>
+        )}
         {canDelete && (
           <li className="p-4">
             <Button
@@ -938,6 +955,17 @@ function EntryForm({
         onOpenChange={(o) => setPicker(o ? 'note' : null)}
         value={entry.note}
         onDone={(note) => change({ ...entry, note })}
+      />
+      <NoteSheet
+        key={picker === 'invoice' ? 'invoice:open' : 'invoice'}
+        open={picker === 'invoice'}
+        title="發票號碼"
+        placeholder="例如：XY12345678"
+        onOpenChange={(o) => setPicker(o ? 'invoice' : null)}
+        value={entry.invoice ?? ''}
+        onDone={(text) =>
+          change({ ...entry, invoice: normalizeInvoice(text) ?? text })
+        }
       />
     </div>
   )
@@ -1252,12 +1280,14 @@ function NoteSheet({
   open,
   onOpenChange,
   title,
+  placeholder,
   value,
   onDone,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   title: string
+  placeholder?: string
   value: string
   onDone: (note: string) => void
 }) {
@@ -1292,7 +1322,10 @@ function NoteSheet({
             }}
             autoFocus
             enterKeyHint="done"
-            placeholder={title === '說明' ? '例如：晚餐' : '例如：和同事午餐'}
+            placeholder={
+              placeholder ??
+              (title === '說明' ? '例如：晚餐' : '例如：和同事午餐')
+            }
             className="h-11 w-full rounded-md border border-input bg-background px-3 text-base outline-none focus-visible:border-ring"
           />
         </div>

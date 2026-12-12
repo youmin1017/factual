@@ -318,7 +318,7 @@ func newMCPServer(m *mcpCaller, cache *mcp.SchemaCache, write bool) *mcp.Server 
 		answer(m.categories))
 
 	mcp.AddTool(srv, tool("get_register", "Transactions",
-		"Transactions of one account or of all, newest first, each with its date, payee, note and entries (account, category path, amount, cleared state). Filter by dates, category and payee to see what was spent where."),
+		"Transactions of one account or of all, newest first, each with its date, payee, note, e-invoice number (invoiceNumber, when it has one) and entries (account, category path, amount, cleared state). Filter by dates, category and payee to see what was spent where."),
 		answer(m.register))
 
 	mcp.AddTool(srv, tool("list_schedules", "Schedules",
@@ -571,6 +571,8 @@ type transactionOut struct {
 	Entries     []entryOut `json:"entries"`
 	NeedsReview bool       `json:"needsReview,omitempty"`
 	Opening     bool       `json:"openingBalance,omitempty"`
+	// The e-invoice it paid for (ADR-209).
+	InvoiceNumber string `json:"invoiceNumber,omitempty"`
 }
 
 func (m *mcpCaller) register(ctx context.Context, in registerIn) (any, error) {
@@ -630,6 +632,9 @@ func (m *mcpCaller) register(ctx context.Context, in registerIn) (any, error) {
 			continue
 		}
 		tx := transactionOut{ID: t.Id, Date: date, Note: t.Note, NeedsReview: t.NeedsReview, Opening: t.IsOpening}
+		if t.InvoiceNumber != nil {
+			tx.InvoiceNumber = *t.InvoiceNumber
+		}
 		if t.PayeeName != nil {
 			tx.Payee = *t.PayeeName
 		}

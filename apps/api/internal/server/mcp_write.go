@@ -19,6 +19,7 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
 	"factual/apps/api/internal/api"
+	"factual/apps/api/internal/domain/ledger"
 )
 
 type splitIn struct {
@@ -37,6 +38,8 @@ type newTransactionIn struct {
 	TransferTo string    `json:"transferTo,omitempty" jsonschema:"for a transfer: the other account's id or name, which gets the opposite amount"`
 	Cleared    bool      `json:"cleared,omitempty" jsonschema:"already on the bank or card statement"`
 	Splits     []splitIn `json:"splits,omitempty" jsonschema:"instead of category: the amount divided over several categories, the parts summing to amount"`
+	// ADR-209.
+	InvoiceNumber string `json:"invoiceNumber,omitempty" jsonschema:"the number of the e-invoice (統一發票) it paid for, e.g. XY12345678 (list_invoices); one transaction per number"`
 }
 
 type addTransactionsIn struct {
@@ -54,6 +57,8 @@ type updateTransactionIn struct {
 	Amount   *int64  `json:"amount,omitempty" jsonschema:"a new amount: the change in account's balance (for a transfer the other side follows); not for a transaction divided over several categories"`
 	Account  string  `json:"account,omitempty" jsonschema:"whose balance amount is: needed for a transfer, by id or name"`
 	Cleared  *bool   `json:"cleared,omitempty" jsonschema:"mark it cleared (on the statement) or not"`
+	// ADR-209.
+	InvoiceNumber *string `json:"invoiceNumber,omitempty" jsonschema:"the number of the e-invoice it paid for, e.g. XY12345678 (an empty string takes it off)"`
 }
 
 type deleteTransactionsIn struct {
@@ -100,11 +105,11 @@ func addWriteTools(srv *mcp.Server, m *mcpCaller) {
 	}
 
 	mcp.AddTool(srv, writes("add_transactions", "Record transactions",
-		"Record one or more transactions, as the register does: spending (negative amount) or income (positive) on an account with its payee and category, a transfer between two accounts, or an amount divided over categories. The category 餘額調整 makes one a balance adjustment: its amount is the change, and from then on it keeps the balance the account has at the end of its day (one account, no transfer or split). All are saved or none. Returns them as saved, with their ids.", false),
+		"Record one or more transactions, as the register does: spending (negative amount) or income (positive) on an account with its payee and category, a transfer between two accounts, or an amount divided over categories, with the e-invoice number it paid for when there is one (invoiceNumber, from list_invoices). The category 餘額調整 makes one a balance adjustment: its amount is the change, and from then on it keeps the balance the account has at the end of its day (one account, no transfer or split). All are saved or none. Returns them as saved, with their ids.", false),
 		answer(m.addTransactions))
 
 	mcp.AddTool(srv, writes("update_transaction", "Change a transaction",
-		"Change a transaction's date, payee, note, category, amount or cleared state; what is left out stays. A transaction made from a shared expense can only change its category and cleared state here (the rest on the splitting pages).", false),
+		"Change a transaction's date, payee, note, category, amount, cleared state or e-invoice number (put an invoice from list_invoices on the transaction it paid for); what is left out stays. A transaction made from a shared expense can only change its category, cleared state and invoice number here (the rest on the splitting pages).", false),
 		answer(m.updateTransaction))
 
 	mcp.AddTool(srv, writes("delete_transactions", "Delete transactions",
@@ -214,6 +219,9 @@ func transactionInput(n names, t newTransactionIn) (api.TransactionInput, error)
 	in := api.TransactionInput{
 		Id: uuid.New(), Date: date, Payee: strings.TrimSpace(t.Payee), Note: strings.TrimSpace(t.Note),
 	}
+	if number := strings.TrimSpace(t.InvoiceNumber); number != "" {
+		in.InvoiceNumber = &number
+	}
 	state := cleared(t.Cleared)
 	category := func() (*uuid.UUID, error) {
 		id, err := findCategory(n, t.Category)
@@ -315,7 +323,11 @@ func (m *mcpCaller) addTransactions(ctx context.Context, in addTransactionsIn) (
 	}
 	out := make([]transactionOut, 0, len(batch.Upserts))
 	for _, t := range batch.Upserts {
-		out = append(out, n.transactionOut(t.Id, t.Date, t.Payee, t.Note, t.Entries))
+		tx := n.transactionOut(t.Id, t.Date, t.Payee, t.Note, t.Entries)
+		if t.InvoiceNumber != nil {
+			tx.InvoiceNumber, _ = ledger.NormalizeInvoiceNumber(*t.InvoiceNumber)
+		}
+		out = append(out, tx)
 	}
 	return map[string]any{"saved": len(out), "minorUnits": b.MinorUnits, "transactions": out}, nil
 }
@@ -429,6 +441,9 @@ func (m *mcpCaller) updateTransaction(ctx context.Context, in updateTransactionI
 			return nil, toolError{"the transaction is divided over categories: change its parts on the register page"}
 		}
 	}
+	if in.InvoiceNumber != nil {
+		input.InvoiceNumber = in.InvoiceNumber
+	}
 	if in.Cleared != nil {
 		for i, e := range input.Entries {
 			// A reconciled entry stays so either way.
@@ -441,9 +456,14 @@ func (m *mcpCaller) updateTransaction(ctx context.Context, in updateTransactionI
 	if err := m.call(ctx, "POST", "/budgets/"+b.Id.String()+"/transactions/batch", nil, batch, nil); err != nil {
 		return nil, err
 	}
-	return map[string]any{
-		"minorUnits": b.MinorUnits, "transaction": n.transactionOut(input.Id, input.Date, input.Payee, input.Note, input.Entries),
-	}, nil
+	out := n.transactionOut(input.Id, input.Date, input.Payee, input.Note, input.Entries)
+	switch {
+	case input.InvoiceNumber != nil:
+		out.InvoiceNumber, _ = ledger.NormalizeInvoiceNumber(*input.InvoiceNumber)
+	case t.InvoiceNumber != nil:
+		out.InvoiceNumber = *t.InvoiceNumber
+	}
+	return map[string]any{"minorUnits": b.MinorUnits, "transaction": out}, nil
 }
 
 func (m *mcpCaller) deleteTransactions(ctx context.Context, in deleteTransactionsIn) (any, error) {

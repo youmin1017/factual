@@ -120,6 +120,7 @@ export type Column =
   | 'outflow'
   | 'inflow'
   | 'cleared'
+  | 'invoice'
 
 /** The editable columns of one account's register, left to right. */
 export const columns: Array<Column> = [
@@ -130,6 +131,7 @@ export const columns: Array<Column> = [
   'outflow',
   'inflow',
   'cleared',
+  'invoice',
 ]
 
 /** A register of several accounts also says whose each row is (ADR-071). */
@@ -142,6 +144,7 @@ export const multiColumns: Array<Column> = [
   'outflow',
   'inflow',
   'cleared',
+  'invoice',
 ]
 
 /**
@@ -201,6 +204,11 @@ export interface Row {
    * or absent keeps what the server has.
    */
   dayOrder?: number | null
+  /**
+   * The e-invoice it paid for (ADR-209), as `XY12345678`; '' for none.
+   * Absent on rows from older drafts, which keep the saved one.
+   */
+  invoice?: string
 }
 
 /** An instalment plan waiting for :w (ADR-177). */
@@ -271,6 +279,7 @@ export function rowFromTransaction(tx: Transaction, accountId: string): Row {
     splits: null,
     locked: null,
     dayOrder: tx.dayOrder ?? null,
+    invoice: tx.invoiceNumber ?? '',
   }
   const lines = linesOf(tx, accountId)
   if (!lines) {
@@ -584,6 +593,7 @@ function asTransaction(row: Row, ctx: Context): Transaction {
     isOpening: row.base?.isOpening ?? false,
     anchorBalance: input.anchorBalance ?? null,
     dayOrder: input.dayOrder ?? null,
+    invoiceNumber: input.invoiceNumber || null,
     entries: input.entries.map((e, i) => ({ ...e, id: `${row.id}-${i}` })),
   }
 }
@@ -714,6 +724,7 @@ export function newRow(id: string, date: string, accountId: string): Row {
     cleared: 'uncleared',
     splits: null,
     locked: null,
+    invoice: '',
   }
 }
 
@@ -729,7 +740,8 @@ export function isBlankNew(row: Row): boolean {
     !row.note.trim() &&
     !row.categoryId &&
     row.amount === 0 &&
-    !row.splits
+    !row.splits &&
+    !row.invoice
   )
 }
 
@@ -865,14 +877,48 @@ export function toInput(row: Row, ctx: Context): TransactionInput {
   const anchor = anchorOf(row)
   if (anchor !== null) input.anchorBalance = anchor
   if (row.dayOrder != null) input.dayOrder = row.dayOrder
+  // A new transaction sends a number only when it has one.
+  const invoice = invoiceOf(row)
+  if (invoice !== null && (invoice !== '' || row.base))
+    input.invoiceNumber = invoice
   return input
+}
+
+/**
+ * The invoice number a row saves (ADR-209): '' for none; null for a new row
+ * from an older draft, which sends none.
+ */
+export function invoiceOf(row: Row): string | null {
+  if (row.invoice !== undefined) return row.invoice
+  return row.base ? (row.base.invoiceNumber ?? '') : null
+}
+
+/**
+ * A typed invoice number tidied as the server tidies it: spaces and hyphens
+ * go, letters become capitals; '' for none, null when it is not a number.
+ */
+export function normalizeInvoice(text: string): string | null {
+  const tidy = text
+    .replace(/[\s\-－‐—]+/g, '')
+    .replace(/[Ａ-Ｚａ-ｚ０-９]/g, (c) =>
+      String.fromCharCode(c.charCodeAt(0) - 0xfee0),
+    )
+    .toUpperCase()
+  if (tidy === '') return ''
+  return /^[A-Z]{2}[0-9]{8}$/.test(tidy) ? tidy : null
 }
 
 function canonical(input: TransactionInput): string {
   const entries = input.entries
     .map((e) => [e.accountId, e.categoryId ?? '', e.amount, e.memo, e.cleared])
     .sort((a, b) => String(a).localeCompare(String(b)))
-  return JSON.stringify([input.date, input.payee, input.note, entries])
+  return JSON.stringify([
+    input.date,
+    input.payee,
+    input.note,
+    input.invoiceNumber ?? '',
+    entries,
+  ])
 }
 
 function baseInput(tx: Transaction): TransactionInput {
@@ -881,6 +927,7 @@ function baseInput(tx: Transaction): TransactionInput {
     date: tx.date,
     payee: tx.payeeName ?? '',
     note: tx.note,
+    invoiceNumber: tx.invoiceNumber ?? '',
     entries: tx.entries.map((e) => ({
       accountId: e.accountId,
       categoryId: e.categoryId,
@@ -1217,6 +1264,8 @@ export const problemMessages: Record<string, string> = {
     '這筆是分帳產生的交易：只能核對、換類別、改備註和收付款對象，其他的請到分帳頁修改（:e! 還原）',
   anchor_shape: '期初餘額和餘額調整只能是一個帳戶的一筆，不能拆分或轉帳',
   anchor_account: '只有現金、銀行、信用卡和投資帳戶能設定餘額',
+  invalid_invoice: '發票號碼是兩個英文字母加八個數字，例如 XY12345678',
+  invoice_taken: '這張發票已經記在另一筆交易了',
 }
 
 export function problemColumn(field: string): Column | null {

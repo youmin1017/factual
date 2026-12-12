@@ -319,6 +319,10 @@ schemas:
         type: string
         format: date
         nullable: true
+      invoiceNumber:
+        type: string
+        nullable: true
+        description: The e-invoice (統一發票) it paid for (ADR-209), as `XY12345678`; null for none.
       entries:
         type: array
         items:
@@ -427,6 +431,16 @@ schemas:
           Where it stands among the transactions of its day (ADR-178). Left
           out, it keeps the one it has, unless its date changes: then it
           comes after the ordered transactions of its new day.
+      invoiceNumber:
+        type: string
+        nullable: true
+        maxLength: 32
+        description: >-
+          The e-invoice it paid for (ADR-209): two letters and eight digits
+          (spaces, hyphens and lower case are tidied away). An empty string
+          takes it off; left out or null, the transaction keeps the one it
+          has. A number already on another transaction of the budget is
+          refused (`invoice_taken`).
 
   TransactionBatch:
     type: object

@@ -23,6 +23,8 @@ import type { Transaction } from './register'
 //   amt:>500          the amount: >, >=, <, <=, = (default); a number with
 //                     its sign compares the signed amount, without one the
 //                     size (hledger's rule)
+//   inv:XY12345678    the e-invoice number, or a part of it (ADR-209);
+//                     inv:none without one, inv:any with one
 
 export type Field =
   | 'cat'
@@ -33,6 +35,7 @@ export type Field =
   | 'note'
   | 'date'
   | 'amt'
+  | 'inv'
   | 'text'
 
 /** A range of days, both ends included, ISO dates; null for open. */
@@ -72,6 +75,7 @@ const FIELD_NAMES: Record<Exclude<Field, 'text'>, Array<string>> = {
   note: ['note', 'memo', 'desc'],
   date: ['date'],
   amt: ['amt', 'amount'],
+  inv: ['inv', 'invoice'],
 }
 
 const fieldOf = new Map<string, Exclude<Field, 'text'>>(
@@ -172,6 +176,7 @@ const fieldLabel: Record<Exclude<Field, 'text'>, string> = {
   note: '備註',
   date: '日期',
   amt: '金額',
+  inv: '發票號碼',
 }
 
 /** `cat:"飲食/外 食"`: a query word, quoted when it has to be. */
@@ -416,10 +421,17 @@ export function matcher(query: Query, ctx: QueryContext): Matcher {
         if (!r) return false
         return (!r.from || tx.date >= r.from) && (!r.to || tx.date <= r.to)
       }
+      case 'inv': {
+        const v = lower(t.value)
+        if (v === 'none') return !tx.invoiceNumber
+        if (v === 'any') return !!tx.invoiceNumber
+        return has(tx.invoiceNumber, t.value.replace(/[\s-]+/g, ''))
+      }
       case 'text':
         return (
           has(tx.payeeName, t.value) ||
           has(tx.note, t.value) ||
+          has(tx.invoiceNumber, t.value) ||
           tx.entries.some(
             (e) =>
               has(e.memo, t.value) ||
@@ -559,6 +571,7 @@ const fieldHint: Record<Exclude<Field, 'text'>, string> = {
   note: '備註',
   date: '日期',
   amt: '金額，例如 amt:>500',
+  inv: '發票號碼，例如 inv:none',
 }
 
 /** The date words and periods offered after `date:`, today first. */
@@ -670,6 +683,18 @@ export function queryCompletions(
           .map(([d, hint]) => ({
             word: `date:${d}`,
             label: `date:${d}`,
+            hint,
+            field: false,
+          }))
+      case 'inv':
+        return [
+          ['none', '沒有發票號碼'],
+          ['any', '有發票號碼'],
+        ]
+          .filter(([k]) => k.startsWith(lower(v)))
+          .map(([k, hint]) => ({
+            word: `inv:${k}`,
+            label: `inv:${k}`,
             hint,
             field: false,
           }))

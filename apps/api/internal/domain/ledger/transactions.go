@@ -99,6 +99,9 @@ func transactionsOut(txs []db.ListRegisterTransactionsRow, entries []db.ListRegi
 			tx.DayOrder = &t.DayOrder.Int32
 		}
 		tx.ScheduleId = idPtr(t.ScheduleID)
+		if t.InvoiceNumber.Valid {
+			tx.InvoiceNumber = &t.InvoiceNumber.String
+		}
 		if t.OccurrenceDate.Valid {
 			tx.OccurrenceDate = &openapi_types.Date{Time: t.OccurrenceDate.Time}
 		}
@@ -211,6 +214,8 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 	seen := make(map[uuid.UUID]bool, len(ids))
 	// Adjustments picked as a category, their balance worked out when written.
 	keepsBalance := map[uuid.UUID]bool{}
+	// The invoice numbers the batch sets, tidied (ADR-209); "" takes one off.
+	invoiceOf := map[uuid.UUID]string{}
 	// u shares its entries with b.Upserts, so a category set here is saved.
 	for _, u := range b.Upserts {
 		if seen[u.Id] {
@@ -221,6 +226,14 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 		if o, ok := owner[u.Id]; ok && o != budgetID {
 			probs.add(u.Id, "", "not_found", "transaction not found")
 			continue
+		}
+		if u.InvoiceNumber != nil {
+			number, ok := NormalizeInvoiceNumber(*u.InvoiceNumber)
+			if !ok {
+				probs.add(u.Id, "invoice", "invalid_invoice", "an invoice number is two letters and eight digits")
+				continue
+			}
+			invoiceOf[u.Id] = number
 		}
 		if shared[u.Id] {
 			// It may be cleared, recategorized, given a note or its payment's
@@ -291,6 +304,9 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 			probs.add(o.Id, "dayOrder", "invalid", "a day order is not negative")
 		}
 	}
+	if err := h.s.checkInvoiceNumbers(ctx, budgetID, b.Upserts, b.Deletes, invoiceOf, &probs); err != nil {
+		return nil, err
+	}
 	if len(probs) > 0 {
 		return api.SaveTransactions422JSONResponse{Errors: probs}, nil
 	}
@@ -326,6 +342,16 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 				}
 			}
 		}
+		// Numbers moving between transactions are taken off first (ADR-209).
+		changing := make([]uuid.UUID, 0, len(invoiceOf))
+		for id := range invoiceOf {
+			changing = append(changing, id)
+		}
+		if len(changing) > 0 {
+			if err := q.ClearInvoiceNumbers(ctx, db.ClearInvoiceNumbersParams{BudgetID: budgetID, Ids: changing}); err != nil {
+				return err
+			}
+		}
 		payees := map[string]uuid.UUID{}
 		for _, u := range b.Upserts {
 			payee := uuid.NullUUID{}
@@ -340,9 +366,11 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 				}
 				payee = uuid.NullUUID{UUID: id, Valid: true}
 			}
+			number, setInvoice := invoiceOf[u.Id]
 			err := q.UpsertTransaction(ctx, db.UpsertTransactionParams{
 				ID: u.Id, BudgetID: budgetID, Date: u.Date.Time, PayeeID: payee,
 				Note: strings.TrimSpace(u.Note), CreatedBy: caller, DayOrder: nullInt4(u.DayOrder),
+				SetInvoice: setInvoice, InvoiceNumber: number,
 			})
 			if err != nil {
 				return err
@@ -430,6 +458,10 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 		var p problems
 		p.add(id, "amount", "unbalanced", "uncategorized entries on budget accounts must sum to zero")
 		return api.SaveTransactions422JSONResponse{Errors: p}, nil
+	}
+	if isInvoiceTaken(err) {
+		// Another save took the number meanwhile.
+		return nil, invoiceTakenError()
 	}
 	if err != nil {
 		return nil, err

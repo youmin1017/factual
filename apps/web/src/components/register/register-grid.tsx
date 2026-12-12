@@ -55,12 +55,14 @@ import {
   formatDate,
   fullDate,
   installmentPeriod,
+  invoiceOf,
   isAdjustment,
   isBlankNew,
   isoDate,
   moveInDay,
   multiColumns,
   newRow,
+  normalizeInvoice,
   openedOn,
   orderOnly,
   parseDate,
@@ -132,6 +134,7 @@ const widths: Record<Column, number> = {
   outflow: 112,
   inflow: 112,
   cleared: 52,
+  invoice: 108,
 }
 const BALANCE = 124
 /** A cell's padding on both sides (px-2). */
@@ -145,6 +148,7 @@ const labels: Record<Column, string> = {
   outflow: '支出',
   inflow: '收入',
   cleared: '核對',
+  invoice: '發票',
 }
 
 /** How the room wider than the columns need is shared out: the text columns. */
@@ -195,6 +199,7 @@ const textColumns = new Set<Column>([
   'category',
   'outflow',
   'inflow',
+  'invoice',
 ])
 /** The cells a split's lines own: editing them opens the split editor. */
 const splitColumns = new Set<Column>(['category', 'outflow', 'inflow'])
@@ -950,6 +955,7 @@ export function RegisterGrid({
       current.payee ||
       current.transferTo ||
       current.note ||
+      current.invoice ||
       current.categoryId ||
       current.amount !== 0 ||
       current.splits
@@ -1287,6 +1293,8 @@ export function RegisterGrid({
       deleted: false,
       planned: null,
       cleared: 'uncleared',
+      // A number is on one transaction (ADR-209); a copy has none.
+      invoice: '',
       splits:
         source.splits?.map((l) => ({
           ...l,
@@ -1595,6 +1603,9 @@ export function RegisterGrid({
     if (col === 'account' && row.locked === 'opening') {
       return '期初餘額和餘額調整不能換帳戶'
     }
+    if (col === 'invoice' && (row.base?.isOpening || row.anchor)) {
+      return '期初餘額和餘額調整沒有發票'
+    }
     if (col === 'category') {
       const m = categoryMode(row, ctx)
       if (m === 'locked') return '期初餘額和餘額調整的類別不能修改'
@@ -1627,6 +1638,8 @@ export function RegisterGrid({
         )
       case 'cleared':
         return ''
+      case 'invoice':
+        return invoiceOf(row) ?? ''
     }
   }
 
@@ -1794,6 +1807,13 @@ export function RegisterGrid({
       case 'note':
         patch.note = value
         break
+      case 'invoice': {
+        const number = normalizeInvoice(value)
+        if (number === null)
+          return '發票號碼是兩個英文字母加八個數字，例如 XY12345678'
+        patch.invoice = number
+        break
+      }
       case 'category': {
         if (!value) {
           patch.categoryId = null
@@ -4127,6 +4147,20 @@ function RowView({
             ) : (
               <CircleIcon className="size-3.5 text-muted-foreground/50" />
             )}
+          </span>
+        )
+      case 'invoice':
+        return (
+          <span
+            key={c}
+            data-col={col}
+            className={cn(
+              cell,
+              'font-mono text-xs text-muted-foreground',
+              problem?.field === 'invoice' && 'text-destructive',
+            )}
+          >
+            <span className="truncate">{invoiceOf(row) ?? ''}</span>
           </span>
         )
     }
