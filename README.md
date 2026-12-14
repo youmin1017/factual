@@ -115,7 +115,7 @@ docs/               專案目標與里程碑、架構決策紀錄、部署說明
 
 `mise run gen` 會把 `api/spec/` 合併成 `api/openapi.yaml`(產生的檔案,不要手改)。映像檔由根目錄的 `Dockerfile` 建置,GitHub Actions(`.github/workflows/image.yml`)把它發布到 `ghcr.io/youmin1017/factual`。
 
-目標、階段與里程碑在 [`docs/PROJECT_BRIEF.md`](docs/PROJECT_BRIEF.md);架構與帳務模型的決策紀錄在 [`docs/DECISIONS.md`](docs/DECISIONS.md)。
+目標、階段與里程碑在 [`docs/PROJECT_BRIEF.md`](docs/PROJECT_BRIEF.md);架構與帳務模型的決策紀錄在 [`docs/decisions/`](docs/decisions/README.md)(依領域分檔,開頭有索引)。
 
 ### 新增一支 API
 

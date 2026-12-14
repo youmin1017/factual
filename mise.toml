@@ -63,12 +63,17 @@ depends = ["//apps/api:test", "//apps/web:test"]
 description = "Lint, test and build (CI-equivalent)"
 run = [
   "mise run lint",
+  "node scripts/adr-index.mjs --check",
   "mise run //apps/web:fmt:check",
   "mise run //apps/web:typecheck",
   "mise run test",
   "mise run //apps/api:build",
   "mise run //apps/web:build",
 ]
+
+[tasks."adr:index"]
+description = "Write the index of docs/decisions/README.md from the decision files"
+run = "node scripts/adr-index.mjs"
 
 [tasks.build]
 description = "Build one binary with the web app embedded (apps/api/bin/factual)"
