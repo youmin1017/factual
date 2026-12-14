@@ -5,7 +5,7 @@ import {
   LockIcon,
   XIcon,
 } from 'lucide-react'
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Amount } from '#/components/amount'
 import { CommandLine } from '#/components/command-line'
 import {
@@ -20,6 +20,7 @@ import {
 } from '#/components/register/key-help'
 import { useKeyFeed } from '#/components/register/use-key-feed'
 import { StandardBar } from '#/components/standard-bar'
+import { TreeLines } from '#/components/tree-lines'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
   ContextMenu,
@@ -3443,7 +3444,7 @@ function LineView({
         data-col={NAME}
         onMouseDown={(e) => pick(e, NAME, true, e.detail >= 2)}
       >
-        <TreeLines guides={guides} />
+        <TreeLines guides={guides} origin={0.8125} />
         {active && col < 0 && editing === null && cursor}
         {editing === 'rename' ? (
           own(editor)
@@ -3757,38 +3758,6 @@ function MonthCells({
   )
 }
 
-/**
- * The tree lines before a name: each stroke under the arrow of the line at
- * its depth (the arrow's middle is 0.8125rem in, 1.25rem a level), a branch
- * reaching to just before this line's own arrow.
- */
-function TreeLines({ guides }: { guides: Array<TreeGuide> }) {
-  return guides.map((g) => {
-    const left = `${0.8125 + (g.depth - 1) * 1.25}rem`
-    const branch = g.kind === 'tee' || g.kind === 'end'
-    return (
-      <Fragment key={`${g.kind}${g.depth}`}>
-        <span
-          aria-hidden
-          className={cn(
-            'pointer-events-none absolute w-px bg-muted-foreground/40',
-            g.kind === 'start' ? 'top-[calc(50%+0.5rem)]' : 'top-0',
-            g.kind === 'end' ? 'bottom-1/2' : '-bottom-px',
-          )}
-          style={{ left }}
-        />
-        {branch && (
-          <span
-            aria-hidden
-            className="pointer-events-none absolute top-1/2 h-px w-[0.6875rem] bg-muted-foreground/40"
-            style={{ left }}
-          />
-        )}
-      </Fragment>
-    )
-  })
-}
-
 /** The mouse's way to the same changes the keys make. */
 function LineMenu({
   line,
@@ -4022,7 +3991,7 @@ function SettingRow({
           paddingLeft: `${0.75 + line.depth * 1.25}rem`,
         }}
       >
-        <TreeLines guides={guides} />
+        <TreeLines guides={guides} origin={0.8125} />
         <span
           aria-hidden
           className="absolute inset-y-0 border-l-2 border-kraft/60"

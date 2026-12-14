@@ -7,6 +7,7 @@
  */
 import { labelsOf } from './labels.ts'
 import type { Schemas } from './api'
+import type { TreeGuide } from './tree.ts'
 
 type Category = Schemas['Category']
 type CategoryKind = Schemas['CategoryKind']
@@ -570,17 +571,7 @@ export function envelopeStateCounts(
   return counts
 }
 
-/**
- * One stroke of the tree lines that tie a shared budget's subcategories to
- * it (ADR-197), drawn under the arrow of the line at `depth`: `start` from
- * that arrow down (the shared budget's line, or a subcategory's with its
- * own below), `through` top to bottom (passing a line), `tee` top to
- * bottom with a branch to this line, `end` top to middle with a branch.
- */
-export interface TreeGuide {
-  depth: number
-  kind: 'start' | 'through' | 'tee' | 'end'
-}
+export type { TreeGuide } from './tree.ts'
 
 /** The tree lines of each line; empty outside a shared budget's subcategories. */
 export function treeGuides(lines: Array<BudgetLine>): Array<Array<TreeGuide>> {
