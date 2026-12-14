@@ -1026,7 +1026,7 @@ export function inviteUrl(origin: string, token: string): string {
 /** The 邀請 cell in a word or two; inviteHint says the rest. */
 export function inviteText(row: PartyRow): string {
   if (!isPerson(row) || askedUsername(row) !== null) return '—'
-  if (registered(row)) return '已加入'
+  if (registered(row)) return '—'
   if (!mine(row)) return '—'
   if (row.invite?.action === 'new') return '待儲存'
   if (row.invite?.action === 'revoke') return '將作廢'
@@ -1358,14 +1358,20 @@ export function memberName(
   id: string,
   added: Array<AddedFriend> = [],
 ): string {
-  const name =
+  return (
     added.find((a) => a.id === id)?.name ||
     rows.find((r) => r.id === id)?.name ||
     groupOf(group)?.members.find((m) => m.userId === id)?.displayName ||
     '?'
-  // A registered friend is invited until they accept (M15).
-  const pending = groupOf(group)?.members.find((m) => m.userId === id)?.pending
-  return pending ? `${name}（邀請中）` : name
+  )
+}
+
+/**
+ * Whether a registered member has not accepted the group's invite yet (M15);
+ * the page shows them greyed rather than naming it in the members cell.
+ */
+export function memberPending(group: PartyRow, id: string): boolean {
+  return !!groupOf(group)?.members.find((m) => m.userId === id)?.pending
 }
 
 /**
