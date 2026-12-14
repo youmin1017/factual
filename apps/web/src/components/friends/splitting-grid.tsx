@@ -76,6 +76,7 @@ import {
   memberLocked,
   memberName,
   memberOptions,
+  memberPending,
   membersText,
   mergesOf,
   newKinds,
@@ -2848,6 +2849,7 @@ export function SplittingGrid({
                                     picker.added,
                                   )}
                                   locked={memberLocked(current, id, rows)}
+                                  pending={memberPending(current, id)}
                                   onRemove={() => removeMember(id)}
                                   // The text typed after them is the next one.
                                   comma
@@ -3025,6 +3027,7 @@ function PartyLine({
     const group = row.ref && rows.find((r) => r.id === row.ref?.group)
     const kept =
       group && row.ref ? memberLocked(group, row.ref.user, rows) : null
+    const invited = !!group && !!row.ref && memberPending(group, row.ref.user)
     switch (c) {
       case 'name':
         return (
@@ -3032,18 +3035,20 @@ function PartyLine({
             <span aria-hidden className="mr-1.5 shrink-0 text-rule">
               └
             </span>
-            <span className="truncate">{row.name}</span>
+            <span
+              className={cn(
+                'truncate',
+                invited && 'rounded-sm bg-muted px-1.5 text-muted-foreground',
+              )}
+            >
+              {row.name}
+            </span>
             {kept && (
               <span title={kept} className="ml-1 flex shrink-0 items-center">
                 <LockIcon
                   aria-label="有分帳，不能移除"
                   className="size-3 text-muted-foreground"
                 />
-              </span>
-            )}
-            {registered(row) && (
-              <span className="ml-2 shrink-0 text-xs text-muted-foreground">
-                有帳號
               </span>
             )}
             {hasFriendPage(row) && (
@@ -3108,6 +3113,14 @@ function PartyLine({
           </span>
         )
       case 'invite':
+        if (!invited) return content(c, col)
+        return (
+          <span key={c} data-col={col} className={cn(cell, muted, bad)}>
+            <Hinted hint={`等 ${row.name} 在分帳頁接受群組邀請`}>
+              <span className="truncate">邀請中</span>
+            </Hinted>
+          </span>
+        )
       case 'becomes':
         return content(c, col)
       default:
@@ -3208,6 +3221,7 @@ function PartyLine({
                   // Who expenses keep in the group is shown on their own
                   // line, unfolded (ADR-193); the picker still says it.
                   locked={null}
+                  pending={memberPending(row, id)}
                   comma={i < row.members.length - 1}
                 />
               ))
@@ -3465,18 +3479,27 @@ function MemberChip({
   locked,
   onRemove,
   comma,
+  pending,
 }: {
   name: string
   locked: string | null
   onRemove?: () => void
   comma?: boolean
+  /** Invited and not accepted yet (M15): greyed. */
+  pending?: boolean
 }) {
   return (
     <span
-      title={locked ?? undefined}
+      title={locked ?? (pending ? `${name} 還沒接受群組邀請` : undefined)}
       className="flex h-6 shrink-0 items-center gap-1 text-sm text-foreground"
     >
-      {name}
+      <span
+        className={cn(
+          pending && 'rounded-sm bg-muted px-1.5 text-muted-foreground',
+        )}
+      >
+        {name}
+      </span>
       {locked ? (
         <LockIcon
           aria-label="有分帳，不能移除"

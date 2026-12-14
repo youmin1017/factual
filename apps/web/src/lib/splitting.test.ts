@@ -335,7 +335,7 @@ assert.deepEqual(inviteLine(revoked, ids), {
   invite: { id: 'link', action: 'new' },
 })
 assert.match(uninviteLine(rows[2]) as string, /沒有邀請連結/)
-assert.equal(inviteText(rows[3]), '已加入')
+assert.equal(inviteText(rows[3]), '—')
 assert.equal(
   inviteUrl('https://f.example', 'tok'),
   'https://f.example/join/tok',
