@@ -1,6 +1,7 @@
 import { formatAmount } from './money.ts'
 import type { Schemas } from './api'
 import type { Friend, Group } from './split.ts'
+import type { TreeGuide } from './tree.ts'
 
 // The 分帳 page (ADR-116): the user's groups and friends as one grid, saved
 // with :w through POST /splitting/batch. Groups come first, then friends,
@@ -340,6 +341,22 @@ export function visibleLines(
     }
   }
   return out
+}
+
+/**
+ * The tree lines tying an unfolded group's member lines to it, as the
+ * budget page ties subcategories to a shared budget: from the group's
+ * arrow down, a branch to each member, the last one ending there.
+ */
+export function memberGuides(lines: Array<PartyLine>): Array<Array<TreeGuide>> {
+  return lines.map((l, i) => {
+    const next = lines.at(i + 1)
+    if (l.ref) {
+      const more = next?.ref?.group === l.ref.group
+      return [{ depth: 1, kind: more ? 'tee' : 'end' }]
+    }
+    return next?.ref?.group === l.id ? [{ depth: 1, kind: 'start' }] : []
+  })
 }
 
 /** A member's balance in a group (what the group owes them); 0 for one not saved there. */

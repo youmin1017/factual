@@ -33,6 +33,7 @@ import {
   keepOrder,
   lockedReason,
   memberBalance,
+  memberGuides,
   memberKindPatch,
   memberLineId,
   memberLineLocked,
@@ -874,6 +875,16 @@ assert.deepEqual(savedBecomes(waitingHua), { username: 'ming' })
       'team',
       'ming',
     ],
+  )
+  // The tree lines: from the group's arrow down, a branch to each member,
+  // the last one ending there; nothing on the lines after.
+  assert.deepEqual(
+    memberGuides(shown).map((g) => g.map((x) => x.kind).join()),
+    ['start', 'tee', 'tee', 'tee', 'end', '', ''],
+  )
+  assert.deepEqual(
+    memberGuides(visibleLines(all, new Set())).map((g) => g.length),
+    [0, 0, 0],
   )
   assert.deepEqual(shown[2].ref, { group: 'office', user: 'allen' })
   assert.equal(shown[2].kind, 'person')

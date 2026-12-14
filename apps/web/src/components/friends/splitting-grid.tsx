@@ -12,6 +12,7 @@ import { CommandLine } from '#/components/command-line'
 import { CopyButton } from '#/components/copy-button'
 import { ConfirmDialog } from '#/components/dialogs'
 import { StandardBar } from '#/components/standard-bar'
+import { TreeLines } from '#/components/tree-lines'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
   ContextMenu,
@@ -69,6 +70,7 @@ import {
   kindLabels,
   lockedReason,
   memberBalance,
+  memberGuides,
   memberKindBlocked,
   memberKindPatch,
   memberKinds,
@@ -132,6 +134,7 @@ import type {
   PartyStatus,
   PlaceholderTarget,
 } from '#/lib/splitting'
+import type { TreeGuide } from '#/lib/tree'
 import type { Suggestion } from '../register/cell-editor'
 
 // The 分帳 page (ADR-116): groups and friends as one grid, edited as the
@@ -151,23 +154,28 @@ const ROW_HEIGHT = 32
 const GUTTER = 28
 /** Standard mode's gutter: a tick box beside the marker (ADR-155). */
 const STANDARD_GUTTER = 52
+// Each as wide as what it shows: the name takes a member line's indent,
+// lock and 分帳 link; 可修改 takes 記錄者和管理者, 邀請 and 分享 the copy
+// button.
 const widths: Record<PartyColumn, number> = {
-  name: 160,
-  kind: 64,
+  name: 220,
+  kind: 56,
   members: 200,
   budget: 112,
-  count: 64,
-  balance: 160,
-  archived: 56,
+  count: 48,
+  balance: 112,
+  archived: 48,
   edit: 120,
-  invite: 168,
-  becomes: 136,
-  share: 112,
+  invite: 104,
+  becomes: 120,
+  share: 96,
 }
 const stretch: Partial<Record<PartyColumn, number>> = {
   name: 0.4,
   members: 0.6,
 }
+/** Where a group's arrow's middle is in its name cell, for the tree lines (rem). */
+const GROUP_ARROW = 0.6875
 const rightColumns: ReadonlySet<PartyColumn> = new Set(['count', 'balance'])
 
 interface Layout {
@@ -489,6 +497,7 @@ export function SplittingGrid({
   const dirty = states.filter((s) => s !== 'clean').length
   /** The lines shown: the rows, the people as members of unfolded groups. */
   const lines = visibleLines(rows, shownGroups)
+  const guides = memberGuides(lines)
   const current = lines.at(cursor.row)
   /** The row the cursor's line stands for (a member line's person). */
   const currentRow = current
@@ -2771,6 +2780,7 @@ export function SplittingGrid({
                         index > 0 &&
                         sectionOf(lines[index - 1]) !== sectionOf(row)
                       }
+                      guides={guides[index]}
                       memberBalance={
                         row.ref ? memberBalance(rows, row.ref) : null
                       }
@@ -2972,6 +2982,7 @@ function PartyLine({
   budgetName,
   first,
   memberBalance: inGroup,
+  guides,
   fold,
   canCopy,
   onCopy,
@@ -2999,6 +3010,8 @@ function PartyLine({
   first: boolean
   /** A member line's balance in its group (ADR-193); null for other lines. */
   memberBalance: number | null
+  /** The tree lines tying a group's member lines to it (`memberGuides`). */
+  guides: Array<TreeGuide>
   /** A group's arrow that shows or hides its members' lines (za); null for others. */
   fold: { open: boolean; onToggle: () => void } | null
   /** Whether the line's claim link can be copied. */
@@ -3037,10 +3050,12 @@ function PartyLine({
     switch (c) {
       case 'name':
         return (
-          <span key={c} data-col={col} className={cn(cell, 'pl-7', bad)}>
-            <span aria-hidden className="mr-1.5 shrink-0 text-rule">
-              └
-            </span>
+          <span
+            key={c}
+            data-col={col}
+            className={cn(cell, 'relative pl-7', bad)}
+          >
+            <TreeLines guides={guides} origin={GROUP_ARROW} />
             <span
               className={cn(
                 'truncate',
@@ -3139,7 +3154,8 @@ function PartyLine({
     switch (c) {
       case 'name':
         return (
-          <span key={c} data-col={col} className={cn(cell, bad)}>
+          <span key={c} data-col={col} className={cn(cell, 'relative', bad)}>
+            <TreeLines guides={guides} origin={GROUP_ARROW} />
             {fold && (
               // The mouse's za: the members as lines under the group.
               <button
