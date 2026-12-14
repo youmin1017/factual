@@ -10,7 +10,9 @@ import (
 )
 
 // Registered users join groups by invitation (M15, ADR-129): invited until
-// they accept, into the budget they choose; until then not in its expenses.
+// they accept, into the budget they choose. Expenses may name them before
+// (ADR-220): they read them to decide, accepting writes them into their
+// budget and declining leaves their place to a placeholder.
 
 func groupInvites(t *testing.T, b *browser) []api.GroupInvite {
 	t.Helper()
@@ -67,7 +69,8 @@ func TestGroupInvites(t *testing.T) {
 		t.Fatalf("ming sees groups before accepting: %+v", mine)
 	}
 
-	// Until ming accepts, no expense of the trip includes them.
+	// Expenses may name ming before they accept (ADR-220): nothing is written
+	// into ming's budgets yet, but ming may read them to decide.
 	group := api.Group{Id: trip}
 	early := api.SharedExpenseInput{
 		Id: uuid.New(), Kind: api.SharedKindExpense, Date: day(5), Description: "民宿", Total: 900,
@@ -75,8 +78,36 @@ func TestGroupInvites(t *testing.T) {
 		Shares:    []api.SharedShareInput{{UserId: me.Id}, {UserId: hua}, {UserId: mingUser.Id}},
 		AccountId: &f.bank.Id, CategoryId: &f.food.Id,
 	}
-	if code, _ := saveGroup(admin, group, []api.SharedExpenseInput{early}); code != http.StatusUnprocessableEntity {
-		t.Fatalf("an expense with an invited member = %d", code)
+	if code, probs := saveGroup(admin, group, []api.SharedExpenseInput{early}); code != http.StatusOK {
+		t.Fatalf("an expense with an invited member = %d %+v", code, probs)
+	}
+	// 墾丁's expense names ming as its payer.
+	sand := api.SharedExpenseInput{
+		Id: uuid.New(), Kind: api.SharedKindExpense, Date: day(6), Description: "浮潛", Total: 400,
+		SplitMethod: api.Equal, Payers: []api.SharedPayer{{UserId: mingUser.Id, Amount: 400}},
+		Shares:     []api.SharedShareInput{{UserId: me.Id}, {UserId: mingUser.Id}},
+		CategoryId: &f.food.Id,
+	}
+	if code, probs := saveGroup(admin, api.Group{Id: beach}, []api.SharedExpenseInput{sand}); code != http.StatusOK {
+		t.Fatalf("an expense paid by an invited member = %d %+v", code, probs)
+	}
+	for _, inv := range groupInvites(t, ming) {
+		want := map[uuid.UUID][2]int64{trip: {1, -300}, beach: {1, 200}}[inv.GroupId]
+		if int64(inv.ExpenseCount) != want[0] || inv.Net != want[1] {
+			t.Fatalf("invite %s = %d expenses, net %d", inv.Name, inv.ExpenseCount, inv.Net)
+		}
+	}
+	read := groupExpenses(t, ming, group)
+	if len(read.Expenses) != 1 || read.Expenses[0].Editable {
+		t.Fatalf("ming reads the trip before accepting = %+v", read.Expenses)
+	}
+	if code, _ := saveGroup(ming, group, nil); code != http.StatusNotFound {
+		t.Fatalf("ming saves into the trip before accepting = %d", code)
+	}
+	for _, a := range listAccounts(t, ming, trips) {
+		if a.GroupId != nil {
+			t.Fatalf("a group account before accepting: %+v", a)
+		}
 	}
 
 	// Ming accepts the trip into 旅行 and declines 墾丁.
@@ -89,24 +120,39 @@ func TestGroupInvites(t *testing.T) {
 	if len(groupInvites(t, ming)) != 0 {
 		t.Fatal("answered invites are still open")
 	}
+
+	// Accepting wrote the expense recorded before into 旅行, for review.
 	g := groupNamed(t, ming, trip)
 	if g.BudgetId == nil || *g.BudgetId != trips.Id {
 		t.Fatalf("ming's trip = %+v", g)
 	}
-	if members := groupNamed(t, admin, beach).Members; len(members) != 1 {
-		t.Fatalf("墾丁 after declining = %+v", members)
-	}
-
-	// Now the expense includes ming, written into their 旅行 budget.
-	if code, probs := saveGroup(admin, group, []api.SharedExpenseInput{early}); code != http.StatusOK {
-		t.Fatalf("expense = %d %+v", code, probs)
-	}
-	g = groupNamed(t, ming, trip)
 	if g.AccountId == nil || g.Balance != -300 {
 		t.Fatalf("ming's group account = %+v", g)
 	}
 	tx := sharedTransaction(t, ming, trips, accountByID(t, ming, trips, *g.AccountId), early.Id)
 	if tx == nil || !tx.NeedsReview || tx.Entries[0].Amount != -300 {
 		t.Fatalf("ming's transaction = %+v", tx)
+	}
+	if tx.Note != "民宿" {
+		t.Fatalf("ming's note = %q", tx.Note)
+	}
+
+	// Declining 墾丁 left ming's place to a placeholder of the admin's.
+	members := groupNamed(t, admin, beach).Members
+	var kept *api.GroupMember
+	for i, m := range members {
+		if m.UserId == mingUser.Id {
+			t.Fatalf("ming is still in 墾丁: %+v", members)
+		}
+		if m.UserId != me.Id {
+			kept = &members[i]
+		}
+	}
+	if len(members) != 2 || kept == nil || !kept.Placeholder || !kept.Mine || kept.DisplayName != mingUser.DisplayName || kept.Paid != 400 {
+		t.Fatalf("墾丁 after declining = %+v", members)
+	}
+	beachExpenses := groupExpenses(t, admin, api.Group{Id: beach})
+	if len(beachExpenses.Expenses) != 1 || beachExpenses.Expenses[0].Payers[0].UserId != kept.UserId {
+		t.Fatalf("墾丁's expense after declining = %+v", beachExpenses.Expenses)
 	}
 }

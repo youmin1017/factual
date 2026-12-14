@@ -4,14 +4,16 @@
 
 -- name: ListGroups :many
 -- The groups the user is a member of, with their group account in the
--- user's default budget.
+-- user's default budget; with_invites adds those they are invited to and
+-- may look at before answering (ADR-220).
 select g.id, g.name, g.currency, (g.archived_at is not null)::boolean as archived, g.created_by, g.edit_policy,
        b.id as budget_id, a.id as account_id,
        coalesce(ab.balance, 0)::bigint as balance,
        (select count(*) from shared_expenses se
          where se.group_id = g.id and se.deleted_at is null)::integer as expense_count
   from users me
-  join group_members gm on gm.user_id = me.id and gm.left_at is null and not gm.pending
+  join group_members gm on gm.user_id = me.id and gm.left_at is null
+                       and (not gm.pending or coalesce(sqlc.narg(with_invites)::boolean, false))
   join groups g on g.id = gm.group_id
   -- The caller's membership's budget (ADR-129), or their default budget.
   left join budgets b on b.id = coalesce(gm.budget_id, me.default_budget_id)
@@ -53,8 +55,17 @@ values (sqlc.arg(group_id), sqlc.arg(user_id), sqlc.arg(role),
         and exists (select 1 from users u where u.id = sqlc.arg(user_id) and u.username is not null));
 
 -- name: ListGroupInvites :many
--- The groups the user is invited to and has not answered.
-select g.id, g.name, g.currency, c.display_name as invited_by, gm.joined_at
+-- The groups the user is invited to and has not answered, with the live
+-- expenses already naming them and what those leave them (ADR-220).
+select g.id, g.name, g.currency, c.display_name as invited_by, gm.joined_at,
+       (select count(*) from shared_expenses se
+         where se.group_id = g.id and se.deleted_at is null
+           and (exists (select 1 from shared_expense_payers p where p.expense_id = se.id and p.user_id = gm.user_id)
+                or exists (select 1 from shared_expense_shares s where s.expense_id = se.id and s.user_id = gm.user_id)))::integer as expense_count,
+       (coalesce((select sum(p.amount) from shared_expense_payers p join shared_expenses se on se.id = p.expense_id
+                   where se.group_id = g.id and se.deleted_at is null and p.user_id = gm.user_id), 0)
+        - coalesce((select sum(s.amount) from shared_expense_shares s join shared_expenses se on se.id = s.expense_id
+                     where se.group_id = g.id and se.deleted_at is null and s.user_id = gm.user_id), 0))::bigint as net
   from group_members gm
   join groups g on g.id = gm.group_id
   join users c on c.id = g.created_by
@@ -64,6 +75,36 @@ select g.id, g.name, g.currency, c.display_name as invited_by, gm.joined_at
 -- name: AcceptGroupInvite :execrows
 update group_members set pending = false, joined_at = now()
  where group_id = sqlc.arg(group_id) and user_id = sqlc.arg(user_id) and pending;
+
+-- name: ListUnwrittenExpenses :many
+-- The live expenses of a group (or, without one, the direct ones with the
+-- friend) naming the user that no budget of theirs has a transaction of
+-- yet, oldest first: what joining, a claim or a merge writes into their
+-- budget one by one (ADR-220, ADR-221).
+select se.id, se.kind, se.date, se.description, se.payee, se.created_by, se.currency,
+       coalesce(se.category_hint, '')::text as hint
+  from shared_expenses se
+ where se.deleted_at is null
+   and (case when sqlc.narg(group_id)::uuid is not null then se.group_id = sqlc.narg(group_id)::uuid
+             else se.group_id is null
+                  and exists (select 1 from shared_expense_shares s where s.expense_id = se.id and s.user_id = sqlc.arg(friend_id)::uuid)
+        end)
+   and (exists (select 1 from shared_expense_payers p where p.expense_id = se.id and p.user_id = sqlc.arg(user_id)::uuid)
+        or exists (select 1 from shared_expense_shares s where s.expense_id = se.id and s.user_id = sqlc.arg(user_id)::uuid))
+   and not exists (select 1 from transactions t
+                     join budget_members bm on bm.budget_id = t.budget_id and bm.user_id = sqlc.arg(user_id)::uuid
+                    where t.shared_expense_id = se.id)
+ order by se.date, se.created_at, se.id;
+
+-- name: NamedInGroup :one
+-- Whether any expense of the group, deleted ones included, names the user.
+select (exists (select 1 from shared_expense_payers p join shared_expenses se on se.id = p.expense_id
+                 where se.group_id = sqlc.arg(group_id)::uuid and p.user_id = sqlc.arg(user_id)::uuid)
+        or exists (select 1 from shared_expense_shares s join shared_expenses se on se.id = s.expense_id
+                    where se.group_id = sqlc.arg(group_id)::uuid and s.user_id = sqlc.arg(user_id)::uuid))::boolean;
+
+-- name: GetGroupCreator :one
+select created_by, name from groups where id = $1;
 
 -- name: DeclineGroupInvite :execrows
 delete from group_members where group_id = sqlc.arg(group_id) and user_id = sqlc.arg(user_id) and pending;

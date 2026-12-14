@@ -641,8 +641,19 @@ schemas:
 
   GroupInvite:
     type: object
-    required: [groupId, name, currency, invitedBy, createdAt, replaces]
+    required: [groupId, name, currency, invitedBy, createdAt, replaces, expenseCount, net]
     properties:
+      expenseCount:
+        type: integer
+        format: int32
+        description: >-
+          The group's live expenses already naming the caller (ADR-220), which
+          accepting writes into their budget one by one; the caller may open the
+          group's expenses to read them before answering.
+      net:
+        type: integer
+        format: int64
+        description: What those expenses leave the caller, in minor units (positive, the group owes them).
       replaces:
         allOf:
           - $ref: './friends.yaml#/schemas/PlaceholderReplaced'
