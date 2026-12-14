@@ -235,6 +235,16 @@ assert.deepEqual(hits('acct:國泰'), [lunch.id, cardPay.id, shared.id])
 assert.deepEqual(hits('-cat:飲食'), [pay.id, cardPay.id])
 assert.deepEqual(hits('amt:>1000'), [pay.id, cardPay.id])
 assert.deepEqual(hits('amt:>0'), [pay.id, cardPay.id, shared.id], 'signed')
+// Waiting for review (ADR-221): `is:review`, refused for other states.
+const reviewed = { ...shared, needsReview: true }
+assert.deepEqual(
+  all
+    .map((t) => (t === shared ? reviewed : t))
+    .filter((t) => matcher(q('is:review'), ctx).transaction(t))
+    .map((t) => t.id),
+  [shared.id],
+)
+assert.match((parseQuery('is:done') as { error: string }).error, /is:review/)
 assert.deepEqual(
   hits('cat:飲食 amt:>500'),
   [market.id],
@@ -348,6 +358,7 @@ assert.deepEqual(words_('date:2026-1').slice(0, 2), [
   'date:2026-11',
 ])
 assert.deepEqual(words_('amt:'), [], 'amounts are typed')
+assert.deepEqual(words_('is:'), ['is:review'])
 assert.deepEqual(
   words_('全'),
   ['payee:全聯', 'payee:全家'],

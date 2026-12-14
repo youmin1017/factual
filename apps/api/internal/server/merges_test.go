@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -131,6 +132,20 @@ func TestSettingAPlaceholderToARegisteredUser(t *testing.T) {
 	onBudgetHolds(t, ming, mings)
 	if got := balanceOf(t, admin, f.budget, friendAccount); got != 600 {
 		t.Fatalf("admin's friend account = %d", got)
+	}
+	// What moved reached ming's budget one by one, for review, with no
+	// opening balance (ADR-221): the direct expense and the trip's.
+	var written, openings int
+	if err := hs.pool.QueryRow(context.Background(), `
+		select count(*) filter (where t.needs_review and t.shared_expense_id is not null),
+		       count(*) filter (where t.is_opening and exists (
+		           select 1 from entries e join accounts a on a.id = e.account_id
+		            where e.transaction_id = t.id and (a.friend_user_id is not null or a.group_id is not null)))
+		  from transactions t where t.budget_id = $1`, mings.Id).Scan(&written, &openings); err != nil {
+		t.Fatal(err)
+	}
+	if written != 2 || openings != 0 {
+		t.Fatalf("ming's transactions written = %d, splitting opening balances = %d", written, openings)
 	}
 }
 

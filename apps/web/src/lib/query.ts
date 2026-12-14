@@ -25,6 +25,7 @@ import type { Transaction } from './register'
 //                     size (hledger's rule)
 //   inv:XY12345678    an e-invoice number, or a part of one (ADR-209,
 //                     ADR-217); inv:none without one, inv:any with any
+//   is:review         a state: waiting for review (待確認, ADR-221)
 
 export type Field =
   | 'cat'
@@ -36,6 +37,7 @@ export type Field =
   | 'date'
   | 'amt'
   | 'inv'
+  | 'is'
   | 'text'
 
 /** A range of days, both ends included, ISO dates; null for open. */
@@ -76,7 +78,11 @@ const FIELD_NAMES: Record<Exclude<Field, 'text'>, Array<string>> = {
   date: ['date'],
   amt: ['amt', 'amount'],
   inv: ['inv', 'invoice'],
+  is: ['is'],
 }
+
+/** The states `is:` takes, with what each means. */
+const STATES: Array<[state: string, hint: string]> = [['review', '待確認']]
 
 const fieldOf = new Map<string, Exclude<Field, 'text'>>(
   Object.entries(FIELD_NAMES).flatMap(([f, names]) =>
@@ -141,7 +147,11 @@ export function parseQuery(
     const value = m[2].trim()
     if (!value) return { error: `${m[1]}: 後面要寫${fieldLabel[field]}` }
     const term: Term = { field, negate, value }
-    if (field === 'kind') {
+    if (field === 'is') {
+      term.value = value.toLowerCase()
+      if (!STATES.some(([st]) => st === term.value))
+        return { error: `看不懂的狀態：${value}（is:review 是待確認）` }
+    } else if (field === 'kind') {
       term.value = value.toLowerCase()
       if (term.value !== 'expense' && term.value !== 'income')
         return {
@@ -177,6 +187,7 @@ const fieldLabel: Record<Exclude<Field, 'text'>, string> = {
   date: '日期',
   amt: '金額',
   inv: '發票號碼',
+  is: '狀態',
 }
 
 /** `cat:"飲食/外 食"`: a query word, quoted when it has to be. */
@@ -416,6 +427,8 @@ export function matcher(query: Query, ctx: QueryContext): Matcher {
         return (
           has(tx.note, t.value) || tx.entries.some((e) => has(e.memo, t.value))
         )
+      case 'is':
+        return t.value === 'review' && tx.needsReview
       case 'date': {
         const r = t.dates
         if (!r) return false
@@ -573,6 +586,7 @@ const fieldHint: Record<Exclude<Field, 'text'>, string> = {
   date: '日期',
   amt: '金額，例如 amt:>500',
   inv: '發票號碼，例如 inv:none',
+  is: '狀態，例如 is:review（待確認）',
 }
 
 /** The date words and periods offered after `date:`, today first. */
@@ -678,6 +692,15 @@ export function queryCompletions(
             hint,
             field: false,
           }))
+      case 'is':
+        return STATES.filter(([st]) => st.startsWith(lower(v))).map(
+          ([st, hint]) => ({
+            word: `is:${st}`,
+            label: `is:${st}`,
+            hint,
+            field: false,
+          }),
+        )
       case 'date':
         return dateWords(today)
           .filter(([d]) => d.startsWith(lower(v)))

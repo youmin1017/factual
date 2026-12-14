@@ -105,6 +105,7 @@ export const registerKeys: Array<KeyGroup> = [
         'date:2026-11',
         '日、月、季（2026Q3）、年，或範圍 2026-01..2026-03（含結尾）、2026-11..；也可以寫 today yesterday thismonth lastmonth thisyear lastyear',
       ],
+      ['is:review', '待確認的交易（別人記的分帳、估計金額的排程）'],
       [
         'amt:>500',
         '金額：> >= < <= =；不寫正負號比大小，寫了才比正負（amt:<0 是支出）',

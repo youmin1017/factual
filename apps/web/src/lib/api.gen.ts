@@ -2426,6 +2426,16 @@ export interface components {
     }
     BudgetSummary: {
       /**
+       * Format: int32
+       * @description Transactions with an entry in the inbox category 待分類 (ADR-039, ADR-221).
+       */
+      uncategorized: number
+      /**
+       * Format: int32
+       * @description Transactions waiting for review (ADR-221).
+       */
+      review: number
+      /**
        * Format: int64
        * @description Money not yet given to any envelope.
        */

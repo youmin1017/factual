@@ -121,9 +121,12 @@ func TestClaimingAPlaceholder(t *testing.T) {
 		t.Fatalf("小華 after claiming = %+v", f)
 	}
 
-	// Their first budget must be in the expenses' currency; it opens the
-	// friend account (what they owe me, 1,200) and the group account (what
-	// the trip owes them, 600) from opening balances.
+	// Their first budget must be in the expenses' currency; it takes the
+	// expenses so far one by one, for review (ADR-221): the friend account
+	// (what they owe me, 1,200) and the group account (what the trip owes
+	// them, 600), their shares in the category of my path their starter
+	// categories have (none in 待分類) and the 900 they paid from the
+	// suspense account, with no opening balance.
 	wantError(t, visitor.do(http.MethodPost, "/api/budgets", api.BudgetCreate{Name: "我的", Currency: "USD"}),
 		http.StatusConflict, "splitting_currency")
 	budget := createBudget(t, visitor, "我的", true)
@@ -136,28 +139,26 @@ func TestClaimingAPlaceholder(t *testing.T) {
 			friendAccount = a.Id
 		case a.GroupId != nil && *a.GroupId == trip:
 			balances["group"] = a.Balance
+		case a.Kind == api.AccountKindSuspense:
+			balances["suspense"] = a.Balance
 		}
 	}
-	if balances["friend"] != -1200 || balances["group"] != 600 {
+	if balances["friend"] != -1200 || balances["group"] != 600 || balances["suspense"] != -900 {
 		t.Fatalf("balances = %+v", balances)
 	}
-	pool := summary(t, visitor, budget)
-	if pool.Pool != -600 {
-		t.Fatalf("pool = %d, want -600", pool.Pool)
+	sum := summary(t, visitor, budget)
+	if sum.Pool != 0 || sum.EnvelopeBalance != -1500 || sum.Uncategorized != 0 || sum.Review != 2 {
+		t.Fatalf("summary = %+v", sum)
 	}
-	review := func() bool {
-		t.Helper()
-		var r bool
-		err := hs.pool.QueryRow(context.Background(), `
-			select t.needs_review from transactions t join entries e on e.transaction_id = t.id
-			 where e.account_id = $1 and t.is_opening`, friendAccount).Scan(&r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return r
+	var written, openingsAtFirst int
+	if err := hs.pool.QueryRow(context.Background(), `
+		select count(*) filter (where t.needs_review and t.shared_expense_id is not null),
+		       count(*) filter (where t.is_opening)
+		  from transactions t where t.budget_id = $1`, budget.Id).Scan(&written, &openingsAtFirst); err != nil {
+		t.Fatal(err)
 	}
-	if review() {
-		t.Fatal("a new opening balance is marked for review")
+	if written != 2 || openingsAtFirst != 0 {
+		t.Fatalf("transactions written = %d, opening balances = %d", written, openingsAtFirst)
 	}
 
 	// When I change the dinner, it is written into their budget as their own
