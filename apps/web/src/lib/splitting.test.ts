@@ -21,6 +21,7 @@ import {
   editHint,
   editPatch,
   editText,
+  expenseCount,
   groupsOf,
   heldWith,
   insertIndex,
@@ -67,7 +68,7 @@ import {
   visibleLines,
 } from './splitting.ts'
 import type { Friend, Group } from './split.ts'
-import type { PartyKind, PartyRow } from './splitting.ts'
+import type { GroupInvite, PartyKind, PartyRow } from './splitting.ts'
 
 const friend = (
   id: string,
@@ -573,12 +574,24 @@ const kenting = partyRows(
       invitedBy: '阿明',
       createdAt: '2026-11-20T00:00:00Z',
       replaces: null,
+      expenseCount: 0,
+      net: 0,
     },
   ],
 )[0]
 assert.equal(kenting.kind, 'request')
 assert.equal(requestText(kenting), '邀請你加入')
-assert.match(requestHint(kenting), /阿明 邀請你加入「墾丁」/)
+assert.match(requestHint(kenting), /阿明 邀請你加入「墾丁」；/)
+// Expenses recorded before answering (ADR-220): counted and said.
+const named: PartyRow = {
+  ...kenting,
+  base: { ...(kenting.base as GroupInvite), expenseCount: 2, net: -560 },
+}
+assert.equal(expenseCount(named), 2)
+assert.match(
+  requestHint(named),
+  /已經有 2 筆分帳記了你（你欠群組 560，gx 先看）/,
+)
 assert.equal(lockedReason(kenting, 'budget'), null)
 assert.match(lockedReason(kenting, 'name') ?? '', /:accept/)
 assert.deepEqual(

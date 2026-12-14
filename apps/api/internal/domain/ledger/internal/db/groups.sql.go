@@ -150,6 +150,22 @@ func (q *Queries) DeleteGroupAccount(ctx context.Context, arg DeleteGroupAccount
 	return err
 }
 
+const getGroupCreator = `-- name: GetGroupCreator :one
+select created_by, name from groups where id = $1
+`
+
+type GetGroupCreatorRow struct {
+	CreatedBy uuid.UUID
+	Name      string
+}
+
+func (q *Queries) GetGroupCreator(ctx context.Context, id uuid.UUID) (GetGroupCreatorRow, error) {
+	row := q.db.QueryRow(ctx, getGroupCreator, id)
+	var i GetGroupCreatorRow
+	err := row.Scan(&i.CreatedBy, &i.Name)
+	return i, err
+}
+
 const getGroupExpenseHeads = `-- name: GetGroupExpenseHeads :many
 select se.id, se.created_by, se.group_id, (se.deleted_at is not null)::boolean as deleted, se.kind
   from shared_expenses se
@@ -304,7 +320,15 @@ func (q *Queries) ListGroupExpenses(ctx context.Context, groupID uuid.NullUUID) 
 }
 
 const listGroupInvites = `-- name: ListGroupInvites :many
-select g.id, g.name, g.currency, c.display_name as invited_by, gm.joined_at
+select g.id, g.name, g.currency, c.display_name as invited_by, gm.joined_at,
+       (select count(*) from shared_expenses se
+         where se.group_id = g.id and se.deleted_at is null
+           and (exists (select 1 from shared_expense_payers p where p.expense_id = se.id and p.user_id = gm.user_id)
+                or exists (select 1 from shared_expense_shares s where s.expense_id = se.id and s.user_id = gm.user_id)))::integer as expense_count,
+       (coalesce((select sum(p.amount) from shared_expense_payers p join shared_expenses se on se.id = p.expense_id
+                   where se.group_id = g.id and se.deleted_at is null and p.user_id = gm.user_id), 0)
+        - coalesce((select sum(s.amount) from shared_expense_shares s join shared_expenses se on se.id = s.expense_id
+                     where se.group_id = g.id and se.deleted_at is null and s.user_id = gm.user_id), 0))::bigint as net
   from group_members gm
   join groups g on g.id = gm.group_id
   join users c on c.id = g.created_by
@@ -313,14 +337,17 @@ select g.id, g.name, g.currency, c.display_name as invited_by, gm.joined_at
 `
 
 type ListGroupInvitesRow struct {
-	ID        uuid.UUID
-	Name      string
-	Currency  string
-	InvitedBy string
-	JoinedAt  time.Time
+	ID           uuid.UUID
+	Name         string
+	Currency     string
+	InvitedBy    string
+	JoinedAt     time.Time
+	ExpenseCount int32
+	Net          int64
 }
 
-// The groups the user is invited to and has not answered.
+// The groups the user is invited to and has not answered, with the live
+// expenses already naming them and what those leave them (ADR-220).
 func (q *Queries) ListGroupInvites(ctx context.Context, userID uuid.UUID) ([]ListGroupInvitesRow, error) {
 	rows, err := q.db.Query(ctx, listGroupInvites, userID)
 	if err != nil {
@@ -336,6 +363,8 @@ func (q *Queries) ListGroupInvites(ctx context.Context, userID uuid.UUID) ([]Lis
 			&i.Currency,
 			&i.InvitedBy,
 			&i.JoinedAt,
+			&i.ExpenseCount,
+			&i.Net,
 		); err != nil {
 			return nil, err
 		}
@@ -420,20 +449,22 @@ select g.id, g.name, g.currency, (g.archived_at is not null)::boolean as archive
        (select count(*) from shared_expenses se
          where se.group_id = g.id and se.deleted_at is null)::integer as expense_count
   from users me
-  join group_members gm on gm.user_id = me.id and gm.left_at is null and not gm.pending
+  join group_members gm on gm.user_id = me.id and gm.left_at is null
+                       and (not gm.pending or coalesce($1::boolean, false))
   join groups g on g.id = gm.group_id
   -- The caller's membership's budget (ADR-129), or their default budget.
   left join budgets b on b.id = coalesce(gm.budget_id, me.default_budget_id)
   left join accounts a on a.budget_id = b.id and a.group_id = g.id
   left join account_balances ab on ab.account_id = a.id
- where me.id = $1
-   and ($2::uuid is null or g.id = $2::uuid)
+ where me.id = $2
+   and ($3::uuid is null or g.id = $3::uuid)
  order by (g.archived_at is not null), g.name, g.id
 `
 
 type ListGroupsParams struct {
-	UserID  uuid.UUID
-	GroupID uuid.NullUUID
+	WithInvites pgtype.Bool
+	UserID      uuid.UUID
+	GroupID     uuid.NullUUID
 }
 
 type ListGroupsRow struct {
@@ -453,9 +484,10 @@ type ListGroupsRow struct {
 // group_members without left_at; its shared expenses carry its id. Each
 // member's balance is worked out from those expenses, never stored.
 // The groups the user is a member of, with their group account in the
-// user's default budget.
+// user's default budget; with_invites adds those they are invited to and
+// may look at before answering (ADR-220).
 func (q *Queries) ListGroups(ctx context.Context, arg ListGroupsParams) ([]ListGroupsRow, error) {
-	rows, err := q.db.Query(ctx, listGroups, arg.UserID, arg.GroupID)
+	rows, err := q.db.Query(ctx, listGroups, arg.WithInvites, arg.UserID, arg.GroupID)
 	if err != nil {
 		return nil, err
 	}
@@ -483,6 +515,93 @@ func (q *Queries) ListGroups(ctx context.Context, arg ListGroupsParams) ([]ListG
 		return nil, err
 	}
 	return items, nil
+}
+
+const listUnwrittenExpenses = `-- name: ListUnwrittenExpenses :many
+select se.id, se.kind, se.date, se.description, se.payee, se.created_by, se.currency,
+       coalesce(se.category_hint, '')::text as hint
+  from shared_expenses se
+ where se.deleted_at is null
+   and (case when $1::uuid is not null then se.group_id = $1::uuid
+             else se.group_id is null
+                  and exists (select 1 from shared_expense_shares s where s.expense_id = se.id and s.user_id = $2::uuid)
+        end)
+   and (exists (select 1 from shared_expense_payers p where p.expense_id = se.id and p.user_id = $3::uuid)
+        or exists (select 1 from shared_expense_shares s where s.expense_id = se.id and s.user_id = $3::uuid))
+   and not exists (select 1 from transactions t
+                     join budget_members bm on bm.budget_id = t.budget_id and bm.user_id = $3::uuid
+                    where t.shared_expense_id = se.id)
+ order by se.date, se.created_at, se.id
+`
+
+type ListUnwrittenExpensesParams struct {
+	GroupID  uuid.NullUUID
+	FriendID uuid.UUID
+	UserID   uuid.UUID
+}
+
+type ListUnwrittenExpensesRow struct {
+	ID          uuid.UUID
+	Kind        SharedKind
+	Date        time.Time
+	Description string
+	Payee       string
+	CreatedBy   uuid.UUID
+	Currency    string
+	Hint        string
+}
+
+// The live expenses of a group (or, without one, the direct ones with the
+// friend) naming the user that no budget of theirs has a transaction of
+// yet, oldest first: what joining, a claim or a merge writes into their
+// budget one by one (ADR-220, ADR-221).
+func (q *Queries) ListUnwrittenExpenses(ctx context.Context, arg ListUnwrittenExpensesParams) ([]ListUnwrittenExpensesRow, error) {
+	rows, err := q.db.Query(ctx, listUnwrittenExpenses, arg.GroupID, arg.FriendID, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUnwrittenExpensesRow
+	for rows.Next() {
+		var i ListUnwrittenExpensesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.Date,
+			&i.Description,
+			&i.Payee,
+			&i.CreatedBy,
+			&i.Currency,
+			&i.Hint,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const namedInGroup = `-- name: NamedInGroup :one
+select (exists (select 1 from shared_expense_payers p join shared_expenses se on se.id = p.expense_id
+                 where se.group_id = $1::uuid and p.user_id = $2::uuid)
+        or exists (select 1 from shared_expense_shares s join shared_expenses se on se.id = s.expense_id
+                    where se.group_id = $1::uuid and s.user_id = $2::uuid))::boolean
+`
+
+type NamedInGroupParams struct {
+	GroupID uuid.UUID
+	UserID  uuid.UUID
+}
+
+// Whether any expense of the group, deleted ones included, names the user.
+func (q *Queries) NamedInGroup(ctx context.Context, arg NamedInGroupParams) (bool, error) {
+	row := q.db.QueryRow(ctx, namedInGroup, arg.GroupID, arg.UserID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const purgeDeletedGroupExpenses = `-- name: PurgeDeletedGroupExpenses :exec

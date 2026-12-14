@@ -311,31 +311,9 @@ func (w *sides) write(ctx context.Context, p expensePlan) error {
 			slog.Warn("a participant's budget is in another currency", "user", id, "expense", u.Id)
 			continue
 		}
-		account, err := w.s.splittingAccount(ctx, w.q, b.ID, k)
-		if err != nil {
-			return err
-		}
-		old, err := readSide(ctx, w.q, b.ID, u.Id)
-		if err != nil {
-			return err
-		}
-		sd := side{
-			budgetID: b.ID, account: account, paid: paid[id], share: share[id], category: old.category,
-			paysFrom: old.paysFrom, note: noteOf(old, before.description, u.Description), review: true,
-			payee: payeeOf(old, before.payee, payeeIn(u), settlement, w.otherOf(ctx, p, id)),
-		}
-		if u.Kind == api.SharedKindExpense && sd.share > 0 && sd.category == nil {
-			if sd.category, err = categoryFor(ctx, w.q, b.ID, id, account, hint); err != nil {
-				return err
-			}
-		}
-		moves := sd.paid != 0 || (u.Kind == api.SharedKindSettlement && sd.share != 0)
-		if moves && sd.paysFrom == uuid.Nil {
-			if sd.paysFrom, err = suspenseAccount(ctx, w.q, b.ID); err != nil {
-				return err
-			}
-		}
-		written, err := writeSide(ctx, w.q, u, w.caller, sd)
+		written, err := w.s.writeOther(ctx, w.q, b.ID, id, k, otherSide{
+			u: u, before: before, hint: hint, other: w.otherOf(ctx, p, id), paid: paid[id], share: share[id], by: w.caller,
+		})
 		if err != nil {
 			return err
 		}
@@ -344,6 +322,56 @@ func (w *sides) write(ctx context.Context, p expensePlan) error {
 		}
 	}
 	return w.q.DeleteSharedTransactionsExcept(ctx, db.DeleteSharedTransactionsExceptParams{SharedExpenseID: u.Id, Keep: keep})
+}
+
+// otherSide is what a registered participant's generated transaction of an
+// expense is written from.
+type otherSide struct {
+	// u is the expense (its id, kind, date, description and payee).
+	u api.SharedExpenseInput
+	// before is what the expense said before this save.
+	before said
+	// hint is the recorder's category path (ADR-039).
+	hint string
+	// other is, in a settlement, the other one's name (ADR-162).
+	other       string
+	paid, share int64
+	// by is who caused the write.
+	by uuid.UUID
+}
+
+// writeOther writes the participant's transaction of the expense into
+// their budget, marked for review, keeping what they chose before (their
+// category, paying account, note and payee); it reports whether one is
+// left.
+func (s *Service) writeOther(ctx context.Context, q *db.Queries, budgetID, id uuid.UUID, k partyKey, o otherSide) (bool, error) {
+	u := o.u
+	account, err := s.splittingAccount(ctx, q, budgetID, k)
+	if err != nil {
+		return false, err
+	}
+	old, err := readSide(ctx, q, budgetID, u.Id)
+	if err != nil {
+		return false, err
+	}
+	settlement := u.Kind == api.SharedKindSettlement
+	sd := side{
+		budgetID: budgetID, account: account, paid: o.paid, share: o.share, category: old.category,
+		paysFrom: old.paysFrom, note: noteOf(old, o.before.description, u.Description), review: true,
+		payee: payeeOf(old, o.before.payee, payeeIn(u), settlement, o.other),
+	}
+	if u.Kind == api.SharedKindExpense && sd.share > 0 && sd.category == nil {
+		if sd.category, err = categoryFor(ctx, q, budgetID, id, account, o.hint); err != nil {
+			return false, err
+		}
+	}
+	moves := sd.paid != 0 || (settlement && sd.share != 0)
+	if moves && sd.paysFrom == uuid.Nil {
+		if sd.paysFrom, err = suspenseAccount(ctx, q, budgetID); err != nil {
+			return false, err
+		}
+	}
+	return writeSide(ctx, q, u, o.by, sd)
 }
 
 // categoryFor is a participant's category for a new share (ADR-039): their

@@ -79,6 +79,8 @@ function GroupPage() {
 
   const { group } = expenses.data
   const people = groupPeople(user.id, group)
+  // Invited and not answered yet: the expenses only to read (ADR-220).
+  const invited = group.members.some((m) => m.userId === user.id && m.pending)
   if (phone) {
     return (
       <PhoneExpenses
@@ -89,7 +91,10 @@ function GroupPage() {
           people,
         }}
         expenses={expenses.data.expenses}
-        note={undefined}
+        note={
+          invited ? '你還沒加入這個群組：在分帳頁接受邀請後才能修改' : undefined
+        }
+        readOnly={invited || group.archived}
       />
     )
   }
@@ -160,15 +165,29 @@ function GroupPage() {
                     已封存
                   </span>
                 )}
+                {invited && (
+                  <span className="ml-3 align-middle text-sm font-normal text-muted-foreground">
+                    邀請中
+                  </span>
+                )}
               </>
             }
             hint={
-              <>
-                我的份記進「{budget.name}
-                」的類別，群組往來帳戶記著群組欠我（或我欠群組）多少。每筆的箭頭
-                {standard ? '' : '（za）'}
-                展開每個人付了多少、分攤多少、還欠多少（在那裡填已還）。名稱、成員和封存在分帳頁修改。
-              </>
+              invited ? (
+                <>
+                  {group.name}
+                  的成員邀請你加入，這些是已經記了你的分帳，只能看。回分帳頁在邀請那一行選帳本，:accept
+                  接受，這些分帳會逐筆記進那個帳本等你確認；dd
+                  拒絕，分帳裡的你改成沒有帳號的成員。
+                </>
+              ) : (
+                <>
+                  我的份記進「{budget.name}
+                  」的類別，群組往來帳戶記著群組欠我（或我欠群組）多少。每筆的箭頭
+                  {standard ? '' : '（za）'}
+                  展開每個人付了多少、分攤多少、還欠多少（在那裡填已還）。名稱、成員和封存在分帳頁修改。
+                </>
+              )
             }
           />
           <p className="text-sm text-muted-foreground">
@@ -179,8 +198,8 @@ function GroupPage() {
       <ExpenseGrid
         // A new member list or archiving starts the grid over on the
         // reloaded group (its drafts are kept).
-        key={`${groupId}:${people.members.map((m) => m.id).join()}:${group.archived}`}
-        scope={{ kind: 'group', groupId, archived: group.archived }}
+        key={`${groupId}:${people.members.map((m) => m.id).join()}:${group.archived}:${invited}`}
+        scope={{ kind: 'group', groupId, archived: group.archived, invited }}
         people={people}
         currency={budget.currency}
         ctx={ctx}

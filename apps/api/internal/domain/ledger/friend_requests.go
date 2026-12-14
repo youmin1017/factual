@@ -2,9 +2,11 @@ package ledger
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 
 	"github.com/google/uuid"
+	openapi_types "github.com/oapi-codegen/runtime/types"
 
 	"factual/apps/api/internal/api"
 	"factual/apps/api/internal/domain/ledger/internal/db"
@@ -55,7 +57,7 @@ func (h *Handlers) ListGroupInvites(ctx context.Context, _ api.ListGroupInvitesR
 	for _, r := range rows {
 		out = append(out, api.GroupInvite{
 			GroupId: r.ID, Name: r.Name, Currency: r.Currency, InvitedBy: r.InvitedBy, CreatedAt: r.JoinedAt,
-			Replaces: replaced[r.ID],
+			Replaces: replaced[r.ID], ExpenseCount: r.ExpenseCount, Net: r.Net,
 		})
 	}
 	return out, nil
@@ -68,6 +70,16 @@ type requestPlan struct {
 	decline []uuid.UUID // users whose request to decline, or who were asked
 	// Group invites (M15) to accept or decline, by group.
 	acceptGroups, declineGroups []uuid.UUID
+	// kept are the groups whose expenses named the caller when they
+	// declined: a placeholder of theirs took the place (ADR-220).
+	kept []keptPlace
+}
+
+// keptPlace is a declined invite whose place a placeholder took.
+type keptPlace struct {
+	group   uuid.UUID
+	name    string // the group's
+	creator uuid.UUID
 }
 
 // planRequests checks the batch's friend requests against the open ones and
@@ -162,7 +174,7 @@ func (s *Service) planRequests(ctx context.Context, caller uuid.UUID, b api.Spli
 }
 
 // applyRequests writes the plan; accepting opens the friend account.
-func (s *Service) applyRequests(ctx context.Context, q *db.Queries, caller, budgetID uuid.UUID, plan requestPlan, saved *api.SplittingBatchSaved) error {
+func (s *Service) applyRequests(ctx context.Context, q *db.Queries, caller, budgetID uuid.UUID, plan *requestPlan, saved *api.SplittingBatchSaved) error {
 	for _, id := range plan.send {
 		if err := q.RequestFriendship(ctx, db.RequestFriendshipParams{UserID: caller, FriendID: id}); err != nil {
 			return err
@@ -199,6 +211,13 @@ func (s *Service) applyRequests(ctx context.Context, q *db.Queries, caller, budg
 		saved.Accepted += int32(n)
 	}
 	for _, id := range plan.declineGroups {
+		kept, err := s.keepDeclinedPlace(ctx, q, caller, id)
+		if err != nil {
+			return err
+		}
+		if kept != nil {
+			plan.kept = append(plan.kept, *kept)
+		}
 		n, err := q.DeclineGroupInvite(ctx, db.DeclineGroupInviteParams{GroupID: id, UserID: caller})
 		if err != nil {
 			return err
@@ -206,4 +225,136 @@ func (s *Service) applyRequests(ctx context.Context, q *db.Queries, caller, budg
 		saved.Declined += int32(n)
 	}
 	return nil
+}
+
+// writeMissing writes the user's transaction of every live expense of the
+// friend or group that names them and that no budget of theirs has one of
+// yet, generated for review as any participant's (ADR-140): those recorded
+// while they were invited, when they accept (ADR-220); and, rather than an
+// opening balance, those recorded before a claim when the claimed user's
+// first budget opens, and those a merge gives them (ADR-221). q sees the
+// membership or friendship and the budget it is recorded in; without a
+// budget to write in nothing is written, as for any participant, and the
+// opening balance (syncOpenings) still covers what is not.
+func (s *Service) writeMissing(ctx context.Context, q *db.Queries, userID uuid.UUID, k partyKey) error {
+	rows, err := q.ListUnwrittenExpenses(ctx, db.ListUnwrittenExpensesParams{
+		GroupID: uuid.NullUUID{UUID: k.group, Valid: k.group != uuid.Nil}, FriendID: k.friend, UserID: userID,
+	})
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	var b db.GetSplittingBudgetRow
+	if k.group != uuid.Nil {
+		gb, err := q.GetGroupBudget(ctx, db.GetGroupBudgetParams{UserID: userID, GroupID: k.group})
+		b, err = writableBudget(db.GetSplittingBudgetRow(gb), err)
+		if err != nil {
+			return nil //nolint:nilerr // no budget of theirs to write in
+		}
+	} else {
+		fb, err := q.GetFriendBudget(ctx, db.GetFriendBudgetParams{UserID: userID, FriendID: k.friend})
+		b, err = writableBudget(db.GetSplittingBudgetRow(fb), err)
+		if err != nil {
+			return nil //nolint:nilerr // no budget of theirs to write in
+		}
+	}
+	ids := make([]uuid.UUID, len(rows))
+	for i, r := range rows {
+		ids[i] = r.ID
+	}
+	payers, err := q.ListExpensePayers(ctx, ids)
+	if err != nil {
+		return err
+	}
+	shares, err := q.ListExpenseShares(ctx, ids)
+	if err != nil {
+		return err
+	}
+	type part struct {
+		paid, share int64
+		// other is the first one else named, a settlement's other side.
+		other uuid.UUID
+	}
+	parts := map[uuid.UUID]*part{}
+	for _, id := range ids {
+		parts[id] = &part{}
+	}
+	for _, p := range payers {
+		x := parts[p.ExpenseID]
+		if p.UserID == userID {
+			x.paid += p.Amount
+		} else if x.other == uuid.Nil {
+			x.other = p.UserID
+		}
+	}
+	for _, sh := range shares {
+		x := parts[sh.ExpenseID]
+		if sh.UserID == userID {
+			x.share += sh.Amount
+		} else if x.other == uuid.Nil {
+			x.other = sh.UserID
+		}
+	}
+	for _, r := range rows {
+		if r.Currency != b.Currency {
+			slog.Warn("a participant's budget is in another currency", "user", userID, "expense", r.ID)
+			continue
+		}
+		x := parts[r.ID]
+		payee := r.Payee
+		u := api.SharedExpenseInput{
+			Id: r.ID, Kind: api.SharedKind(r.Kind), Date: openapi_types.Date{Time: r.Date},
+			Description: r.Description, Payee: &payee,
+		}
+		other := ""
+		if u.Kind == api.SharedKindSettlement && x.other != uuid.Nil {
+			other = s.displayName(ctx, q, x.other)
+		}
+		if _, err := s.writeOther(ctx, q, b.ID, userID, k, otherSide{
+			u: u, before: said{description: r.Description, payee: r.Payee}, hint: r.Hint, other: other,
+			paid: x.paid, share: x.share, by: r.CreatedBy,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// keepDeclinedPlace keeps, as the user declines a group's invite, the place
+// the group's expenses give them (ADR-220): a placeholder of their name,
+// made by the group's creator (who may invite it or set it to someone,
+// ADR-153), takes it in every expense of the group, so no amount changes.
+// It returns nil when no expense names them.
+func (s *Service) keepDeclinedPlace(ctx context.Context, q *db.Queries, userID, groupID uuid.UUID) (*keptPlace, error) {
+	named, err := q.NamedInGroup(ctx, db.NamedInGroupParams{GroupID: groupID, UserID: userID})
+	if err != nil || !named {
+		return nil, err
+	}
+	g, err := q.GetGroupCreator(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	name := s.displayName(ctx, q, userID)
+	id, err := q.CreatePlaceholder(ctx, db.CreatePlaceholderParams{
+		DisplayName: name, CreatedBy: uuid.NullUUID{UUID: g.CreatedBy, Valid: true},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := q.AddGroupMember(ctx, db.AddGroupMemberParams{GroupID: groupID, UserID: id, Role: db.GroupRoleMember}); err != nil {
+		return nil, err
+	}
+	group := uuid.NullUUID{UUID: groupID, Valid: true}
+	if err := q.CopyPayers(ctx, db.CopyPayersParams{FromUser: userID, ToUser: id, GroupID: group}); err != nil {
+		return nil, err
+	}
+	if err := q.DeletePayersOf(ctx, db.DeletePayersOfParams{UserID: userID, GroupID: group}); err != nil {
+		return nil, err
+	}
+	if err := q.CopyShares(ctx, db.CopySharesParams{FromUser: userID, ToUser: id, GroupID: group}); err != nil {
+		return nil, err
+	}
+	if err := q.DeleteSharesOf(ctx, db.DeleteSharesOfParams{UserID: userID, GroupID: group}); err != nil {
+		return nil, err
+	}
+	return &keptPlace{group: groupID, name: g.Name, creator: g.CreatedBy}, nil
 }

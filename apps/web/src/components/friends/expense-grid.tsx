@@ -197,7 +197,13 @@ interface Click {
 /** Whose expenses the grid edits. */
 export type SplitScope =
   | { kind: 'friend'; friendId: string }
-  | { kind: 'group'; groupId: string; archived: boolean }
+  | {
+      kind: 'group'
+      groupId: string
+      archived: boolean
+      /** The user is invited and has not answered (ADR-220): only reads. */
+      invited?: boolean
+    }
 
 interface Props {
   scope: SplitScope
@@ -337,11 +343,13 @@ export function ExpenseGrid({
 }: Props) {
   const key = draftKey(scope)
   const friendName = people.friend ? nameOf(people, people.friend) : null
-  /** Why nothing can be changed (an archived group), or null. */
+  /** Why nothing can be changed (an archived group, an invite), or null. */
   const readOnly =
-    scope.kind === 'group' && scope.archived
-      ? '群組已封存，取消封存後才能修改'
-      : null
+    scope.kind === 'group' && scope.invited
+      ? '你還沒加入這個群組：回分帳頁 :accept 接受邀請後才能修改'
+      : scope.kind === 'group' && scope.archived
+        ? '群組已封存，取消封存後才能修改'
+        : null
   const [room, setRoom] = useState(0)
   /**
    * Standard mode (ADR-155): a click edits, lines are ticked, a context

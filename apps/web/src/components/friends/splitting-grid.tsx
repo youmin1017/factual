@@ -1151,6 +1151,12 @@ export function SplittingGrid({
   /** `gx` / :open: the friend's or group's expenses. */
   function openPage(row: Line | undefined) {
     if (!row) return
+    // A group's invite: its expenses to read before answering (ADR-220).
+    if (groupInviteOf(row))
+      return void navigate({
+        to: '/groups/$groupId',
+        params: { groupId: row.id },
+      })
     if (row.kind === 'request')
       return say('朋友邀請還沒有分帳；接受後才有', 'error')
     if (!row.base) return say('先 :w 儲存，才能打開它的分帳', 'error')
@@ -3178,25 +3184,27 @@ function PartyLine({
               </span>
             )}
             {/* The mouse's way to the expenses, as gx is the keyboard's. */}
-            {row.base && row.kind !== 'request' && !row.deleted && (
-              <Link
-                {...(row.kind === 'friend'
-                  ? { to: '/friends/$friendId', params: { friendId: row.id } }
-                  : { to: '/groups/$groupId', params: { groupId: row.id } })}
-                tabIndex={-1}
-                aria-label={`打開「${row.name}」的分帳`}
-                title={words('打開分帳（gx）')}
-                className="ml-auto flex shrink-0 items-center gap-0.5 pl-2 text-xs text-muted-foreground opacity-60 group-hover/row:opacity-100 hover:text-kraft"
-                onMouseDown={(e) => {
-                  // The cursor goes to the line, where Ctrl-o comes back to.
-                  e.stopPropagation()
-                  if (e.button === 0) onGo(col)
-                }}
-              >
-                分帳
-                <ArrowUpRightIcon className="size-3.5" />
-              </Link>
-            )}
+            {row.base &&
+              (row.kind !== 'request' || groupInviteOf(row)) &&
+              !row.deleted && (
+                <Link
+                  {...(row.kind === 'friend'
+                    ? { to: '/friends/$friendId', params: { friendId: row.id } }
+                    : { to: '/groups/$groupId', params: { groupId: row.id } })}
+                  tabIndex={-1}
+                  aria-label={`打開「${row.name}」的分帳`}
+                  title={words('打開分帳（gx）')}
+                  className="ml-auto flex shrink-0 items-center gap-0.5 pl-2 text-xs text-muted-foreground opacity-60 group-hover/row:opacity-100 hover:text-kraft"
+                  onMouseDown={(e) => {
+                    // The cursor goes to the line, where Ctrl-o comes back to.
+                    e.stopPropagation()
+                    if (e.button === 0) onGo(col)
+                  }}
+                >
+                  分帳
+                  <ArrowUpRightIcon className="size-3.5" />
+                </Link>
+              )}
           </span>
         )
       case 'kind':
@@ -3254,7 +3262,9 @@ function PartyLine({
               muted,
             )}
           >
-            {row.base && row.kind !== 'request' ? expenseCount(row) : ''}
+            {row.base && (row.kind !== 'request' || groupInviteOf(row))
+              ? expenseCount(row)
+              : ''}
           </span>
         )
       case 'balance':

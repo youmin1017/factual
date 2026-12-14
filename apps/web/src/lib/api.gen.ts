@@ -3912,6 +3912,7 @@ export interface components {
         | 'friend_request'
         | 'friend_accepted'
         | 'group_invite'
+        | 'group_declined'
         | 'placeholder_set'
         | 'invoices'
       text: string
@@ -3931,6 +3932,7 @@ export interface components {
         | 'friend_request'
         | 'friend_accepted'
         | 'group_invite'
+        | 'group_declined'
         | 'placeholder_set'
         | 'invoices'
       /** @description What happened, in words to show (zh-TW). */
@@ -3949,6 +3951,16 @@ export interface components {
       net: number
     }
     GroupInvite: {
+      /**
+       * Format: int32
+       * @description The group's live expenses already naming the caller (ADR-220), which accepting writes into their budget one by one; the caller may open the group's expenses to read them before answering.
+       */
+      expenseCount: number
+      /**
+       * Format: int64
+       * @description What those expenses leave the caller, in minor units (positive, the group owes them).
+       */
+      net: number
       /** @description The placeholder whose place in the group the caller takes when accepting (ADR-153). */
       replaces: components['schemas']['PlaceholderReplaced'] | null
       /** Format: uuid */

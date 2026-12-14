@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"factual/apps/api/internal/api"
 	"factual/apps/api/internal/domain/ledger/internal/db"
@@ -212,7 +213,9 @@ func (h *Handlers) DeleteGroup(ctx context.Context, req api.DeleteGroupRequestOb
 
 func (h *Handlers) ListGroupExpenses(ctx context.Context, req api.ListGroupExpensesRequestObject) (api.ListGroupExpensesResponseObject, error) {
 	caller := reqctx.Caller(ctx).UserID
-	g, err := h.s.group(ctx, caller, req.GroupId)
+	// Someone invited may read the expenses before answering (ADR-220);
+	// groupEditor gives them none to change and saving still needs them in.
+	g, err := h.s.invitedGroup(ctx, caller, req.GroupId)
 	if err != nil {
 		return nil, err
 	}
@@ -244,12 +247,11 @@ func (h *Handlers) SaveGroupExpenses(ctx context.Context, req api.SaveGroupExpen
 	if err != nil {
 		return nil, err
 	}
-	// Invited members who have not accepted take no part yet.
+	// Invited members who have not accepted yet may be named too (ADR-220):
+	// their transactions are written when they accept.
 	members := make(map[uuid.UUID]bool, len(g.Members))
 	for _, m := range g.Members {
-		if !m.Pending {
-			members[m.UserId] = true
-		}
+		members[m.UserId] = true
 	}
 	place := expensePlace{
 		where:   "「" + g.Name + "」",
@@ -364,7 +366,15 @@ func addMembers(ctx context.Context, q *db.Queries, caller, groupID uuid.UUID, w
 
 // groups are the user's groups (one, when id is given), with their members.
 func (s *Service) groups(ctx context.Context, userID uuid.UUID, id *uuid.UUID) ([]api.Group, error) {
-	rows, err := s.q.ListGroups(ctx, db.ListGroupsParams{UserID: userID, GroupID: nullID(id)})
+	return s.groupsOf(ctx, userID, id, false)
+}
+
+// groupsOf are groups() with, when withInvites, those the user is invited
+// to and has not answered (ADR-220).
+func (s *Service) groupsOf(ctx context.Context, userID uuid.UUID, id *uuid.UUID, withInvites bool) ([]api.Group, error) {
+	rows, err := s.q.ListGroups(ctx, db.ListGroupsParams{
+		UserID: userID, GroupID: nullID(id), WithInvites: pgtype.Bool{Bool: withInvites, Valid: true},
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -419,6 +429,19 @@ func (s *Service) groups(ctx context.Context, userID uuid.UUID, id *uuid.UUID) (
 // group is one of the user's groups, or 404.
 func (s *Service) group(ctx context.Context, userID, groupID uuid.UUID) (api.Group, error) {
 	gs, err := s.groups(ctx, userID, &groupID)
+	if err != nil {
+		return api.Group{}, err
+	}
+	if len(gs) == 0 {
+		return api.Group{}, notFound("group")
+	}
+	return gs[0], nil
+}
+
+// invitedGroup is one of the user's groups or one they are invited to, or
+// 404 (ADR-220).
+func (s *Service) invitedGroup(ctx context.Context, userID, groupID uuid.UUID) (api.Group, error) {
+	gs, err := s.groupsOf(ctx, userID, &groupID, true)
 	if err != nil {
 		return api.Group{}, err
 	}

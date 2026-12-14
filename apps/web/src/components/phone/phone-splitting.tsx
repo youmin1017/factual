@@ -184,12 +184,15 @@ export function PhoneExpenses({
   scope,
   expenses,
   note,
+  readOnly = false,
 }: {
   budget: Budget
   scope: ScopeInfo
   expenses: Array<SharedExpense>
   /** Said under the name: a placeholder has no account yet. */
   note?: string
+  /** Only read (an archived group, or one the user is invited to, ADR-220). */
+  readOnly?: boolean
 }) {
   const queryClient = useQueryClient()
   const [toast, say] = usePhoneToast()
@@ -272,7 +275,7 @@ export function PhoneExpenses({
                   {nameOf(people, t.from)} → {nameOf(people, t.to)}{' '}
                   <span className="amount">{money(t.amount)}</span>
                 </span>
-                {(t.from === people.me || t.to === people.me) && (
+                {!readOnly && (t.from === people.me || t.to === people.me) && (
                   <Button
                     size="sm"
                     variant="outline"
@@ -307,7 +310,9 @@ export function PhoneExpenses({
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-20">
         {days.length === 0 && (
           <p className="px-4 py-10 text-center text-sm text-muted-foreground">
-            還沒有分帳。按右下角的「新增分帳」記一筆。
+            {readOnly
+              ? '還沒有分帳。'
+              : '還沒有分帳。按右下角的「新增分帳」記一筆。'}
           </p>
         )}
         {days.map((day) => (
@@ -318,12 +323,18 @@ export function PhoneExpenses({
             {day.rows.map((row) => (
               <SwipeRow
                 key={row.id}
-                onTap={() => open(row)}
-                end={{
-                  label: '刪除',
-                  className: 'bg-destructive text-white',
-                  onAction: () => void remove(row),
+                onTap={() => {
+                  if (!readOnly) open(row)
                 }}
+                end={
+                  readOnly
+                    ? undefined
+                    : {
+                        label: '刪除',
+                        className: 'bg-destructive text-white',
+                        onAction: () => void remove(row),
+                      }
+                }
                 className="border-b border-rule"
               >
                 <ExpenseCard row={row} scope={scope} minorUnits={mu} />
@@ -333,25 +344,27 @@ export function PhoneExpenses({
         ))}
       </div>
 
-      <Button
-        className="fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-30 rounded-full shadow-lg"
-        onClick={() =>
-          setMode({
-            kind: 'expense',
-            scope,
-            row: null,
-            initial: newSharedEntry(
-              crypto.randomUUID(),
-              today,
-              scope.scope,
-              people,
-            ),
-          })
-        }
-      >
-        <PlusIcon />
-        新增分帳
-      </Button>
+      {!readOnly && (
+        <Button
+          className="fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-30 rounded-full shadow-lg"
+          onClick={() =>
+            setMode({
+              kind: 'expense',
+              scope,
+              row: null,
+              initial: newSharedEntry(
+                crypto.randomUUID(),
+                today,
+                scope.scope,
+                people,
+              ),
+            })
+          }
+        >
+          <PlusIcon />
+          新增分帳
+        </Button>
+      )}
 
       {toast}
       {mode && (

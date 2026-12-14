@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -652,7 +653,7 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 			}
 			saved.Shares = append(saved.Shares, api.CreatedLink{Id: l.Id, Token: token})
 		}
-		if err := h.s.applyRequests(ctx, q, caller, budget.ID, requests, &saved); err != nil {
+		if err := h.s.applyRequests(ctx, q, caller, budget.ID, &requests, &saved); err != nil {
 			return err
 		}
 		for _, r := range b.EditRules {
@@ -675,6 +676,13 @@ func (h *Handlers) SaveSplitting(ctx context.Context, req api.SaveSplittingReque
 				err = q.SetFriendBudget(ctx, db.SetFriendBudgetParams{UserID: caller, FriendID: k.friend, BudgetID: budget})
 			}
 			if err != nil {
+				return err
+			}
+		}
+		// Expenses recorded while the caller was invited reach their budget
+		// now, into the one just picked (ADR-220).
+		for _, id := range requests.acceptGroups {
+			if err := h.s.writeMissing(ctx, q, caller, partyKey{group: id}); err != nil {
 				return err
 			}
 		}
@@ -862,5 +870,21 @@ func (s *Service) notifySplitting(ctx context.Context, friends map[uuid.UUID]db.
 		if f, ok := friends[i.user]; ok && !f.Placeholder {
 			s.notify(ctx, []uuid.UUID{i.user}, "group_invite", by+" 邀請你加入「"+i.group+"」")
 		}
+	}
+	// A declined invite whose place a placeholder took (ADR-220): the
+	// group's registered members hear of it.
+	caller := reqctx.Caller(ctx).UserID
+	for _, k := range plan.kept {
+		members, err := s.q.ListGroupMembers(ctx, []uuid.UUID{k.group})
+		if err != nil {
+			continue
+		}
+		var ids []uuid.UUID
+		for _, m := range members {
+			if !m.Placeholder && !m.Pending && m.UserID != caller {
+				ids = append(ids, m.UserID)
+			}
+		}
+		s.notify(ctx, ids, "group_declined", fmt.Sprintf("%s 沒有加入「%s」：分帳裡的 %s 改成沒有帳號的成員", by, k.name, by))
 	}
 }
