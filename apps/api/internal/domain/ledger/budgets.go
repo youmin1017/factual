@@ -75,13 +75,17 @@ func (h *Handlers) CreateBudget(ctx context.Context, req api.CreateBudgetRequest
 		if err := seedCategories(ctx, q, id, b.StarterCategories); err != nil {
 			return err
 		}
-		// The first budget of a claimed placeholder (ADR-132) opens its
-		// friend and group accounts from the shared expenses so far (ADR-105).
+		// The first budget of a claimed placeholder (ADR-132) takes the
+		// shared expenses so far one by one, for review (ADR-221, rather
+		// than ADR-105's opening balances, which cover what is left).
 		def, err := q.GetSplittingBudget(ctx, userID)
 		if err != nil || def.ID != id {
 			return err
 		}
 		if err := checkSplittingCurrency(ctx, q, userID, b.Currency); err != nil {
+			return err
+		}
+		if err := h.s.writeAllMissing(ctx, q, userID); err != nil {
 			return err
 		}
 		return h.s.syncOpenings(ctx, q, userID, userID, false)
@@ -162,12 +166,13 @@ func (h *Handlers) UpdateBudget(ctx context.Context, req api.UpdateBudgetRequest
 }
 
 func (h *Handlers) GetBudgetSummary(ctx context.Context, req api.GetBudgetSummaryRequestObject) (api.GetBudgetSummaryResponseObject, error) {
-	s, err := h.s.q.GetBudgetSummary(ctx, req.BudgetId)
+	s, err := h.s.q.GetBudgetSummary(ctx, db.GetBudgetSummaryParams{BudgetID: req.BudgetId, Inbox: inboxName})
 	if err != nil {
 		return nil, apperr.FromDB(err)
 	}
 	return api.GetBudgetSummary200JSONResponse{
 		Pool: s.Pool, EnvelopeBalance: s.EnvelopeBalance, OnBudgetBalance: s.OnBudgetBalance, OffBudgetBalance: s.OffBudgetBalance,
+		Uncategorized: s.Uncategorized, Review: s.Review,
 	}, nil
 }
 

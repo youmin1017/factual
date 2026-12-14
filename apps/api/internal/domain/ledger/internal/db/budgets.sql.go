@@ -89,26 +89,42 @@ select p.pool,
        coalesce((select sum(b.balance) from account_balances b join accounts a on a.id = b.account_id
                   where a.budget_id = p.budget_id and a.on_budget), 0)::bigint as on_budget_balance,
        coalesce((select sum(b.balance) from account_balances b join accounts a on a.id = b.account_id
-                  where a.budget_id = p.budget_id and not a.on_budget), 0)::bigint as off_budget_balance
+                  where a.budget_id = p.budget_id and not a.on_budget), 0)::bigint as off_budget_balance,
+       -- Transactions with an entry in the inbox category (待分類, ADR-039,
+       -- a top-level expense category by that name) and those waiting for
+       -- review: the budget page points at both (ADR-221).
+       (select count(distinct e.transaction_id) from entries e join categories c on c.id = e.category_id
+         where e.budget_id = p.budget_id and c.parent_id is null and c.name = $1::text
+           and c.kind = 'expense' and not c.is_system and c.archived_at is null)::integer as uncategorized,
+       (select count(*) from transactions t where t.budget_id = p.budget_id and t.needs_review)::integer as review
   from budget_pool p
- where p.budget_id = $1
+ where p.budget_id = $2::uuid
 `
+
+type GetBudgetSummaryParams struct {
+	Inbox    string
+	BudgetID uuid.UUID
+}
 
 type GetBudgetSummaryRow struct {
 	Pool             int64
 	EnvelopeBalance  int64
 	OnBudgetBalance  int64
 	OffBudgetBalance int64
+	Uncategorized    int32
+	Review           int32
 }
 
-func (q *Queries) GetBudgetSummary(ctx context.Context, budgetID uuid.UUID) (GetBudgetSummaryRow, error) {
-	row := q.db.QueryRow(ctx, getBudgetSummary, budgetID)
+func (q *Queries) GetBudgetSummary(ctx context.Context, arg GetBudgetSummaryParams) (GetBudgetSummaryRow, error) {
+	row := q.db.QueryRow(ctx, getBudgetSummary, arg.Inbox, arg.BudgetID)
 	var i GetBudgetSummaryRow
 	err := row.Scan(
 		&i.Pool,
 		&i.EnvelopeBalance,
 		&i.OnBudgetBalance,
 		&i.OffBudgetBalance,
+		&i.Uncategorized,
+		&i.Review,
 	)
 	return i, err
 }

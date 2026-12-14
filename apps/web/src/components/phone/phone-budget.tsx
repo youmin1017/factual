@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import { useState } from 'react'
 import { Amount } from '#/components/amount'
+import { InboxNotice } from '#/components/budget/inbox-notice'
 import { NumberPad } from '#/components/phone/number-pad'
 import { usePhoneToast } from '#/components/phone/toast'
 import { Button } from '#/components/ui/button'
@@ -197,6 +198,7 @@ export function PhoneBudget({
           <Fact label="花費" value={totals.activity} mu={mu} />
           {target > 0 && <Fact label="目標" value={target} mu={mu} />}
         </dl>
+        <InboxNotice budgetId={budget.id} className="mx-2 mt-2" />
       </div>
 
       <ul className="min-h-0 flex-1 overflow-y-auto overscroll-contain">

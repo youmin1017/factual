@@ -168,14 +168,23 @@ func (s *Service) planMerges(ctx context.Context, caller uuid.UUID, b *api.Split
 // database transaction; what it did is told to the people it concerns after
 // the commit.
 type merger struct {
-	s      *Service
-	q      *db.Queries
-	actor  uuid.UUID
-	now    time.Time
-	moved  int32
-	sync   map[uuid.UUID]bool // users whose opening balances to bring in step
+	s     *Service
+	q     *db.Queries
+	actor uuid.UUID
+	now   time.Time
+	moved int32
+	sync  map[uuid.UUID]bool // users whose opening balances to bring in step
+	// write are the targets' friends and groups whose moved expenses are
+	// written into their budget one by one (ADR-221).
+	write  []movedTo
 	notes  []note
 	sentTo map[uuid.UUID]bool // friend requests the settings sent
+}
+
+// movedTo is a registered target's friend or group that expenses moved to.
+type movedTo struct {
+	user uuid.UUID
+	k    partyKey
 }
 
 // note is a notification to send after the commit.
@@ -425,6 +434,7 @@ func (m *merger) advance(ctx context.Context, id uuid.UUID) error {
 			return err
 		}
 		if moved && !t.Placeholder {
+			m.write = append(m.write, movedTo{user: target, k: partyKey{friend: creator}})
 			m.moved++
 			m.tell(target, "placeholder_set", fmt.Sprintf("%s 帳上的「%s」設定為你了：你們之間的分帳移到你這裡", by, p.DisplayName))
 			m.tell(creator, "placeholder_set", fmt.Sprintf("「%s」和你的分帳已移到 %s", p.DisplayName, t.DisplayName))
@@ -463,6 +473,10 @@ func (m *merger) advance(ctx context.Context, id uuid.UUID) error {
 		}
 		if err := m.moveRows(ctx, id, target, uuid.NullUUID{UUID: g.GroupID, Valid: true}); err != nil {
 			return err
+		}
+		// An archived group's balances are all zero: nothing to write.
+		if !t.Placeholder && !g.Archived {
+			m.write = append(m.write, movedTo{user: target, k: partyKey{group: g.GroupID}})
 		}
 		if member {
 			err = m.q.DeleteGroupMember(ctx, db.DeleteGroupMemberParams{GroupID: g.GroupID, UserID: id})
@@ -590,6 +604,13 @@ func (m *merger) moveRows(ctx context.Context, from, to uuid.UUID, group uuid.Nu
 // finish brings the opening balances of everyone a move touched in step:
 // the actor's as they did it, the others' marked for review.
 func (m *merger) finish(ctx context.Context) error {
+	// The moved expenses reach the targets' budgets one by one, for review
+	// (ADR-221); the opening balances then cover only what they do not.
+	for _, w := range m.write {
+		if err := m.s.writeMissing(ctx, m.q, w.user, w.k); err != nil {
+			return err
+		}
+	}
 	ids := make([]uuid.UUID, 0, len(m.sync))
 	for id := range m.sync {
 		ids = append(ids, id)

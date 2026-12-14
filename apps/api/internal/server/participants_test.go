@@ -126,6 +126,10 @@ func TestParticipantsTransactions(t *testing.T) {
 			}
 		}
 	}
+	// Their budget page points at both (ADR-221): one in 待分類, two to review.
+	if sum := summary(t, ming, mb); sum.Uncategorized != 1 || sum.Review != 2 {
+		t.Fatalf("ming's summary = %+v", sum)
+	}
 	// Their friend account is what they owe me, with no opening balance.
 	if got := balanceOf(t, ming, mb, theirAccount.Id); got != -1200+300 {
 		t.Fatalf("ming's friend account = %d, want -900", got)

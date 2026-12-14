@@ -11,6 +11,7 @@ import { Amount } from '#/components/amount'
 import { BudgetGrid } from '#/components/budget/budget-grid'
 import { useBudgetEdits } from '#/components/budget/category-api'
 import { StateTally } from '#/components/budget/envelope-state'
+import { InboxNotice } from '#/components/budget/inbox-notice'
 import { PhoneBudget } from '#/components/phone/phone-budget'
 import { Button } from '#/components/ui/button'
 import { Label } from '#/components/ui/label'
@@ -373,6 +374,8 @@ function BudgetPage() {
           )}
         </div>
       </div>
+
+      <InboxNotice budgetId={budget.id} className="self-start" />
 
       <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-1 text-sm text-muted-foreground">
         <p className="flex items-center gap-1.5">

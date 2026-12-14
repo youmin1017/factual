@@ -319,6 +319,34 @@ func (s *Service) writeMissing(ctx context.Context, q *db.Queries, userID uuid.U
 	return nil
 }
 
+// writeAllMissing is writeMissing for every friend and group of the user
+// (a claimed placeholder's first budget, ADR-221); archived groups, whose
+// balances are all zero, are left to the opening balances.
+func (s *Service) writeAllMissing(ctx context.Context, q *db.Queries, userID uuid.UUID) error {
+	friends, err := q.ListFriends(ctx, db.ListFriendsParams{UserID: userID})
+	if err != nil {
+		return err
+	}
+	for _, f := range friends {
+		if err := s.writeMissing(ctx, q, userID, partyKey{friend: f.ID}); err != nil {
+			return err
+		}
+	}
+	groups, err := q.ListGroups(ctx, db.ListGroupsParams{UserID: userID})
+	if err != nil {
+		return err
+	}
+	for _, g := range groups {
+		if g.Archived {
+			continue
+		}
+		if err := s.writeMissing(ctx, q, userID, partyKey{group: g.ID}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // keepDeclinedPlace keeps, as the user declines a group's invite, the place
 // the group's expenses give them (ADR-220): a placeholder of their name,
 // made by the group's creator (who may invite it or set it to someone,

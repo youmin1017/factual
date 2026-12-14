@@ -3758,7 +3758,17 @@ components:
         - envelopeBalance
         - onBudgetBalance
         - offBudgetBalance
+        - uncategorized
+        - review
       properties:
+        uncategorized:
+          type: integer
+          format: int32
+          description: Transactions with an entry in the inbox category 待分類 (ADR-039, ADR-221).
+        review:
+          type: integer
+          format: int32
+          description: Transactions waiting for review (ADR-221).
         pool:
           type: integer
           format: int64
