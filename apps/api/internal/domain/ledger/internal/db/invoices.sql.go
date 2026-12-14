@@ -245,9 +245,10 @@ func (q *Queries) LinkInvoiceNumber(ctx context.Context, arg LinkInvoiceNumberPa
 
 const listInvoiceCandidates = `-- name: ListInvoiceCandidates :many
 select t.id, t.date, t.payee_id, coalesce(p.name, '')::text as payee, t.note,
-       sum(-e.amount) filter (where e.amount < 0 and a.kind not in ('friend', 'suspense'))::bigint as paid,
-       (array_agg(e.account_id order by e.amount) filter (where e.amount < 0 and a.kind not in ('friend', 'suspense'))
+       sum(-e.amount) filter (where e.amount < 0 and a.kind <> 'friend')::bigint as paid,
+       (array_agg(e.account_id order by e.amount) filter (where e.amount < 0 and a.kind <> 'friend')
        )[1]::uuid as account_id,
+       coalesce(bool_or(a.kind = 'suspense' and e.amount < 0), false)::boolean as unconfirmed,
        coalesce((select array_agg(ti.number order by ti.number) from transaction_invoices ti where ti.transaction_id = t.id),
                 '{}')::text[] as numbers
   from transactions t
@@ -263,7 +264,7 @@ select t.id, t.date, t.payee_id, coalesce(p.name, '')::text as payee, t.note,
                 where e2.transaction_id = t.id
                   and ((e2.category_id is not null and c.system_key is null) or a2.kind = 'friend'))
  group by t.id, p.name
-having coalesce(sum(-e.amount) filter (where e.amount < 0 and a.kind not in ('friend', 'suspense')), 0) > 0
+having coalesce(sum(-e.amount) filter (where e.amount < 0 and a.kind <> 'friend'), 0) > 0
 `
 
 type ListInvoiceCandidatesParams struct {
@@ -273,19 +274,22 @@ type ListInvoiceCandidatesParams struct {
 }
 
 type ListInvoiceCandidatesRow struct {
-	ID        uuid.UUID
-	Date      time.Time
-	PayeeID   uuid.NullUUID
-	Payee     string
-	Note      string
-	Paid      int64
-	AccountID uuid.UUID
-	Numbers   []string
+	ID          uuid.UUID
+	Date        time.Time
+	PayeeID     uuid.NullUUID
+	Payee       string
+	Note        string
+	Paid        int64
+	AccountID   uuid.UUID
+	Unconfirmed bool
+	Numbers     []string
 }
 
 // The budget's purchases between two days: not an opening balance or an
 // adjustment, with a categorized entry or one on a friend's account, what
 // they paid from the budget's own accounts and the invoices they carry.
+// What a shared expense's transaction pays from the suspense account is
+// what the owner paid and has not said from where (unconfirmed, ADR-223).
 func (q *Queries) ListInvoiceCandidates(ctx context.Context, arg ListInvoiceCandidatesParams) ([]ListInvoiceCandidatesRow, error) {
 	rows, err := q.db.Query(ctx, listInvoiceCandidates, arg.BudgetID, arg.FromDate, arg.ToDate)
 	if err != nil {
@@ -303,6 +307,7 @@ func (q *Queries) ListInvoiceCandidates(ctx context.Context, arg ListInvoiceCand
 			&i.Note,
 			&i.Paid,
 			&i.AccountID,
+			&i.Unconfirmed,
 			&i.Numbers,
 		); err != nil {
 			return nil, err
@@ -449,8 +454,9 @@ func (q *Queries) ListInvoicePeriods(ctx context.Context, arg ListInvoicePeriods
 
 const listInvoiceRecorded = `-- name: ListInvoiceRecorded :many
 select ti.number, t.id, t.date, t.payee_id, coalesce(p.name, '')::text as payee, t.note,
-       coalesce(sum(-e.amount) filter (where e.amount < 0 and a.kind not in ('friend', 'suspense')), 0)::bigint as paid,
+       coalesce(sum(-e.amount) filter (where e.amount < 0 and a.kind <> 'friend'), 0)::bigint as paid,
        (array_agg(e.account_id order by e.amount))[1]::uuid as account_id,
+       coalesce(bool_or(a.kind = 'suspense' and e.amount < 0), false)::boolean as unconfirmed,
        coalesce((select array_agg(x.number order by x.number) from transaction_invoices x where x.transaction_id = t.id),
                 '{}')::text[] as numbers
   from transaction_invoices ti
@@ -468,15 +474,16 @@ type ListInvoiceRecordedParams struct {
 }
 
 type ListInvoiceRecordedRow struct {
-	Number    string
-	ID        uuid.UUID
-	Date      time.Time
-	PayeeID   uuid.NullUUID
-	Payee     string
-	Note      string
-	Paid      int64
-	AccountID uuid.UUID
-	Numbers   []string
+	Number      string
+	ID          uuid.UUID
+	Date        time.Time
+	PayeeID     uuid.NullUUID
+	Payee       string
+	Note        string
+	Paid        int64
+	AccountID   uuid.UUID
+	Unconfirmed bool
+	Numbers     []string
 }
 
 // The budget's transactions that carry any of the numbers, as a candidate
@@ -499,6 +506,7 @@ func (q *Queries) ListInvoiceRecorded(ctx context.Context, arg ListInvoiceRecord
 			&i.Note,
 			&i.Paid,
 			&i.AccountID,
+			&i.Unconfirmed,
 			&i.Numbers,
 		); err != nil {
 			return nil, err
@@ -927,6 +935,31 @@ type MovePayeeSellersParams struct {
 func (q *Queries) MovePayeeSellers(ctx context.Context, arg MovePayeeSellersParams) error {
 	_, err := q.db.Exec(ctx, movePayeeSellers, arg.TargetID, arg.BudgetID, arg.SourceIds)
 	return err
+}
+
+const namePaymentAccount = `-- name: NamePaymentAccount :execrows
+update entries e
+   set account_id = $1
+  from accounts a
+ where e.budget_id = $2 and e.transaction_id = $3
+   and a.id = e.account_id and a.kind = 'suspense' and e.category_id is null
+`
+
+type NamePaymentAccountParams struct {
+	AccountID     uuid.UUID
+	BudgetID      uuid.UUID
+	TransactionID uuid.UUID
+}
+
+// The account that paid a transaction still paying from the budget's
+// suspense account (ADR-140, ADR-223): its payment moves there, as naming
+// it in the register does.
+func (q *Queries) NamePaymentAccount(ctx context.Context, arg NamePaymentAccountParams) (int64, error) {
+	result, err := q.db.Exec(ctx, namePaymentAccount, arg.AccountID, arg.BudgetID, arg.TransactionID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const rememberSellerPayee = `-- name: RememberSellerPayee :exec

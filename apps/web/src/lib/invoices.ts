@@ -8,7 +8,9 @@ import type { Context } from './register.ts'
 // from 發票存摺 (ADR-210, ADR-214) and matched to the budget's transactions
 // on the server (ADR-211, ADR-217). A line is an invoice and what the owner
 // wants of it: the transaction it is recorded on (`on`: an id, NEW for a
-// new one, or null), whether it is dismissed, what its seller is called
+// new one, or null; a new one shared with a friend or a group when `split`
+// names them, ADR-222; for a transaction paying from 待確認付款, the account
+// that paid, ADR-223), whether it is dismissed, what its seller is called
 // (`brand`, ADR-215) and whether its items become the note (`itemsNote`,
 // ADR-218); how that differs from what is saved is what `:w` sends
 // (`invoiceBatch`). Being a wanted state rather than an action, an undo
@@ -23,6 +25,8 @@ export type InvoiceCarrier = Schemas['InvoiceCarrier']
 export type InvoiceTransaction = Schemas['InvoiceTransaction']
 export type InvoiceBatch = Schemas['InvoiceBatch']
 export type InvoiceAction = Schemas['InvoiceAction']
+type Friend = Schemas['Friend']
+type Group = Schemas['Group']
 
 export type InvoiceColumn =
   | 'date'
@@ -32,6 +36,7 @@ export type InvoiceColumn =
   | 'carrier'
   | 'status'
   | 'transaction'
+  | 'split'
   | 'account'
   | 'category'
   | 'itemsNote'
@@ -44,6 +49,7 @@ export const invoiceColumns: Array<InvoiceColumn> = [
   'carrier',
   'status',
   'transaction',
+  'split',
   'account',
   'category',
   'itemsNote',
@@ -59,14 +65,41 @@ export const invoiceLabels: Record<InvoiceColumn, string> = {
   transaction: '交易',
   account: '帳戶',
   category: '類別',
+  split: '分帳',
   itemsNote: '品項→備註',
 }
 
 /** The columns of a new transaction's parts. */
-export const newColumns: Array<InvoiceColumn> = ['account', 'category']
+export const newColumns: Array<InvoiceColumn> = ['split', 'account', 'category']
 
 /** `on` for a transaction made from the invoice. */
 export const NEW = 'new'
+
+/**
+ * A friend or group an invoice may be shared with (ADR-222): one whose
+ * side is recorded in this budget, so the caller's transaction is here.
+ */
+export interface SplitParty {
+  kind: 'friend' | 'group'
+  id: string
+  name: string
+}
+
+/** The friends and groups recorded in the budget: groups first, archived ones left out. */
+export function splitParties(
+  budgetId: string,
+  friends: Array<Friend>,
+  groups: Array<Group>,
+): Array<SplitParty> {
+  return [
+    ...groups
+      .filter((g) => g.budgetId === budgetId && !g.archived)
+      .map((g) => ({ kind: 'group' as const, id: g.id, name: g.name })),
+    ...friends
+      .filter((f) => f.budgetId === budgetId)
+      .map((f) => ({ kind: 'friend' as const, id: f.id, name: f.displayName })),
+  ]
+}
 
 export interface InvoiceLine {
   /** The invoice's id. */
@@ -85,6 +118,8 @@ export interface InvoiceLine {
   /** A new transaction's parts, from the guesses until typed. */
   accountId: string | null
   categoryId: string | null
+  /** Whom a new transaction is shared with: a shared expense instead (ADR-222). */
+  split: SplitParty | null
 }
 
 export function invoiceLines(invoices: Array<Invoice>): Array<InvoiceLine> {
@@ -96,8 +131,13 @@ export function invoiceLines(invoices: Array<Invoice>): Array<InvoiceLine> {
     dismissed: inv.status === 'dismissed',
     brand: inv.brand,
     itemsNote: null,
-    accountId: inv.guess.accountId,
+    // Recorded on a payment still to confirm: none named until typed.
+    accountId:
+      inv.status === 'recorded' && inv.transaction?.unconfirmed
+        ? null
+        : inv.guess.accountId,
     categoryId: inv.guess.categoryId,
+    split: null,
   }))
 }
 
@@ -111,7 +151,28 @@ export function isChanged(line: InvoiceLine): boolean {
     line.on !== savedOn(line.base) ||
     line.dismissed !== (line.base.status === 'dismissed') ||
     brandChanged(line) ||
-    itemsNoteChanged(line)
+    itemsNoteChanged(line) ||
+    payerChanged(line)
+  )
+}
+
+/**
+ * Whether the line's transaction pays from 待確認付款 (ADR-223): a shared
+ * expense someone else recorded that the owner paid. Its 帳戶 is then the
+ * account that paid, named when the invoice is saved on it.
+ */
+export function confirmsPayment(line: InvoiceLine): boolean {
+  if (line.on === null || line.on === NEW) return false
+  return transactionOf(line, line.on)?.unconfirmed === true
+}
+
+/** Whether the account that paid is typed for the transaction the invoice is already on. */
+export function payerChanged(line: InvoiceLine): boolean {
+  return (
+    line.on !== null &&
+    line.on === savedOn(line.base) &&
+    confirmsPayment(line) &&
+    line.accountId !== null
   )
 }
 
@@ -211,17 +272,20 @@ export function statusText(line: InvoiceLine): string {
   const inv = line.base
   if (line.on !== savedOn(inv)) {
     if (line.on === null) return '將拿掉號碼'
-    if (line.on === NEW) return '將新增交易'
+    if (line.on === NEW) return line.split ? '將新增分帳' : '將新增交易'
     const t = transactionOf(line, line.on)
-    return t && t.numbers.length > 0 ? '將加到交易' : '將記到交易'
+    const to = t && t.numbers.length > 0 ? '將加到交易' : '將記到交易'
+    // The account that paid named too (the 帳戶 cell says which).
+    return confirmsPayment(line) && line.accountId ? '將記到並確認' : to
   }
   if (line.dismissed !== (inv.status === 'dismissed'))
     return line.dismissed ? '將忽略' : '將恢復'
   if (itemsNoteChanged(line)) return '將寫入品項'
+  if (payerChanged(line)) return '將確認付款'
   if (brandChanged(line)) return '將改品牌'
   switch (inv.status) {
     case 'recorded':
-      return '已記錄'
+      return inv.transaction?.unconfirmed ? '待確認付款' : '已記錄'
     case 'elsewhere':
       return `記在${inv.elsewhere ?? '其他帳本'}`
     case 'dismissed':
@@ -401,7 +465,7 @@ export function invoiceCellText(
     case 'status':
       return statusText(line)
     case 'transaction': {
-      if (line.on === NEW) return '新增交易'
+      if (line.on === NEW) return line.split ? '新增分帳' : '新增交易'
       const t = transactionOf(line, line.on ?? inv.suggestion)
       if (t) return describeTransaction(t, ctx)
       if (inv.status === 'elsewhere' && line.on === null)
@@ -411,13 +475,15 @@ export function invoiceCellText(
     case 'itemsNote':
       return takesItemsNote(line) && itemsNoteOf(line) ? '✓' : ''
     case 'account':
-      return showsParts(line)
+      return showsParts(line) || confirmsPayment(line)
         ? (ctx.accounts.get(line.accountId ?? '')?.name ?? '')
         : ''
     case 'category':
       return showsParts(line)
         ? (ctx.categories.get(line.categoryId ?? '')?.path ?? '')
         : ''
+    case 'split':
+      return line.on === NEW && line.split ? line.split.name : ''
   }
 }
 
@@ -458,7 +524,7 @@ export function accept(line: InvoiceLine): InvoiceLine | string {
   if (inv.status === 'elsewhere' && line.on === null)
     return `已經記在${inv.elsewhere ?? '其他帳本'}；要記在這裡，在交易欄選`
   if (inv.suggestion && line.on !== inv.suggestion)
-    return { ...line, on: inv.suggestion, dismissed: false }
+    return { ...line, on: inv.suggestion, dismissed: false, split: null }
   if (line.on === NEW) return '已經是新增交易；:w 儲存'
   return { ...line, on: NEW, dismissed: false }
 }
@@ -467,7 +533,7 @@ export function accept(line: InvoiceLine): InvoiceLine | string {
 export function toggleDismiss(line: InvoiceLine): InvoiceLine | string {
   if (line.base.status === 'recorded') return '已記錄的不用忽略；dd 拿掉號碼'
   if (line.dismissed) return { ...line, dismissed: false }
-  return { ...line, on: null, dismissed: true }
+  return { ...line, on: null, dismissed: true, split: null }
 }
 
 /**
@@ -506,7 +572,11 @@ export function transactionOptions(
               ? '相符'
               : c.note || undefined,
     })
-  out.push({ value: NEW, label: '新增交易', hint: '用帳戶、類別兩欄' })
+  out.push(
+    line.split
+      ? { value: NEW, label: '新增分帳', hint: `和${line.split.name}` }
+      : { value: NEW, label: '新增交易', hint: '用帳戶、類別兩欄' },
+  )
   out.push(
     inv.status === 'recorded'
       ? { value: 'none', label: '拿掉號碼' }
@@ -522,11 +592,11 @@ export function pickTransaction(
 ): InvoiceLine | string {
   if (value === 'none')
     return line.base.status === 'recorded'
-      ? { ...line, on: null, dismissed: false }
-      : { ...line, on: null, dismissed: true }
+      ? { ...line, on: null, dismissed: false, split: null }
+      : { ...line, on: null, dismissed: true, split: null }
   if (value === NEW) return { ...line, on: NEW, dismissed: false }
   if (!transactionOf(line, value)) return '從清單選一筆交易'
-  return { ...line, on: value, dismissed: false }
+  return { ...line, on: value, dismissed: false, split: null }
 }
 
 /**
@@ -551,8 +621,15 @@ export function patchPart(
   text: string,
   ctx: InvoiceContext,
 ): InvoiceLine | string {
-  if (!canCreate(line)) return '已記錄的發票：dd 拿掉號碼才能另外新增交易'
   const t = text.trim()
+  // The account that paid a transaction still to confirm (ADR-223).
+  if (col === 'account' && confirmsPayment(line)) {
+    if (t === '') return { ...line, accountId: null }
+    const found = usableAccounts(ctx).find((a) => a.name === t)
+    if (!found) return `沒有叫「${t}」的帳戶`
+    return { ...line, accountId: found.id }
+  }
+  if (!canCreate(line)) return '已記錄的發票：dd 拿掉號碼才能另外新增交易'
   const next: InvoiceLine = { ...line, on: NEW, dismissed: false }
   switch (col) {
     case 'account': {
@@ -570,6 +647,38 @@ export function patchPart(
   }
 }
 
+/** The 分帳 cell's choices: the budget's groups, then its friends. */
+export function splitChoices(
+  parties: Array<SplitParty>,
+): Array<Option & { hint?: string }> {
+  return parties.map((p) => ({
+    value: `${p.kind}:${p.id}`,
+    label: p.name,
+    hint: p.kind === 'group' ? '群組' : '朋友',
+  }))
+}
+
+/**
+ * The 分帳 cell typed or picked (ADR-222): a friend or a group makes the
+ * line a new shared expense; empty, a new transaction of the caller's own.
+ */
+export function patchSplit(
+  line: InvoiceLine,
+  value: string,
+  parties: Array<SplitParty>,
+): InvoiceLine | string {
+  if (!canCreate(line)) return '已記錄的發票：dd 拿掉號碼才能另外記成分帳'
+  const t = value.trim()
+  const next: InvoiceLine = { ...line, on: NEW, dismissed: false }
+  if (t === '') return { ...next, split: null }
+  const picked = parties.find((p) => `${p.kind}:${p.id}` === t)
+  if (picked) return { ...next, split: picked }
+  const named = parties.filter((p) => p.name === t)
+  if (named.length === 1) return { ...next, split: named[0] }
+  if (named.length > 1) return `有不只一個叫「${t}」，從清單選`
+  return `這個帳本沒有叫「${t}」的朋友或群組`
+}
+
 export function usableAccounts(ctx: Pick<Context, 'accounts'>) {
   return [...ctx.accounts.values()].filter((a) => !a.closed && !a.splitting)
 }
@@ -578,15 +687,30 @@ export function usableCategories(ctx: Pick<Context, 'categories'>) {
   return [...ctx.categories.values()].filter((c) => !c.isSystem && !c.archived)
 }
 
-/** What :w refuses before sending: a new transaction needs its account. */
+/**
+ * What :w refuses before sending: a new transaction needs its account; a
+ * shared expense one on the budget and a category for the caller's share.
+ */
 export function invoiceProblem(
   line: InvoiceLine,
   ctx: Pick<Context, 'accounts'>,
 ): string | null {
+  if (confirmsPayment(line) && line.accountId) {
+    const account = ctx.accounts.get(line.accountId)
+    if (!account) return '帳戶不在這個帳本'
+    if (!account.onBudget) return '付款帳戶要是預算內的帳戶'
+    return null
+  }
   if (line.on !== NEW) return null
-  if (!line.accountId) return '新增交易要有帳戶'
+  if (!line.accountId)
+    return line.split ? '分帳要有付款的帳戶' : '新增交易要有帳戶'
   const account = ctx.accounts.get(line.accountId)
   if (!account) return '帳戶不在這個帳本'
+  if (line.split) {
+    if (!account.onBudget) return '分帳要從預算內的帳戶付款'
+    if (!line.categoryId) return '分帳要有類別（你那一份的）'
+    return null
+  }
   if (account.onBudget && !line.categoryId) return '預算內的帳戶要有類別'
   return null
 }
@@ -602,6 +726,13 @@ function linkPayee(line: InvoiceLine, txId: string): string | undefined {
   return transactionOf(line, txId)?.payee ? undefined : brand
 }
 
+/** The account that paid, sent with a link to a payment still to confirm (ADR-223). */
+function payerOf(line: InvoiceLine): { accountId?: string } {
+  return confirmsPayment(line) && line.accountId
+    ? { accountId: line.accountId }
+    : {}
+}
+
 /** The batch action of a changed line. */
 export function actionOf(line: InvoiceLine): InvoiceAction | null {
   const saved = savedOn(line.base)
@@ -609,6 +740,18 @@ export function actionOf(line: InvoiceLine): InvoiceAction | null {
   const itemsNote = itemsNoteOf(line)
   if (line.on !== saved) {
     if (line.on === null) return { invoiceId, action: 'unlink' }
+    if (line.on === NEW && line.split)
+      return {
+        invoiceId,
+        action: 'split',
+        ...(line.split.kind === 'group'
+          ? { groupId: line.split.id }
+          : { friendId: line.split.id }),
+        payee: line.brand.trim(),
+        accountId: line.accountId ?? undefined,
+        categoryId: line.categoryId ?? undefined,
+        itemsNote,
+      }
     if (line.on === NEW)
       return {
         invoiceId,
@@ -623,16 +766,22 @@ export function actionOf(line: InvoiceLine): InvoiceAction | null {
       action: 'link',
       transactionId: line.on,
       payee: linkPayee(line, line.on),
+      ...payerOf(line),
       itemsNote,
     }
   }
-  // Staying on its transaction, with its brand or items written now.
-  if (saved !== null && (brandChanged(line) || itemsNoteChanged(line)))
+  // Staying on its transaction, with its brand, items or the account that
+  // paid it written now.
+  if (
+    saved !== null &&
+    (brandChanged(line) || itemsNoteChanged(line) || payerChanged(line))
+  )
     return {
       invoiceId,
       action: 'link',
       transactionId: saved,
       payee: brandChanged(line) ? line.brand.trim() : undefined,
+      ...payerOf(line),
       itemsNote,
     }
   const wasDismissed = line.base.status === 'dismissed'
@@ -645,7 +794,11 @@ export function actionOf(line: InvoiceLine): InvoiceAction | null {
 export function brandOf(line: InvoiceLine): string | null {
   if (!brandChanged(line)) return null
   const a = actionOf(line)
-  if (a && (a.action === 'link' || a.action === 'create')) return null
+  if (
+    a &&
+    (a.action === 'link' || a.action === 'create' || a.action === 'split')
+  )
+    return null
   return line.brand.trim()
 }
 
@@ -684,6 +837,13 @@ export const invoiceProblemMessages: Record<string, string> = {
   category_not_allowed: '預算外的帳戶不用類別',
   duplicate_id: '同一張發票改了兩次',
   invoice_taken: '這張發票剛被記到別的交易',
+  party_required: '選一個朋友或群組',
+  other_budget: '你和他們的分帳記在別的帳本',
+  group_archived: '群組已封存，取消封存後才能記分帳',
+  account_not_on_budget: '付款帳戶要是預算內、沒關閉的帳戶',
+  description_required: '分帳要有品牌或品項',
+  too_long: '品牌或品項太長',
+  invalid_shares: '分帳的成員不對',
 }
 
 /** The period n periods after p (before, for a negative n): 11512 → 11602. */
@@ -858,15 +1018,19 @@ export function sourceText(
 /** What a line's choice does, in a sentence (the phone's 採用建議). */
 export function choiceText(line: InvoiceLine, ctx: InvoiceContext): string {
   if (line.on === NEW) {
-    const parts = [
-      line.brand || '（沒有品牌）',
-      ctx.accounts.get(line.accountId ?? '')?.name ?? '（選帳戶）',
-    ]
+    const parts = [line.brand || '（沒有品牌）']
+    if (line.split) parts.push(`和${line.split.name}`)
+    parts.push(ctx.accounts.get(line.accountId ?? '')?.name ?? '（選帳戶）')
     const category = ctx.categories.get(line.categoryId ?? '')?.path
     if (category) parts.push(category)
-    return `新增交易：${parts.join(' · ')}`
+    return `${line.split ? '新增分帳' : '新增交易'}：${parts.join(' · ')}`
   }
   const t = transactionOf(line, line.on)
-  if (t) return `記到 ${describeTransaction(t, ctx)}`
+  if (t) {
+    const payer = confirmsPayment(line)
+      ? ctx.accounts.get(line.accountId ?? '')?.name
+      : undefined
+    return `記到 ${describeTransaction(t, ctx)}${payer ? `，從${payer}付款` : ''}`
+  }
   return line.dismissed ? '不記錄' : '還沒記錄'
 }

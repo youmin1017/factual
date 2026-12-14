@@ -11,11 +11,14 @@ import {
   accountRefs,
   accountsQuery,
   categoriesQuery,
+  friendsQuery,
+  groupsQuery,
   invoicesQuery,
   ledgerChanged,
   payeesQuery,
+  splittingChanged,
 } from '#/lib/budget'
-import { isPeriod } from '#/lib/invoices'
+import { isPeriod, splitParties } from '#/lib/invoices'
 import { useKeymap } from '#/lib/preferences'
 import { categoryRefs } from '#/lib/register'
 import type { Context } from '#/lib/register'
@@ -54,9 +57,14 @@ function InvoicesPage() {
   const categories = useQuery(categoriesQuery(budget.id))
   const payees = useQuery(payeesQuery(budget.id))
   const page = useQuery(invoicesQuery(budget.id, period))
+  // Whom an invoice may be shared with (ADR-222).
+  const friends = useQuery(friendsQuery)
+  const groups = useQuery(groupsQuery)
   const keymap = useKeymap()
 
-  const failed = [accounts, categories, payees, page].find((q) => q.isError)
+  const failed = [accounts, categories, payees, page, friends, groups].find(
+    (q) => q.isError,
+  )
   if (failed) {
     return (
       <p className="text-sm text-destructive" role="alert">
@@ -64,7 +72,14 @@ function InvoicesPage() {
       </p>
     )
   }
-  if (!accounts.data || !categories.data || !payees.data || !page.data) {
+  if (
+    !accounts.data ||
+    !categories.data ||
+    !payees.data ||
+    !page.data ||
+    !friends.data ||
+    !groups.data
+  ) {
     return <p className="text-sm text-muted-foreground">載入中…</p>
   }
 
@@ -74,6 +89,12 @@ function InvoicesPage() {
     minorUnits: budget.minorUnits,
   }
   const readOnly = budget.role === 'viewer'
+  const parties = splitParties(budget.id, friends.data, groups.data)
+  const saved = () =>
+    Promise.all([
+      ledgerChanged(queryClient, budget.id),
+      splittingChanged(queryClient),
+    ]).then(() => undefined)
 
   async function reload() {
     return queryClient.fetchQuery({
@@ -108,9 +129,10 @@ function InvoicesPage() {
         page={page.data}
         ctx={ctx}
         payees={payees.data.map((p) => p.name)}
+        parties={parties}
         readOnly={readOnly}
         reload={reload}
-        onSaved={() => ledgerChanged(queryClient, budget.id)}
+        onSaved={saved}
         onPeriod={toPeriod}
       />
     )
@@ -125,7 +147,7 @@ function InvoicesPage() {
             hint={
               view === 'carriers'
                 ? '你在發票存摺的每個載具。悠遊卡、會員卡這類載具付款時，設定它從哪個帳戶付款，以後它的發票就猜這個帳戶；手機條碼不是付款方式，留空。'
-                : '從發票存摺取得你載具上的電子發票，和這個帳本的交易比對：有相符交易的按 A 採用，沒有的用帳戶、類別新增交易，不用記的按 x 忽略，:w 儲存。品牌欄打店家的品牌（例如公司是澐怡商行、品牌是果果迪），以後這家公司的發票都用它當收付款對象；勾選品項→備註會用發票的品項取代交易的備註。'
+                : '從發票存摺取得你載具上的電子發票，和這個帳本的交易比對：有相符交易的按 A 採用，沒有的用帳戶、類別新增交易，和朋友或群組分的在分帳欄填他們（記成你付、平分的分帳），別人記、你付錢的分帳（待確認付款）採用時帳戶欄填實際付款的帳戶，不用記的按 x 忽略，:w 儲存。品牌欄打店家的品牌（例如公司是澐怡商行、品牌是果果迪），以後這家公司的發票都用它當收付款對象；勾選品項→備註會用發票的品項取代交易的備註。'
             }
           />
           {!page.data.matchable && (
@@ -156,10 +178,11 @@ function InvoicesPage() {
           page={page.data}
           ctx={ctx}
           payees={payees.data.map((p) => p.name)}
+          parties={parties}
           keymap={keymap}
           readOnly={readOnly}
           reload={reload}
-          onSaved={() => ledgerChanged(queryClient, budget.id)}
+          onSaved={saved}
           onPeriod={toPeriod}
           onCarriers={() => toView('carriers')}
           onQuit={quit}

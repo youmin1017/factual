@@ -247,19 +247,32 @@ func (h *Handlers) SaveGroupExpenses(ctx context.Context, req api.SaveGroupExpen
 	if err != nil {
 		return nil, err
 	}
+	saved, probs, err := h.s.saveExpenses(ctx, caller, budget, h.s.groupPlace(ctx, caller, g, budget), *req.Body)
+	if err != nil {
+		return nil, err
+	}
+	if len(probs) > 0 {
+		return api.SaveGroupExpenses422JSONResponse{Errors: probs}, nil
+	}
+	return api.SaveGroupExpenses200JSONResponse(saved), nil
+}
+
+// groupPlace is where a group's expenses are saved; budget is the one the
+// caller's membership is recorded in.
+func (s *Service) groupPlace(ctx context.Context, caller uuid.UUID, g api.Group, budget db.GetSplittingBudgetRow) expensePlace {
 	// Invited members who have not accepted yet may be named too (ADR-220):
 	// their transactions are written when they accept.
 	members := make(map[uuid.UUID]bool, len(g.Members))
 	for _, m := range g.Members {
 		members[m.UserId] = true
 	}
-	place := expensePlace{
+	return expensePlace{
 		where:   "「" + g.Name + "」",
 		canEdit: groupEditor(caller, g),
 		scope:   splitScope{members: members},
 		group:   uuid.NullUUID{UUID: g.Id, Valid: true},
 		heads: func(ids []uuid.UUID) (map[uuid.UUID]expenseHead, error) {
-			rows, err := h.s.q.GetGroupExpenseHeads(ctx, ids)
+			rows, err := s.q.GetGroupExpenseHeads(ctx, ids)
 			if err != nil {
 				return nil, err
 			}
@@ -274,17 +287,9 @@ func (h *Handlers) SaveGroupExpenses(ctx context.Context, req api.SaveGroupExpen
 				return *g.AccountId, nil
 			}
 			// A name made unique among the budget's accounts (ADR-129).
-			return h.s.splittingAccount(ctx, q, budget.ID, partyKey{group: g.Id})
+			return s.splittingAccount(ctx, q, budget.ID, partyKey{group: g.Id})
 		},
 	}
-	saved, probs, err := h.s.saveExpenses(ctx, caller, budget, place, *req.Body)
-	if err != nil {
-		return nil, err
-	}
-	if len(probs) > 0 {
-		return api.SaveGroupExpenses422JSONResponse{Errors: probs}, nil
-	}
-	return api.SaveGroupExpenses200JSONResponse(saved), nil
 }
 
 // wantedMember is a member to have: an existing user, or a new placeholder

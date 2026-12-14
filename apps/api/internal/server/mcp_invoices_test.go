@@ -176,3 +176,120 @@ func TestMCPListInvoices(t *testing.T) {
 		t.Errorf("a wrong show: %s", text)
 	}
 }
+
+// ADR-222: Claude records an invoice as a shared expense, naming the group
+// and who share it.
+func TestMCPRecordInvoiceSplit(t *testing.T) {
+	hs := newHarness(t)
+	fake := fakeInvoices(t, hs)
+	srv := newTestServer(t, hs)
+	admin := hs.browser().mustLogin(adminName, adminPassword)
+	me, _ := admin.me()
+	f := newLedgerFixture(t, admin)
+	rec := admin.do(http.MethodPost, "/api/groups", api.GroupInput{
+		Name: "花蓮", Members: []api.GroupMemberInput{{DisplayName: ptr("小華")}, {DisplayName: ptr("阿美")}},
+	})
+	wantStatus(t, rec, http.StatusCreated)
+	var g api.Group
+	decode(t, rec, &g)
+	fake.SetPeriod("11512",
+		invostest.Invoice{Number: "AE00000001", Time: nov(14, "12:00:00"), Amount: "1000", Seller: "租車行股份有限公司"},
+	)
+	wantStatus(t, admin.do(http.MethodPut, "/api/invoice-source", api.InvoiceSourceInput{Key: strp(invoiceKey)}), http.StatusOK)
+	_, token := newToken(t, admin, "Claude", true)
+	s, err := connect(t, srv, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+
+	if text, isErr := callText(t, s, "record_invoices", map[string]any{
+		"invoices": []map[string]any{{"number": "AE00000001", "action": "split", "friend": "沒這人", "account": "台新", "category": "飲食"}},
+	}); !isErr || !strings.Contains(text, "no such friend") {
+		t.Errorf("an unknown friend: %s", text)
+	}
+	var recorded struct {
+		Recorded []invoiceRecordedOut `json:"recorded"`
+	}
+	call(t, s, "record_invoices", map[string]any{
+		"invoices": []map[string]any{{"number": "AE00000001", "action": "split", "group": "花蓮", "among": []string{"me", "小華"},
+			"account": "台新", "category": "飲食"}},
+	}, &recorded)
+	if len(recorded.Recorded) != 1 {
+		t.Fatalf("record_invoices = %+v", recorded)
+	}
+	ge := groupExpenses(t, admin, g)
+	if len(ge.Expenses) != 1 || ge.Expenses[0].Total != 1000 || ge.Expenses[0].Payee != "租車行" || len(ge.Expenses[0].Shares) != 2 {
+		t.Fatalf("group expenses = %+v", ge.Expenses)
+	}
+	if b := memberBalances(ge.Group); b[me.Id] != 500 {
+		t.Errorf("balances = %+v", b)
+	}
+	if got := invoiceOf(t, register(t, admin, f.budget, f.bank), uuid.MustParse(recorded.Recorded[0].TransactionID)); got != "AE00000001" {
+		t.Errorf("my transaction carries %q", got)
+	}
+}
+
+// ADR-223: Claude sees a candidate paid from 待確認付款 and names the
+// account when linking the invoice to it.
+func TestMCPLinkUnconfirmed(t *testing.T) {
+	hs := newHarness(t)
+	fake := fakeInvoices(t, hs)
+	srv := newTestServer(t, hs)
+	hs.addUser("ming", "ming-password")
+	admin := hs.browser().mustLogin(adminName, adminPassword)
+	ming := hs.browser().mustLogin("ming", "ming-password")
+	me, _ := admin.me()
+	mingUser, _ := ming.me()
+	f := newLedgerFixture(t, admin)
+	mb := createBudget(t, ming, "明的帳", false)
+	rec := createCategory(t, ming, mb, nil, "交通", api.CategoryKindExpense)
+	wantStatus(t, rec, http.StatusCreated)
+	var transport api.Category
+	decode(t, rec, &transport)
+	if code, probs := saveSplitting(admin, api.SplittingBatch{Requests: []api.FriendRequestInput{{Id: uuid.New(), Username: "ming"}}}); code != http.StatusOK {
+		t.Fatalf("request = %d %+v", code, probs)
+	}
+	if code, probs := saveSplitting(ming, api.SplittingBatch{AcceptRequests: []uuid.UUID{me.Id}}); code != http.StatusOK {
+		t.Fatalf("accept = %d %+v", code, probs)
+	}
+	taxi := api.SharedExpenseInput{
+		Id: uuid.New(), Kind: api.SharedKindExpense, Date: day(6), Payee: ptr("大車隊"), Description: "計程車", Total: 600,
+		SplitMethod: api.Equal, Payers: []api.SharedPayer{{UserId: me.Id, Amount: 600}},
+		Shares:     []api.SharedShareInput{{UserId: me.Id}, {UserId: mingUser.Id}},
+		CategoryId: &transport.Id,
+	}
+	if code, probs := saveShared(ming, listFriends(t, ming)[me.Id], []api.SharedExpenseInput{taxi}); code != http.StatusOK {
+		t.Fatalf("ming's save = %d %+v", code, probs)
+	}
+	fake.SetPeriod("11512",
+		invostest.Invoice{Number: "AG00000001", Time: nov(6, "23:10:00"), Amount: "600", Seller: "大車隊股份有限公司"},
+	)
+	wantStatus(t, admin.do(http.MethodPut, "/api/invoice-source", api.InvoiceSourceInput{Key: strp(invoiceKey)}), http.StatusOK)
+	_, token := newToken(t, admin, "Claude", true)
+	s, err := connect(t, srv, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+
+	var out invoicesOut
+	call(t, s, "list_invoices", map[string]any{}, &out)
+	if len(out.Invoices) != 1 || out.Invoices[0].Suggestion == nil || !out.Invoices[0].Suggestion.Unconfirmed || out.Invoices[0].Suggestion.Paid != 600 {
+		t.Fatalf("list_invoices = %+v", out)
+	}
+	call(t, s, "record_invoices", map[string]any{
+		"invoices": []map[string]any{{"number": "AG00000001", "action": "link", "transactionId": out.Invoices[0].Suggestion.ID, "account": "玉山卡"}},
+	}, &map[string]any{})
+	friend := listFriends(t, admin)[mingUser.Id]
+	tx := sharedTransaction(t, admin, f.budget, accountByID(t, admin, f.budget, *friend.AccountId), taxi.Id)
+	var paidFrom uuid.UUID
+	for _, e := range tx.Entries {
+		if e.Amount == -600 {
+			paidFrom = e.AccountId
+		}
+	}
+	if paidFrom != f.card.Id || strings.Join(tx.InvoiceNumbers, " ") != "AG00000001" {
+		t.Errorf("linked = %+v", tx)
+	}
+}

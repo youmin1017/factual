@@ -154,12 +154,25 @@ func (h *Handlers) SaveFriendExpenses(ctx context.Context, req api.SaveFriendExp
 	if err != nil {
 		return nil, err
 	}
-	place := expensePlace{
+	saved, probs, err := h.s.saveExpenses(ctx, caller, budget, h.s.friendPlace(ctx, caller, f, budget), *req.Body)
+	if err != nil {
+		return nil, err
+	}
+	if len(probs) > 0 {
+		return api.SaveFriendExpenses422JSONResponse{Errors: probs}, nil
+	}
+	return api.SaveFriendExpenses200JSONResponse(saved), nil
+}
+
+// friendPlace is where expenses with a friend are saved; budget is the one
+// the caller's side with them is recorded in.
+func (s *Service) friendPlace(ctx context.Context, caller uuid.UUID, f api.Friend, budget db.GetSplittingBudgetRow) expensePlace {
+	return expensePlace{
 		where:   "你們的分帳",
 		canEdit: friendEditor(caller, f),
 		scope:   splitScope{members: map[uuid.UUID]bool{caller: true, f.Id: true}, friend: f.Id},
 		heads: func(ids []uuid.UUID) (map[uuid.UUID]expenseHead, error) {
-			rows, err := h.s.q.GetExpenseHeads(ctx, db.GetExpenseHeadsParams{UserID: caller, FriendID: f.Id, Ids: ids})
+			rows, err := s.q.GetExpenseHeads(ctx, db.GetExpenseHeadsParams{UserID: caller, FriendID: f.Id, Ids: ids})
 			if err != nil {
 				return nil, err
 			}
@@ -169,16 +182,8 @@ func (h *Handlers) SaveFriendExpenses(ctx context.Context, req api.SaveFriendExp
 			}
 			return out, nil
 		},
-		account: func(q *db.Queries) (uuid.UUID, error) { return h.s.ensureFriendAccount(ctx, q, budget.ID, f) },
+		account: func(q *db.Queries) (uuid.UUID, error) { return s.ensureFriendAccount(ctx, q, budget.ID, f) },
 	}
-	saved, probs, err := h.s.saveExpenses(ctx, caller, budget, place, *req.Body)
-	if err != nil {
-		return nil, err
-	}
-	if len(probs) > 0 {
-		return api.SaveFriendExpenses422JSONResponse{Errors: probs}, nil
-	}
-	return api.SaveFriendExpenses200JSONResponse(saved), nil
 }
 
 // expensePlace is where a batch of shared expenses is saved: with a friend
@@ -209,9 +214,38 @@ type expenseHead struct {
 // transaction, or reports the problems of each expense and saves nothing.
 func (s *Service) saveExpenses(ctx context.Context, caller uuid.UUID, budget db.GetSplittingBudgetRow, place expensePlace, b api.SharedExpenseBatch) (api.SharedExpenseBatchSaved, problems, error) {
 	var saved api.SharedExpenseBatchSaved
+	work, probs, err := s.checkExpenses(ctx, caller, budget, place, b)
+	if err != nil || len(probs) > 0 {
+		return saved, probs, err
+	}
+	err = s.inTx(ctx, func(q *db.Queries) error {
+		var err error
+		saved, err = s.writeExpenses(ctx, q, caller, budget, place, work)
+		return err
+	})
+	if isUniqueViolation(err) {
+		return saved, nil, nameTaken()
+	}
+	if err == nil && (saved.Upserted > 0 || saved.Deleted > 0) {
+		s.notifyExpenses(ctx, caller, place, work.plans, int(saved.Deleted))
+	}
+	return saved, nil, err
+}
+
+// expenseWork is a batch of a friend's or group's expenses checked and
+// ready to write.
+type expenseWork struct {
+	plans   []expensePlan
+	deletes []uuid.UUID
+}
+
+// checkExpenses checks a batch of upserts and deletes, reporting the
+// problems of each expense; nothing is written.
+func (s *Service) checkExpenses(ctx context.Context, caller uuid.UUID, budget db.GetSplittingBudgetRow, place expensePlace, b api.SharedExpenseBatch) (expenseWork, problems, error) {
+	var work expenseWork
 	accounts, err := s.q.ListAccountRefs(ctx, budget.ID)
 	if err != nil {
-		return saved, nil, err
+		return work, nil, err
 	}
 	paysFrom := map[uuid.UUID]bool{}
 	known := map[uuid.UUID]bool{}
@@ -223,7 +257,7 @@ func (s *Service) saveExpenses(ctx context.Context, caller uuid.UUID, budget db.
 	}
 	cats, err := s.q.ListCategoryRefs(ctx, budget.ID)
 	if err != nil {
-		return saved, nil, err
+		return work, nil, err
 	}
 	isCategory := map[uuid.UUID]bool{}
 	for _, c := range cats {
@@ -245,7 +279,7 @@ func (s *Service) saveExpenses(ctx context.Context, caller uuid.UUID, budget db.
 	}
 	head, err := place.heads(ids)
 	if err != nil {
-		return saved, nil, err
+		return work, nil, err
 	}
 	// An existing expense must be this friend's or group's, not deleted, and
 	// the caller's to change (ADR-106: only the recorder edits).
@@ -331,90 +365,84 @@ func (s *Service) saveExpenses(ctx context.Context, caller uuid.UUID, budget db.
 			checkHead(&probs, id)
 		}
 	}
-	if len(probs) > 0 {
-		return saved, probs, nil
-	}
+	return expenseWork{plans: plans, deletes: b.Deletes}, probs, nil
+}
 
+// writeExpenses writes a checked batch in the database transaction of q:
+// the deletes, then each expense with every participant's transaction.
+func (s *Service) writeExpenses(ctx context.Context, q *db.Queries, caller uuid.UUID, budget db.GetSplittingBudgetRow, place expensePlace, work expenseWork) (api.SharedExpenseBatchSaved, error) {
+	var saved api.SharedExpenseBatchSaved
 	units := MinorUnits(budget.Currency)
-	err = s.inTx(ctx, func(q *db.Queries) error {
-		for _, id := range b.Deletes {
-			n, err := q.SoftDeleteSharedExpense(ctx, db.SoftDeleteSharedExpenseParams{ID: id, UpdatedBy: uuid.NullUUID{UUID: caller, Valid: true}})
-			if err != nil {
-				return err
-			}
-			saved.Deleted += int32(n)
-			if n == 0 {
-				continue
-			}
-			// Every participant's transaction goes with it.
-			if err := q.DeleteAllSharedTransactions(ctx, uuid.NullUUID{UUID: id, Valid: true}); err != nil {
-				return err
-			}
-		}
-		if len(plans) == 0 {
-			return s.syncAll(ctx, q, caller, place.scope)
-		}
-		account, err := place.account(q)
+	for _, id := range work.deletes {
+		n, err := q.SoftDeleteSharedExpense(ctx, db.SoftDeleteSharedExpenseParams{ID: id, UpdatedBy: uuid.NullUUID{UUID: caller, Valid: true}})
 		if err != nil {
-			return err
+			return saved, err
 		}
-		w, err := s.newSides(ctx, q, caller, budget, account, place.group, plans)
-		if err != nil {
-			return err
+		saved.Deleted += int32(n)
+		if n == 0 {
+			continue
 		}
-		for _, p := range plans {
-			u := p.in
-			row := db.UpsertSharedExpenseParams{
-				ID: u.Id, Kind: db.SharedKind(u.Kind), GroupID: place.group, Date: u.Date.Time,
-				Description: strings.TrimSpace(u.Description), Payee: payeeIn(u), Note: strings.TrimSpace(u.Note),
-				Currency: budget.Currency, TotalAmount: u.Total, SplitMethod: p.method, CreatedBy: caller,
-			}
-			if u.Settles != nil {
-				row.Settles = uuid.NullUUID{UUID: *u.Settles, Valid: true}
-			}
-			if hint := w.hintOf(p); hint != "" {
-				row.CategoryHint = pgtype.Text{String: hint, Valid: true}
-			}
-			if p.foreign != nil {
-				row.OrigCurrency = pgtype.Text{String: p.foreign.Currency, Valid: true}
-				row.OrigAmount = pgtype.Int8{Int64: p.foreign.Amount, Valid: true}
-				if err := row.FxRate.Scan(fxRate(u.Total, units, p.foreign.Amount, MinorUnits(p.foreign.Currency))); err != nil {
-					return err
-				}
-			}
-			if err := q.UpsertSharedExpense(ctx, row); err != nil {
-				return err
-			}
-			if err := q.DeleteExpensePayers(ctx, u.Id); err != nil {
-				return err
-			}
-			if err := q.DeleteExpenseShares(ctx, u.Id); err != nil {
-				return err
-			}
-			for _, x := range p.payers {
-				if err := q.CreateExpensePayer(ctx, x); err != nil {
-					return err
-				}
-			}
-			for _, x := range p.shares {
-				if err := q.CreateExpenseShare(ctx, x); err != nil {
-					return err
-				}
-			}
-			if err := w.write(ctx, p); err != nil {
-				return err
-			}
-			saved.Upserted++
+		// Every participant's transaction goes with it.
+		if err := q.DeleteAllSharedTransactions(ctx, uuid.NullUUID{UUID: id, Valid: true}); err != nil {
+			return saved, err
 		}
-		return s.syncAll(ctx, q, caller, place.scope)
-	})
-	if isUniqueViolation(err) {
-		return saved, nil, nameTaken()
 	}
-	if err == nil && (saved.Upserted > 0 || saved.Deleted > 0) {
-		s.notifyExpenses(ctx, caller, place, plans, int(saved.Deleted))
+	if len(work.plans) == 0 {
+		return saved, s.syncAll(ctx, q, caller, place.scope)
 	}
-	return saved, nil, err
+	account, err := place.account(q)
+	if err != nil {
+		return saved, err
+	}
+	w, err := s.newSides(ctx, q, caller, budget, account, place.group, work.plans)
+	if err != nil {
+		return saved, err
+	}
+	for _, p := range work.plans {
+		u := p.in
+		row := db.UpsertSharedExpenseParams{
+			ID: u.Id, Kind: db.SharedKind(u.Kind), GroupID: place.group, Date: u.Date.Time,
+			Description: strings.TrimSpace(u.Description), Payee: payeeIn(u), Note: strings.TrimSpace(u.Note),
+			Currency: budget.Currency, TotalAmount: u.Total, SplitMethod: p.method, CreatedBy: caller,
+		}
+		if u.Settles != nil {
+			row.Settles = uuid.NullUUID{UUID: *u.Settles, Valid: true}
+		}
+		if hint := w.hintOf(p); hint != "" {
+			row.CategoryHint = pgtype.Text{String: hint, Valid: true}
+		}
+		if p.foreign != nil {
+			row.OrigCurrency = pgtype.Text{String: p.foreign.Currency, Valid: true}
+			row.OrigAmount = pgtype.Int8{Int64: p.foreign.Amount, Valid: true}
+			if err := row.FxRate.Scan(fxRate(u.Total, units, p.foreign.Amount, MinorUnits(p.foreign.Currency))); err != nil {
+				return saved, err
+			}
+		}
+		if err := q.UpsertSharedExpense(ctx, row); err != nil {
+			return saved, err
+		}
+		if err := q.DeleteExpensePayers(ctx, u.Id); err != nil {
+			return saved, err
+		}
+		if err := q.DeleteExpenseShares(ctx, u.Id); err != nil {
+			return saved, err
+		}
+		for _, x := range p.payers {
+			if err := q.CreateExpensePayer(ctx, x); err != nil {
+				return saved, err
+			}
+		}
+		for _, x := range p.shares {
+			if err := q.CreateExpenseShare(ctx, x); err != nil {
+				return saved, err
+			}
+		}
+		if err := w.write(ctx, p); err != nil {
+			return saved, err
+		}
+		saved.Upserted++
+	}
+	return saved, s.syncAll(ctx, q, caller, place.scope)
 }
 
 // notifyExpenses tells the other registered people of the friend or group

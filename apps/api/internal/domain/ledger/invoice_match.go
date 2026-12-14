@@ -64,6 +64,9 @@ type matchTx struct {
 	numbers []string
 	// left is what its invoices do not explain of what it paid.
 	left int64
+	// unconfirmed: it pays from the suspense account, a shared expense the
+	// owner paid that someone else recorded (ADR-223).
+	unconfirmed bool
 }
 
 type scoredTx struct {

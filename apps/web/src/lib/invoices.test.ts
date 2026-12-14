@@ -10,6 +10,7 @@ import {
   carrierWants,
   choiceText,
   companyTitle,
+  confirmsPayment,
   defaultItemsNote,
   inShow,
   invoiceBatch,
@@ -24,11 +25,15 @@ import {
   parseShow,
   patchBrand,
   patchPart,
+  patchSplit,
+  payerChanged,
   periodText,
   pickTransaction,
   registerLink,
   shiftPeriod,
   sourceText,
+  splitChoices,
+  splitParties,
   statusText,
   takeBack,
   togetherIds,
@@ -37,7 +42,12 @@ import {
   transactionOptions,
   withCarrierAccount,
 } from './invoices.ts'
-import type { Invoice, InvoiceContext, InvoiceLine } from './invoices.ts'
+import type {
+  Invoice,
+  InvoiceContext,
+  InvoiceLine,
+  SplitParty,
+} from './invoices.ts'
 
 const card = 'acc-card'
 const bank = 'acc-bank'
@@ -120,6 +130,7 @@ const tx = (id: string, date: string, payee: string, account = card) => ({
   paid: 80,
   numbers: [] as Array<string>,
   score: 0,
+  unconfirmed: false,
 })
 
 function invoice(over: Partial<Invoice>): Invoice {
@@ -633,6 +644,215 @@ assert.equal(sourceText({ ...source, status: 'invalid' }, now)[1], 'error')
 assert.equal(
   sourceText({ ...source, status: 'none' }, now)[0],
   '還沒有連結發票存摺',
+)
+
+// ---------- shared with a friend or a group (ADR-222)
+
+// Only friends and groups recorded in this budget, groups first, no
+// archived group.
+type Friend = Parameters<typeof splitParties>[1][number]
+type Group = Parameters<typeof splitParties>[2][number]
+const parties = splitParties(
+  'b-1',
+  [
+    { id: 'u-ming', displayName: '小明', budgetId: 'b-1' },
+    { id: 'u-hua', displayName: '小華', budgetId: 'b-2' },
+    { id: 'u-trip', displayName: '花蓮', budgetId: 'b-1' },
+  ] as Array<Friend>,
+  [
+    { id: 'g-trip', name: '花蓮', budgetId: 'b-1', archived: false },
+    { id: 'g-old', name: '舊團', budgetId: 'b-1', archived: true },
+    { id: 'g-work', name: '同事', budgetId: 'b-2', archived: false },
+  ] as Array<Group>,
+)
+assert.deepEqual(
+  parties.map((p) => `${p.kind}:${p.name}`),
+  ['group:花蓮', 'friend:小明', 'friend:花蓮'],
+)
+assert.deepEqual(splitChoices(parties)[0], {
+  value: 'group:g-trip',
+  label: '花蓮',
+  hint: '群組',
+})
+const ming: SplitParty = parties[1]
+
+// Picking or typing a friend makes the line a new shared expense.
+const shared = patchSplit(unrecorded, 'friend:u-ming', parties) as InvoiceLine
+assert.equal(shared.on, NEW)
+assert.deepEqual(shared.split, ming)
+assert.deepEqual(patchSplit(unrecorded, '小明', parties), shared)
+assert.equal(
+  patchSplit(unrecorded, '花蓮', parties),
+  '有不只一個叫「花蓮」，從清單選',
+)
+assert.equal(
+  patchSplit(unrecorded, '小華', parties),
+  '這個帳本沒有叫「小華」的朋友或群組',
+)
+assert.equal(
+  patchSplit(recorded, '小明', parties),
+  '已記錄的發票：dd 拿掉號碼才能另外記成分帳',
+)
+// Emptied: a new transaction of the caller's own.
+const own = patchSplit(shared, '', parties) as InvoiceLine
+assert.equal(own.on, NEW)
+assert.equal(own.split, null)
+
+assert.equal(statusText(shared), '將新增分帳')
+assert.equal(invoiceCellText(shared, 'transaction', ctx), '新增分帳')
+assert.equal(invoiceCellText(shared, 'split', ctx), '小明')
+assert.equal(invoiceCellText(unrecorded, 'split', ctx), '')
+assert.equal(choiceText(shared, ctx), '新增分帳：大大 · 和小明 · 玉山卡 · 飲食')
+assert.deepEqual(
+  transactionOptions(shared, ctx).find((o) => o.value === NEW),
+  { value: NEW, label: '新增分帳', hint: '和小明' },
+)
+
+// What :w sends: the friend or the group, the payee, account, category.
+assert.deepEqual(actionOf(shared), {
+  invoiceId: 'inv-1',
+  action: 'split',
+  friendId: 'u-ming',
+  payee: '大大',
+  accountId: card,
+  categoryId: food,
+  itemsNote: true,
+})
+const inGroup = patchSplit(unrecorded, 'group:g-trip', parties) as InvoiceLine
+assert.equal(actionOf(inGroup)?.groupId, 'g-trip')
+assert.equal(actionOf(inGroup)?.friendId, undefined)
+// A brand typed goes with the expense, not into brands.
+const sharedRenamed = patchBrand(shared, '大大超市') as InvoiceLine
+assert.deepEqual(invoiceBatch([sharedRenamed]).brands, [])
+assert.equal(invoiceBatch([sharedRenamed]).actions?.[0]?.payee, '大大超市')
+
+// The caller pays from an account on the budget, with a category for
+// their share.
+assert.equal(invoiceProblem(shared, ctx), null)
+assert.equal(
+  invoiceProblem({ ...shared, accountId: null }, ctx),
+  '分帳要有付款的帳戶',
+)
+assert.equal(
+  invoiceProblem({ ...shared, accountId: loan }, ctx),
+  '分帳要從預算內的帳戶付款',
+)
+assert.equal(
+  invoiceProblem({ ...shared, categoryId: null }, ctx),
+  '分帳要有類別（你那一份的）',
+)
+
+// Choosing something else lets go of whom it was shared with.
+const sharedSuggested = patchSplit(suggested, '小明', parties) as InvoiceLine
+assert.equal((accept(sharedSuggested) as InvoiceLine).split, null)
+assert.equal((pickTransaction(shared, 'none') as InvoiceLine).split, null)
+assert.equal((toggleDismiss(shared) as InvoiceLine).split, null)
+assert.deepEqual((pickTransaction(shared, NEW) as InvoiceLine).split, ming)
+
+// ---------- a payment someone else recorded, still to confirm (ADR-223)
+
+const suspense = 'acc-suspense'
+const confirmCtx: InvoiceContext = {
+  ...ctx,
+  accounts: new Map([
+    ...ctx.accounts,
+    [
+      suspense,
+      {
+        id: suspense,
+        name: '待確認付款',
+        onBudget: true,
+        closed: false,
+        splitting: 'suspense',
+      },
+    ],
+  ]),
+}
+const taxiTx = {
+  ...tx('tx-taxi', '2026-11-05', '大車隊', suspense),
+  unconfirmed: true,
+}
+const [taxiLine] = invoiceLines([
+  invoice({
+    id: 'inv-taxi',
+    status: 'suggested',
+    suggestion: 'tx-taxi',
+    candidates: [taxiTx],
+  }),
+])
+assert.equal(confirmsPayment(taxiLine), false, 'nothing chosen yet')
+// Accepting it names the guessed account as the one that paid.
+const takenTaxi = accept(taxiLine) as InvoiceLine
+assert.equal(confirmsPayment(takenTaxi), true)
+assert.equal(statusText(takenTaxi), '將記到並確認')
+assert.equal(invoiceCellText(takenTaxi, 'account', confirmCtx), '玉山卡')
+assert.equal(
+  choiceText(takenTaxi, confirmCtx),
+  '記到 11/05 大車隊 · 待確認付款，從玉山卡付款',
+)
+assert.deepEqual(actionOf(takenTaxi), {
+  invoiceId: 'inv-taxi',
+  action: 'link',
+  transactionId: 'tx-taxi',
+  payee: undefined,
+  accountId: card,
+  itemsNote: true,
+})
+// Typing 帳戶 changes the account that paid and keeps the link.
+const byBank = patchPart(
+  takenTaxi,
+  'account',
+  '台新',
+  confirmCtx,
+) as InvoiceLine
+assert.equal(byBank.on, 'tx-taxi')
+assert.equal(byBank.accountId, bank)
+// Emptied, it stays to confirm.
+const unnamed = patchPart(takenTaxi, 'account', '', confirmCtx) as InvoiceLine
+assert.equal(unnamed.on, 'tx-taxi')
+assert.equal(actionOf(unnamed)?.accountId, undefined)
+assert.equal(statusText(unnamed), '將記到交易')
+// Off the budget it cannot have paid.
+assert.equal(
+  invoiceProblem({ ...takenTaxi, accountId: loan }, confirmCtx),
+  '付款帳戶要是預算內的帳戶',
+)
+assert.equal(invoiceProblem(takenTaxi, confirmCtx), null)
+
+// Recorded on it without an account: nothing named until typed.
+const [taxiRecorded] = invoiceLines([
+  invoice({ id: 'inv-taxi', status: 'recorded', transaction: taxiTx }),
+])
+assert.equal(taxiRecorded.accountId, null)
+assert.equal(isChanged(taxiRecorded), false)
+assert.equal(statusText(taxiRecorded), '待確認付款')
+const confirmed = patchPart(
+  taxiRecorded,
+  'account',
+  '玉山卡',
+  confirmCtx,
+) as InvoiceLine
+assert.equal(payerChanged(confirmed), true)
+assert.equal(statusText(confirmed), '將確認付款')
+assert.deepEqual(actionOf(confirmed), {
+  invoiceId: 'inv-taxi',
+  action: 'link',
+  transactionId: 'tx-taxi',
+  payee: undefined,
+  accountId: card,
+  itemsNote: false,
+})
+// An ordinary transaction takes no account: typing 帳戶 makes a new one.
+assert.equal(
+  (
+    patchPart(
+      accept(suggested) as InvoiceLine,
+      'account',
+      '台新',
+      confirmCtx,
+    ) as InvoiceLine
+  ).on,
+  NEW,
 )
 
 console.log('invoices: ok')

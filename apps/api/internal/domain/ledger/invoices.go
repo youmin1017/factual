@@ -148,7 +148,10 @@ func (s *Service) loadMatchInput(ctx context.Context, budgetID, user uuid.UUID, 
 	}
 	in.recorded = make(map[string]matchTx, len(recorded))
 	for _, r := range recorded {
-		in.recorded[r.Number] = matchTx{id: r.ID, day: r.Date, payeeID: r.PayeeID, payee: r.Payee, account: r.AccountID, note: r.Note, paid: r.Paid, numbers: r.Numbers}
+		in.recorded[r.Number] = matchTx{
+			id: r.ID, day: r.Date, payeeID: r.PayeeID, payee: r.Payee, account: r.AccountID, note: r.Note, paid: r.Paid, numbers: r.Numbers,
+			unconfirmed: r.Unconfirmed,
+		}
 	}
 	elsewhere, err := s.q.ListInvoiceHoldersElsewhere(ctx, db.ListInvoiceHoldersElsewhereParams{UserID: user, BudgetID: budgetID, Numbers: numbers})
 	if err != nil {
@@ -219,7 +222,7 @@ func (s *Service) loadMatchInput(ctx context.Context, budgetID, user uuid.UUID, 
 		}
 		in.purchases = append(in.purchases, matchTx{
 			id: r.ID, day: r.Date, payeeID: r.PayeeID, payee: r.Payee, account: r.AccountID, note: r.Note,
-			paid: r.Paid, numbers: r.Numbers, left: left,
+			paid: r.Paid, numbers: r.Numbers, left: left, unconfirmed: r.Unconfirmed,
 		})
 	}
 	last, err := s.q.ListPayeeLastAccounts(ctx, budgetID)
@@ -236,7 +239,7 @@ func (s *Service) loadMatchInput(ctx context.Context, budgetID, user uuid.UUID, 
 func invoiceTxOut(t matchTx, score int) api.InvoiceTransaction {
 	return api.InvoiceTransaction{
 		Id: t.id, Date: openapi_types.Date{Time: t.day}, Payee: t.payee, AccountId: t.account, Note: t.note, Paid: t.paid,
-		Numbers: orEmpty(t.numbers), Score: int32(score),
+		Numbers: orEmpty(t.numbers), Score: int32(score), Unconfirmed: t.unconfirmed,
 	}
 }
 
@@ -344,9 +347,11 @@ func (h *Handlers) SaveInvoices(ctx context.Context, req api.SaveInvoicesRequest
 		return nil, err
 	}
 	onBudget := make(map[uuid.UUID]bool, len(accounts))
+	paysFrom := make(map[uuid.UUID]bool, len(accounts))
 	for _, a := range accounts {
 		if a.ByHand {
 			onBudget[a.ID] = a.OnBudget
+			paysFrom[a.ID] = a.OnBudget && !a.Closed
 		}
 	}
 	cats, err := h.s.q.ListCategoryRefs(ctx, budgetID)
@@ -387,6 +392,7 @@ func (h *Handlers) SaveInvoices(ctx context.Context, req api.SaveInvoicesRequest
 		inv db.GetInvoicesByIDRow
 	}
 	var steps []step
+	var splits invoiceSplits
 	seen := map[uuid.UUID]bool{}
 	created := map[uuid.UUID]uuid.UUID{} // invoice -> its new transaction
 	for _, a := range actions {
@@ -412,6 +418,15 @@ func (h *Handlers) SaveInvoices(ctx context.Context, req api.SaveInvoicesRequest
 			} else if o.IsOpening || o.AnchorBalance.Valid {
 				probs.add(id, "transaction", "not_a_purchase", "an opening balance or an adjustment has no invoice")
 			}
+			// The account that paid a transaction still paying from the
+			// suspense account (ADR-223).
+			if a.AccountId != nil {
+				if _, ok := onBudget[*a.AccountId]; !ok {
+					probs.add(id, "account", "unknown_account", "the account does not exist in this budget")
+				} else if !paysFrom[*a.AccountId] {
+					probs.add(id, "account", "account_not_on_budget", "pay from an open account on the budget")
+				}
+			}
 			payeeName(id, a.Payee)
 		case api.InvoiceActionCreate:
 			if budget.Currency != "TWD" {
@@ -436,9 +451,22 @@ func (h *Handlers) SaveInvoices(ctx context.Context, req api.SaveInvoicesRequest
 			for _, p := range check {
 				probs.add(id, p.Field, p.Code, p.Message)
 			}
+		case api.InvoiceActionSplit:
+			if budget.Currency != "TWD" {
+				probs.add(id, "", "not_matchable", "invoices are recorded only in a TWD budget")
+				continue
+			}
+			x, err := h.s.splitParty(ctx, &probs, &splits, user, budgetID, a, id)
+			if err != nil {
+				return nil, err
+			}
+			if x == nil {
+				continue
+			}
+			x.add(user, a, inv)
 		case api.InvoiceActionUnlink, api.InvoiceActionDismiss, api.InvoiceActionRestore:
 		default:
-			probs.add(id, "", "invalid_action", "an action is link, unlink, create, dismiss or restore")
+			probs.add(id, "", "invalid_action", "an action is link, unlink, create, split, dismiss or restore")
 		}
 		steps = append(steps, step{a: a, inv: inv})
 	}
@@ -475,6 +503,10 @@ func (h *Handlers) SaveInvoices(ctx context.Context, req api.SaveInvoicesRequest
 				probs.add(c.CarrierId, "account", "unknown_account", "the account does not exist in this budget")
 			}
 		}
+	}
+	// Shared expenses are checked as their pages' saves check them (ADR-222).
+	if err := splits.check(ctx, h.s, &probs, user); err != nil {
+		return nil, err
 	}
 	if len(probs) > 0 {
 		return api.SaveInvoices422JSONResponse{Errors: probs}, nil
@@ -548,6 +580,16 @@ func (h *Handlers) SaveInvoices(ctx context.Context, req api.SaveInvoicesRequest
 				if err != nil {
 					return err
 				}
+				// Paid from the suspense account: the account that paid is
+				// named, as the register does (ADR-223); nothing otherwise.
+				if a.AccountId != nil {
+					_, err := q.NamePaymentAccount(ctx, db.NamePaymentAccountParams{
+						AccountID: *a.AccountId, BudgetID: budgetID, TransactionID: cur.ID,
+					})
+					if err != nil {
+						return err
+					}
+				}
 				payee := cur.PayeeID
 				if a.Payee != nil && strings.TrimSpace(*a.Payee) != "" {
 					if payee, err = payeeOf(*a.Payee); err != nil {
@@ -612,6 +654,18 @@ func (h *Handlers) SaveInvoices(ctx context.Context, req api.SaveInvoicesRequest
 				}
 			}
 		}
+		// Invoices shared with a friend or a group (ADR-222).
+		shared, err := splits.write(ctx, h.s, q, user, budgetID, func(inv db.GetInvoicesByIDRow, name string) error {
+			payee, err := payeeOf(name)
+			if err != nil {
+				return err
+			}
+			return remember(inv, payee)
+		})
+		if err != nil {
+			return err
+		}
+		recorded = append(recorded, shared...)
 		// Brands typed are learned, and a recorded invoice's transaction
 		// takes its brand as its payee (ADR-215).
 		for _, b := range named {
@@ -641,9 +695,13 @@ func (h *Handlers) SaveInvoices(ctx context.Context, req api.SaveInvoicesRequest
 	if isInvoiceTaken(err) {
 		return nil, apperr.New(http.StatusConflict, "invoice_taken", "another save recorded the invoice meanwhile")
 	}
+	if isUniqueViolation(err) {
+		return nil, nameTaken()
+	}
 	if err != nil {
 		return nil, err
 	}
+	splits.notify(ctx, h.s, user)
 	return api.SaveInvoices200JSONResponse{Recorded: recorded}, nil
 }
 

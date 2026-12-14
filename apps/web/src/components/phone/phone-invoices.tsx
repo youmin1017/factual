@@ -26,6 +26,7 @@ import {
   canCreate,
   carrierLabel,
   choiceText,
+  confirmsPayment,
   describeTransaction,
   inShow,
   invoiceBatch,
@@ -36,6 +37,7 @@ import {
   itemsNoteOf,
   itemsText,
   patchBrand,
+  patchSplit,
   periodText,
   registerLink,
   shiftPeriod,
@@ -57,13 +59,16 @@ import type {
   InvoiceLine,
   InvoicePage,
   InvoiceShow,
+  SplitParty,
 } from '#/lib/invoices'
 import type { Context } from '#/lib/register'
 
 // The 發票 page on the phone (ADR-212, ADR-156): the period's invoices as
 // cards; a tap opens what can be done to one (採用建議, a candidate, 不記錄,
-// its brand, 品項→備註, its carrier's account, 開啟交易), each saved at once
-// through the page's batch. A period not fetched lately is fetched when
+// its brand, 品項→備註, its carrier's account, 開啟交易; a new transaction,
+// or one shared with a friend or a group, ADR-222; the account that paid a
+// shared expense still to confirm, ADR-223), each saved at once through the
+// page's batch. A period not fetched lately is fetched when
 // it is opened (ADR-214).
 
 /** 品項→備註 on the phone: as the line would have it, or said otherwise (ADR-218). */
@@ -86,6 +91,7 @@ export function PhoneInvoices({
   page,
   ctx: base,
   payees,
+  parties,
   readOnly,
   reload,
   onSaved,
@@ -96,6 +102,8 @@ export function PhoneInvoices({
   ctx: Context
   /** The budget's payees' names, offered as brands. */
   payees: Array<string>
+  /** The friends and groups recorded in the budget, to share a new one with. */
+  parties: Array<SplitParty>
   readOnly: boolean
   reload: () => Promise<InvoicePage>
   onSaved: () => Promise<void>
@@ -108,8 +116,10 @@ export function PhoneInvoices({
   /** The new transaction being chosen in the sheet (its account, category). */
   const [draft, setDraft] = useState<InvoiceLine | null>(null)
   const [picking, setPicking] = useState<
-    'account' | 'category' | 'brand' | 'carrier' | null
+    'account' | 'category' | 'split' | 'brand' | 'carrier' | 'payer' | null
   >(null)
+  /** The account that paid a payment still to confirm, when picked (ADR-223). */
+  const [payer, setPayer] = useState<string | null | undefined>(undefined)
   const [itemsNote, setItemsNote] = useState<ItemsNote>('auto')
   const [busy, setBusy] = useState(false)
   const fetched = useRef('')
@@ -135,6 +145,7 @@ export function PhoneInvoices({
     setOpen(null)
     setDraft(null)
     setItemsNote('auto')
+    setPayer(undefined)
   }
 
   /** The line with 品項→備註 as chosen in the sheet. */
@@ -239,6 +250,17 @@ export function PhoneInvoices({
     ? lines.filter((l) => togetherIds(lines, line).includes(l.id))
     : []
   const link = line ? registerLink(line) : null
+  // A candidate (or the transaction it is on) paying from 待確認付款.
+  const confirming =
+    line !== null &&
+    (line.base.candidates.some((c) => c.unconfirmed) ||
+      line.base.transaction?.unconfirmed === true)
+  const payerShown =
+    payer !== undefined
+      ? payer
+      : (line?.accountId ?? line?.base.guess.accountId ?? null)
+  const withPayer = (next: InvoiceLine): InvoiceLine =>
+    confirmsPayment(next) ? { ...next, accountId: payerShown } : next
   const brandOf = (l: InvoiceLine) => {
     const { brand, company } = brandParts(l)
     return (
@@ -423,10 +445,31 @@ export function PhoneInvoices({
                           </span>
                         </div>
                       )}
+                    {confirming && draft?.on !== NEW && (
+                      <SheetRow
+                        label="實際付款帳戶"
+                        value={
+                          ctx.accounts.get(payerShown ?? '')?.name ?? '待確認'
+                        }
+                        disabled={busy}
+                        onClick={() => setPicking('payer')}
+                      />
+                    )}
+                    {line.base.status === 'recorded' &&
+                      line.base.transaction?.unconfirmed &&
+                      payerShown && (
+                        <Action
+                          disabled={busy}
+                          onClick={() => void apply(withPayer(line))}
+                        >
+                          確認從「{ctx.accounts.get(payerShown)?.name}」付款
+                        </Action>
+                      )}
                     {draft?.on === NEW ? (
                       <NewTransaction
                         line={draft}
                         ctx={ctx}
+                        shares={parties.length > 0}
                         onPick={setPicking}
                       />
                     ) : (
@@ -437,7 +480,7 @@ export function PhoneInvoices({
                           onClick={() =>
                             accepted.on === NEW
                               ? setDraft(accepted)
-                              : void apply(withItemsNote(accepted), {
+                              : void apply(withItemsNote(withPayer(accepted)), {
                                   also: together
                                     .map(accept)
                                     .filter(
@@ -448,7 +491,7 @@ export function PhoneInvoices({
                                 })
                           }
                         >
-                          採用建議：{choiceText(accepted, ctx)}
+                          採用建議：{choiceText(withPayer(accepted), ctx)}
                           {together.length > 0 &&
                             `（和另外 ${together.length} 張合計相符）`}
                         </Action>
@@ -459,7 +502,7 @@ export function PhoneInvoices({
                         disabled={busy}
                         onClick={() => void apply(withItemsNote(draft))}
                       >
-                        儲存新增交易
+                        {draft.split ? '儲存新增分帳' : '儲存新增交易'}
                       </Action>
                     )}
                     {line.base.candidates
@@ -471,11 +514,13 @@ export function PhoneInvoices({
                           quiet
                           onClick={() =>
                             void apply(
-                              withItemsNote({
-                                ...line,
-                                on: c.id,
-                                dismissed: false,
-                              }),
+                              withItemsNote(
+                                withPayer({
+                                  ...line,
+                                  on: c.id,
+                                  dismissed: false,
+                                }),
+                              ),
                             )
                           }
                         >
@@ -643,26 +688,70 @@ export function PhoneInvoices({
           setPicking(null)
         }}
       />
+      <PickerSheet
+        open={picking === 'payer'}
+        onOpenChange={(o) => !o && setPicking(null)}
+        title="實際從哪個帳戶付款"
+        selected={payerShown ?? 'none'}
+        options={(q) => [
+          { id: 'none', label: '還不確定（待確認付款）' },
+          ...rank(
+            usableAccounts(ctx).filter((a) => a.onBudget),
+            q,
+            (a) => a.name,
+          ).map((a) => ({ id: a.id, label: a.name })),
+        ]}
+        onPick={(id) => {
+          setPicking(null)
+          setPayer(id === 'none' ? null : id)
+        }}
+      />
+      <PickerSheet
+        open={picking === 'split'}
+        onOpenChange={(o) => !o && setPicking(null)}
+        title="和誰分（你付、平分）"
+        selected={
+          draft?.split ? `${draft.split.kind}:${draft.split.id}` : 'none'
+        }
+        options={(q) => [
+          { id: 'none', label: '不分帳' },
+          ...rank(parties, q, (p) => p.name).map((p) => ({
+            id: `${p.kind}:${p.id}`,
+            label: p.name,
+            hint: p.kind === 'group' ? '群組' : '朋友',
+          })),
+        ]}
+        onPick={(id) => {
+          setPicking(null)
+          if (!draft) return
+          const next = patchSplit(draft, id === 'none' ? '' : id, parties)
+          if (typeof next === 'string') return say(next, 'error')
+          setDraft(next)
+        }}
+      />
     </div>
   )
 }
 
-/** The new transaction's account and category, picked from lists. */
+/** The new transaction's account and category, and whom it is shared with, picked from lists. */
 function NewTransaction({
   line,
   ctx,
+  shares,
   onPick,
 }: {
   line: InvoiceLine
   ctx: InvoiceContext
-  onPick: (what: 'account' | 'category') => void
+  /** Whether there are friends or groups to share it with. */
+  shares: boolean
+  onPick: (what: 'account' | 'category' | 'split') => void
 }) {
   const row =
     'flex w-full items-center justify-between rounded-md border border-rule px-3 py-2.5 active:bg-accent'
   return (
     <div className="space-y-2">
       <p className="text-muted-foreground">
-        新增交易：{line.brand || '（沒有品牌）'}
+        {line.split ? '新增分帳' : '新增交易'}：{line.brand || '（沒有品牌）'}
       </p>
       <button type="button" className={row} onClick={() => onPick('account')}>
         <span className="text-muted-foreground">帳戶</span>
@@ -672,6 +761,12 @@ function NewTransaction({
         <span className="text-muted-foreground">類別</span>
         <span>{ctx.categories.get(line.categoryId ?? '')?.path ?? '選擇'}</span>
       </button>
+      {shares && (
+        <button type="button" className={row} onClick={() => onPick('split')}>
+          <span className="text-muted-foreground">分帳</span>
+          <span>{line.split?.name ?? '不分帳'}</span>
+        </button>
+      )}
     </div>
   )
 }
