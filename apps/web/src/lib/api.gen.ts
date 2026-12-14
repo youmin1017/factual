@@ -1223,10 +1223,14 @@ export interface paths {
     /**
      * Apply the invoices page's choices in one database transaction (:w)
      * @description `link` adds the invoice's number to a transaction of the budget's
-     *     (taking it off another that had it, ADR-217), `unlink` takes it off,
+     *     (taking it off another that had it, ADR-217) and, for one paying from
+     *     待確認付款, may name the account that paid (ADR-223), `unlink` takes it off,
      *     `create` makes a transaction from it (dated its day, its amount paid
-     *     out of the account) with the number, `dismiss` and `restore` say
-     *     whether the caller will record it. An invoice is named by id or by
+     *     out of the account) with the number, `split` makes a shared expense
+     *     of it with a friend or a group whose side is recorded in this budget
+     *     (the caller paid it all from the account, divided equally) and puts
+     *     the number on the caller's transaction of it (ADR-222), `dismiss` and
+     *     `restore` say whether the caller will record it. An invoice is named by id or by
      *     number. Linking and creating learn the seller's payee (ADR-215), and
      *     `brands` learn one without recording; `itemsNote` makes the
      *     transaction's note the items of its invoices (ADR-218). `carriers`
@@ -3302,6 +3306,12 @@ export interface components {
        * @description How well it fits the invoice (ADR-211); 0 for the one it is recorded on.
        */
       score: number
+      /**
+       * @description It pays from 待確認付款: a shared expense someone else recorded that
+       *     the caller paid, without saying from which account (ADR-140);
+       *     linking an invoice to it may name that account (ADR-223).
+       */
+      unconfirmed: boolean
     }
     /** @description What a new transaction for it would be. */
     InvoiceGuess: {
@@ -3411,28 +3421,40 @@ export interface components {
       /** @description The invoice's number, when its id is not given (the connector). */
       number?: string
       /** @enum {string} */
-      action: 'link' | 'unlink' | 'create' | 'dismiss' | 'restore'
+      action: 'link' | 'unlink' | 'create' | 'split' | 'dismiss' | 'restore'
       /**
        * Format: uuid
        * @description link, the transaction; create, the new transaction's id (made up when left out).
        */
       transactionId?: string
-      /** @description create, the new transaction's payee (the brand); link, the transaction's payee from now on (left out, kept). */
+      /** @description create, the new transaction's payee (the brand); split, the shared expense's; link, the transaction's payee from now on (left out, kept). */
       payee?: string
       /**
        * Format: uuid
-       * @description create
+       * @description create and split, the account it was paid from; link, for an unconfirmed transaction, the account that really paid (left out, it stays 待確認付款)
        */
       accountId?: string
       /**
        * Format: uuid
-       * @description create (an on-budget account needs one)
+       * @description create (an on-budget account needs one); split, the category of the caller's share
        */
       categoryId?: string
-      /** @description create, when itemsNote is not set */
+      /** @description create, the note, and split, the shared expense's description, when itemsNote is not set */
       note?: string
-      /** @description link and create, the transaction's note becomes the items of the invoices it carries (ADR-218). */
+      /** @description link and create, the transaction's note becomes the items of the invoices it carries (ADR-218); split, the shared expense's description becomes the invoice's items. */
       itemsNote?: boolean
+      /**
+       * Format: uuid
+       * @description split, the friend it is shared with (give this or groupId).
+       */
+      friendId?: string
+      /**
+       * Format: uuid
+       * @description split, the group it is shared in (give this or friendId).
+       */
+      groupId?: string
+      /** @description split in a group, the members who share it equally, in the order it is divided in; every member when left out (the caller first, then the group's order). */
+      among?: string[]
     }
     InvoiceCarrierAccount: {
       /** Format: uuid */

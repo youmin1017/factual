@@ -579,10 +579,12 @@ func (m *mcpCaller) allocate(ctx context.Context, in allocateIn) (any, error) {
 // party is a friend or group the caller shares expenses with: the members
 // by name, and the budget the caller's side goes to.
 type party struct {
-	path    string
-	budget  *uuid.UUID
-	members map[uuid.UUID]string
-	me      api.CurrentUser
+	path string
+	// friend or group is its id.
+	friend, group *uuid.UUID
+	budget        *uuid.UUID
+	members       map[uuid.UUID]string
+	me            api.CurrentUser
 }
 
 func (p party) find(name string) (uuid.UUID, error) {
@@ -620,7 +622,7 @@ func (m *mcpCaller) party(ctx context.Context, friend, group string) (party, err
 		}
 		for _, f := range friends {
 			if f.Id.String() == friend || strings.EqualFold(f.DisplayName, strings.TrimSpace(friend)) {
-				p.path, p.budget = "/friends/"+f.Id.String(), f.BudgetId
+				p.path, p.budget, p.friend = "/friends/"+f.Id.String(), f.BudgetId, &f.Id
 				p.members[f.Id] = f.DisplayName
 				return p, nil
 			}
@@ -633,7 +635,7 @@ func (m *mcpCaller) party(ctx context.Context, friend, group string) (party, err
 		}
 		for _, g := range groups {
 			if g.Id.String() == group || strings.EqualFold(g.Name, strings.TrimSpace(group)) {
-				p.path, p.budget = "/groups/"+g.Id.String(), g.BudgetId
+				p.path, p.budget, p.group = "/groups/"+g.Id.String(), g.BudgetId, &g.Id
 				for _, mem := range g.Members {
 					if !mem.Pending && mem.UserId != p.me.Id {
 						p.members[mem.UserId] = mem.DisplayName

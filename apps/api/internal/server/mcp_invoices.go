@@ -36,6 +36,9 @@ type invoiceTxOut struct {
 	Paid    int64  `json:"paid"`
 	// The invoices it carries already (ADR-217).
 	Invoices []string `json:"invoices,omitempty"`
+	// It pays from 待確認付款: an expense someone else recorded that the
+	// caller paid (ADR-223).
+	Unconfirmed bool `json:"unconfirmed,omitempty"`
 }
 
 type invoiceGuessOut struct {
@@ -94,7 +97,8 @@ func addInvoiceTools(srv *mcp.Server, m *mcpCaller, tool func(name, title, descr
 			"suggestedWith names other invoices issued within the hour that add up to it together) "+
 			"or unrecorded (newTransaction: what a new transaction would be, payee, account, category and note guessed from what the budget learned). "+
 			"Record them with record_invoices, asking first about anything guessed. "+
-			"otherCandidates are other transactions that fit the amount within three days; carriers says which account each carrier pays from. Amounts are TWD."),
+			"otherCandidates are other transactions that fit the amount within three days; carriers says which account each carrier pays from. "+
+			"A transaction marked unconfirmed is a shared expense someone else recorded that the caller paid, still paid from 待確認付款: linking the invoice to it may say which account paid (account). Amounts are TWD."),
 		answer(m.invoices))
 	if !write {
 		return
@@ -104,8 +108,9 @@ func addInvoiceTools(srv *mcp.Server, m *mcpCaller, tool func(name, title, descr
 		Name: "record_invoices", Title: "Record e-invoices",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive, OpenWorldHint: new(false)},
 		Description: "Record invoices of one period (as list_invoices gives them) in the budget, as the 發票 page's save does, all or none: " +
-			"link one to a transaction (the suggestion's or a candidate's id; its number is added to the transaction's, so a payment may carry several), " +
+			"link one to a transaction (the suggestion's or a candidate's id; its number is added to the transaction's, so a payment may carry several; for an unconfirmed one, account names the account that paid, which the carrier's account or newTransaction's guess suggests), " +
 			"create a transaction from it (dated its day, its amount paid from the account, the brand as payee; account and category default to newTransaction's guesses), " +
+			"split it: record it as an expense shared with a friend or a group (by name, as get_splitting gives them, one whose side is recorded in this budget), which the caller paid in full from the account and is divided equally among the two of them, or the group's members or those named in among; category is the caller's share's, and the number goes on the caller's transaction of it (another division, as exact amounts, is changed afterwards on the friend's or group's page in Factual), " +
 			"dismiss it (the caller will not record it), restore it, or unlink it (its number comes off its transaction). " +
 			"itemsAsNote makes the transaction's note the items of its invoices (by default yes for create, and for link when the transaction has no note). " +
 			"brands teaches what a seller is called without recording (a recorded invoice's transaction takes it as its payee); " +
@@ -146,7 +151,7 @@ func (m *mcpCaller) invoices(ctx context.Context, in invoicesIn) (any, error) {
 	tx := func(t api.InvoiceTransaction) invoiceTxOut {
 		return invoiceTxOut{
 			ID: t.Id.String(), Date: t.Date.String(), Payee: t.Payee, Account: n.account(t.AccountId), Note: t.Note, Paid: t.Paid,
-			Invoices: t.Numbers,
+			Invoices: t.Numbers, Unconfirmed: t.Unconfirmed,
 		}
 	}
 
@@ -247,14 +252,17 @@ func carrierWord(c api.InvoiceCarrier) string {
 // ---------- recording (ADR-219)
 
 type invoiceRecordIn struct {
-	Number        string `json:"number" jsonschema:"the invoice's number, e.g. XY12345678"`
-	Action        string `json:"action" jsonschema:"link, create, dismiss, restore or unlink"`
-	TransactionID string `json:"transactionId,omitempty" jsonschema:"link: the transaction's id (list_invoices' suggestion or otherCandidates, or get_register)"`
-	Brand         string `json:"brand,omitempty" jsonschema:"create: the new transaction's payee (the invoice's brand when left out); link: the transaction's payee from now on (left out, it keeps its own)"`
-	Account       string `json:"account,omitempty" jsonschema:"create: the account it was paid from, by name (newTransaction's guess when left out)"`
-	Category      string `json:"category,omitempty" jsonschema:"create: the category, by path or name (newTransaction's guess when left out); needed on an on-budget account"`
-	Note          string `json:"note,omitempty" jsonschema:"create: the note, when itemsAsNote is false"`
-	ItemsAsNote   *bool  `json:"itemsAsNote,omitempty" jsonschema:"link and create: the transaction's note becomes the items of its invoices"`
+	Number        string   `json:"number" jsonschema:"the invoice's number, e.g. XY12345678"`
+	Action        string   `json:"action" jsonschema:"link, create, split, dismiss, restore or unlink"`
+	TransactionID string   `json:"transactionId,omitempty" jsonschema:"link: the transaction's id (list_invoices' suggestion or otherCandidates, or get_register)"`
+	Brand         string   `json:"brand,omitempty" jsonschema:"create and split: the payee (the invoice's brand when left out); link: the transaction's payee from now on (left out, it keeps its own)"`
+	Account       string   `json:"account,omitempty" jsonschema:"create and split: the account it was paid from, by name (newTransaction's guess when left out); link to an unconfirmed transaction: the account that paid (left out, it stays 待確認付款)"`
+	Category      string   `json:"category,omitempty" jsonschema:"create: the category, by path or name (newTransaction's guess when left out), needed on an on-budget account; split: the category of the caller's share"`
+	Note          string   `json:"note,omitempty" jsonschema:"create: the note, split: the shared expense's description, when itemsAsNote is false"`
+	ItemsAsNote   *bool    `json:"itemsAsNote,omitempty" jsonschema:"link and create: the transaction's note becomes the items of its invoices; split: the shared expense's description becomes its items"`
+	Friend        string   `json:"friend,omitempty" jsonschema:"split: the friend it is shared with, by name (give this or group)"`
+	Group         string   `json:"group,omitempty" jsonschema:"split: the group it is shared in, by name (give this or friend)"`
+	Among         []string `json:"among,omitempty" jsonschema:"split in a group: who share it equally, by name (me for the caller); every member when left out"`
 }
 
 type invoiceBrandIn struct {
@@ -333,6 +341,13 @@ func (m *mcpCaller) recordInvoices(ctx context.Context, in recordInvoicesIn) (an
 			if brand != "" {
 				a.Payee = &brand
 			}
+			if t := strings.TrimSpace(r.Account); t != "" {
+				acc, err := n.findAccount(t)
+				if err != nil {
+					return nil, err
+				}
+				a.AccountId = &acc.Id
+			}
 			// By default the items go into a note that is empty, and the
 			// brand onto a transaction without a payee.
 			for _, c := range append(inv.Candidates, derefTx(inv.Transaction)...) {
@@ -347,11 +362,29 @@ func (m *mcpCaller) recordInvoices(ctx context.Context, in recordInvoicesIn) (an
 					a.Payee = &inv.Brand
 				}
 			}
-		case api.InvoiceActionCreate:
+		case api.InvoiceActionCreate, api.InvoiceActionSplit:
 			if brand == "" {
 				brand = inv.Brand
 			}
 			a.Payee = &brand
+			if a.Action == api.InvoiceActionSplit {
+				p, err := m.party(ctx, strings.TrimSpace(r.Friend), strings.TrimSpace(r.Group))
+				if err != nil {
+					return nil, err
+				}
+				a.FriendId, a.GroupId = p.friend, p.group
+				if len(r.Among) > 0 {
+					among := []uuid.UUID{}
+					for _, name := range r.Among {
+						id, err := p.find(name)
+						if err != nil {
+							return nil, err
+						}
+						among = append(among, id)
+					}
+					a.Among = &among
+				}
+			}
 			account := inv.Guess.AccountId
 			if t := strings.TrimSpace(r.Account); t != "" {
 				acc, err := n.findAccount(t)
@@ -381,7 +414,7 @@ func (m *mcpCaller) recordInvoices(ctx context.Context, in recordInvoicesIn) (an
 			}
 		case api.InvoiceActionDismiss, api.InvoiceActionRestore, api.InvoiceActionUnlink:
 		default:
-			return nil, toolError{fmt.Sprintf("%s: an action is link, create, dismiss, restore or unlink", inv.Number)}
+			return nil, toolError{fmt.Sprintf("%s: an action is link, create, split, dismiss, restore or unlink", inv.Number)}
 		}
 		actions = append(actions, a)
 	}

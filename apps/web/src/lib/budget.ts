@@ -189,6 +189,25 @@ export async function ledgerChanged(
   ])
 }
 
+/**
+ * After shared expenses were saved from outside the splitting pages (the
+ * phone's entry, the 發票 page): friends' and groups' balances and expenses.
+ */
+export async function splittingChanged(
+  queryClient: QueryClient,
+): Promise<void> {
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: friendsQuery.queryKey }),
+    queryClient.invalidateQueries({ queryKey: groupsQuery.queryKey }),
+    queryClient.invalidateQueries({
+      queryKey: ['get', '/friends/{friendId}/expenses'],
+    }),
+    queryClient.invalidateQueries({
+      queryKey: ['get', '/groups/{groupId}/expenses'],
+    }),
+  ])
+}
+
 /** Cash and bank accounts may be tracked outside the budget; the rest are fixed (ADR-024). */
 export function onBudgetChoice(kind: AccountKind): boolean | 'choose' {
   if (kind === 'credit_card') return true

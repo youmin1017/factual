@@ -36,6 +36,7 @@ import {
   carrierWants,
   categoryChoices,
   companyTitle,
+  confirmsPayment,
   inShow,
   invoiceBatch,
   invoiceCellText,
@@ -55,6 +56,8 @@ import {
   parseShow,
   patchBrand,
   patchPart,
+  patchSplit,
+  payerChanged,
   periodText,
   pickTransaction,
   registerLink,
@@ -63,6 +66,7 @@ import {
   shortMoment,
   showLabels,
   showsParts,
+  splitChoices,
   statusText,
   statusTone,
   takeBack,
@@ -89,6 +93,7 @@ import type {
   InvoiceLine,
   InvoicePage,
   InvoiceShow,
+  SplitParty,
 } from '#/lib/invoices'
 import type { Key, Keymap } from '#/lib/keymap'
 import type { Context } from '#/lib/register'
@@ -99,7 +104,9 @@ import type { Suggestion } from '../register/cell-editor'
 // transaction it is to be on, a new one, or none; dismissed or not), its
 // brand (ADR-215) and whether its items become the note (ADR-218) wait in
 // the buffer until :w, which sends every change in one batch; standard
-// mode (ADR-155) ticks, clicks and saves as it goes. Nothing is kept in a
+// mode (ADR-155) ticks, clicks and saves as it goes. A new transaction
+// whose 分帳 names a friend or a group is a shared expense (ADR-222).
+// Nothing is kept in a
 // draft: every line comes from the server again. A period not fetched
 // lately is fetched when the grid opens (ADR-214).
 
@@ -116,6 +123,7 @@ const widths: Record<InvoiceColumn, number> = {
   transaction: 184,
   account: 104,
   category: 132,
+  split: 96,
   itemsNote: 84,
 }
 const stretch: Partial<Record<InvoiceColumn, number>> = {
@@ -185,6 +193,7 @@ const editableColumns = new Set<InvoiceColumn>([
   'transaction',
   'account',
   'category',
+  'split',
   'itemsNote',
 ])
 const transactionCol = invoiceColumns.indexOf('transaction')
@@ -198,9 +207,16 @@ function editText(line: InvoiceLine, col: InvoiceColumn, ctx: InvoiceContext) {
 /** What a save did to a line, for the message after it. */
 function savedKind(l: InvoiceLine) {
   if (l.on !== savedOn(l.base))
-    return l.on === null ? 'off' : l.on === NEW ? 'made' : 'recorded'
+    return l.on === null
+      ? 'off'
+      : l.on === NEW
+        ? l.split
+          ? 'shared'
+          : 'made'
+        : 'recorded'
   if (l.dismissed !== (l.base.status === 'dismissed'))
     return l.dismissed ? 'ignored' : 'back'
+  if (payerChanged(l)) return 'confirmed'
   return 'named'
 }
 
@@ -216,6 +232,7 @@ export function InvoiceGrid({
   page,
   ctx: base,
   payees,
+  parties,
   keymap,
   readOnly,
   reload,
@@ -230,6 +247,8 @@ export function InvoiceGrid({
   ctx: Context
   /** The budget's payees' names, offered in 品牌. */
   payees: Array<string>
+  /** The friends and groups recorded in the budget, offered in 分帳. */
+  parties: Array<SplitParty>
   keymap: Keymap
   /** A viewer: the lines are shown, nothing is changed. */
   readOnly: boolean
@@ -677,6 +696,8 @@ export function InvoiceGrid({
         : inv.items.length === 0
           ? '這張發票沒有品項'
           : '先選要記到哪筆交易，才能把品項寫進備註'
+    // The account that paid a payment still to confirm (ADR-223).
+    if (col === 'account' && confirmsPayment(line)) return null
     if (col !== 'transaction' && !canCreate(line))
       return '已記錄的發票：dd 拿掉號碼才能另外新增交易'
     return null
@@ -721,6 +742,10 @@ export function InvoiceGrid({
         return rankCell(accountChoices(ctx), edit, own, (o) => o.label)
       case 'category':
         return rankCell(categoryChoices(ctx), edit, own, (o) => o.label)
+      case 'split':
+        return rankCell(splitChoices(parties), edit, own, (o) => o.label).map(
+          (o) => ({ value: o.value, label: o.label, hint: o.hint }),
+        )
       default:
         return []
     }
@@ -762,7 +787,9 @@ export function InvoiceGrid({
           ? patchBrand(current, value)
           : column === 'account' || column === 'category'
             ? patchPart(current, column, value, ctx)
-            : current
+            : column === 'split'
+              ? patchSplit(current, value, parties)
+              : current
     if (typeof next === 'string') {
       say(next, 'error')
       return null
@@ -893,17 +920,21 @@ export function InvoiceGrid({
         sending.filter((l) => savedKind(l) === kind).length
       const recorded = count('recorded')
       const made = count('made')
+      const shared = count('shared')
       const off = count('off')
       const ignored = count('ignored')
       const back = count('back')
       const named = count('named')
+      const confirmed = count('confirmed')
       const done = [
         recorded ? `記到交易 ${recorded} 張` : '',
         made ? `新增交易 ${made} 筆` : '',
+        shared ? `新增分帳 ${shared} 筆` : '',
         off ? `拿掉號碼 ${off} 張` : '',
         ignored ? `不記錄 ${ignored} 張` : '',
         back ? `恢復 ${back} 張` : '',
         named ? `改品牌或備註 ${named} 張` : '',
+        confirmed ? `確認付款帳戶 ${confirmed} 張` : '',
         carriersSent.size ? `載具 ${carriersSent.size} 個` : '',
       ]
         .filter(Boolean)
@@ -2066,6 +2097,19 @@ function InvoiceRow({
                 )}
               </span>
             )
+          case 'split':
+            return (
+              <span
+                key={c}
+                data-col={col}
+                className={cn(
+                  cell,
+                  problem && line.on === NEW && 'text-destructive',
+                )}
+              >
+                <span className="truncate">{text(c)}</span>
+              </span>
+            )
           case 'account':
           case 'category':
             return (
@@ -2075,7 +2119,9 @@ function InvoiceRow({
                 className={cn(
                   cell,
                   guess && 'text-muted-foreground/70',
-                  problem && line.on === NEW && 'text-destructive',
+                  problem &&
+                    (line.on === NEW || confirmsPayment(line)) &&
+                    'text-destructive',
                 )}
               >
                 <span className="truncate">{text(c)}</span>

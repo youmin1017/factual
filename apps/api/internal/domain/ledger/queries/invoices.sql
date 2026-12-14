@@ -189,10 +189,13 @@ select distinct on (t.payee_id) t.payee_id::uuid as payee_id, e.account_id
 -- The budget's purchases between two days: not an opening balance or an
 -- adjustment, with a categorized entry or one on a friend's account, what
 -- they paid from the budget's own accounts and the invoices they carry.
+-- What a shared expense's transaction pays from the suspense account is
+-- what the owner paid and has not said from where (unconfirmed, ADR-223).
 select t.id, t.date, t.payee_id, coalesce(p.name, '')::text as payee, t.note,
-       sum(-e.amount) filter (where e.amount < 0 and a.kind not in ('friend', 'suspense'))::bigint as paid,
-       (array_agg(e.account_id order by e.amount) filter (where e.amount < 0 and a.kind not in ('friend', 'suspense'))
+       sum(-e.amount) filter (where e.amount < 0 and a.kind <> 'friend')::bigint as paid,
+       (array_agg(e.account_id order by e.amount) filter (where e.amount < 0 and a.kind <> 'friend')
        )[1]::uuid as account_id,
+       coalesce(bool_or(a.kind = 'suspense' and e.amount < 0), false)::boolean as unconfirmed,
        coalesce((select array_agg(ti.number order by ti.number) from transaction_invoices ti where ti.transaction_id = t.id),
                 '{}')::text[] as numbers
   from transactions t
@@ -208,14 +211,15 @@ select t.id, t.date, t.payee_id, coalesce(p.name, '')::text as payee, t.note,
                 where e2.transaction_id = t.id
                   and ((e2.category_id is not null and c.system_key is null) or a2.kind = 'friend'))
  group by t.id, p.name
-having coalesce(sum(-e.amount) filter (where e.amount < 0 and a.kind not in ('friend', 'suspense')), 0) > 0;
+having coalesce(sum(-e.amount) filter (where e.amount < 0 and a.kind <> 'friend'), 0) > 0;
 
 -- name: ListInvoiceRecorded :many
 -- The budget's transactions that carry any of the numbers, as a candidate
 -- is shown, with all the numbers each carries.
 select ti.number, t.id, t.date, t.payee_id, coalesce(p.name, '')::text as payee, t.note,
-       coalesce(sum(-e.amount) filter (where e.amount < 0 and a.kind not in ('friend', 'suspense')), 0)::bigint as paid,
+       coalesce(sum(-e.amount) filter (where e.amount < 0 and a.kind <> 'friend'), 0)::bigint as paid,
        (array_agg(e.account_id order by e.amount))[1]::uuid as account_id,
+       coalesce(bool_or(a.kind = 'suspense' and e.amount < 0), false)::boolean as unconfirmed,
        coalesce((select array_agg(x.number order by x.number) from transaction_invoices x where x.transaction_id = t.id),
                 '{}')::text[] as numbers
   from transaction_invoices ti
@@ -246,6 +250,16 @@ select id, payee_id, note, (anchor_balance is not null or is_opening)::boolean a
 insert into transaction_invoices (budget_id, number, transaction_id)
 values (sqlc.arg(budget_id), sqlc.arg(number), sqlc.arg(transaction_id))
 on conflict (budget_id, number) do update set transaction_id = excluded.transaction_id;
+
+-- name: NamePaymentAccount :execrows
+-- The account that paid a transaction still paying from the budget's
+-- suspense account (ADR-140, ADR-223): its payment moves there, as naming
+-- it in the register does.
+update entries e
+   set account_id = sqlc.arg(account_id)
+  from accounts a
+ where e.budget_id = sqlc.arg(budget_id) and e.transaction_id = sqlc.arg(transaction_id)
+   and a.id = e.account_id and a.kind = 'suspense' and e.category_id is null;
 
 -- name: UnlinkInvoiceNumber :exec
 delete from transaction_invoices where budget_id = $1 and number = $2;

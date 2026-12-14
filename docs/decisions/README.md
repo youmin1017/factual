@@ -254,5 +254,7 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 219 | The connector records invoices | [invoices](invoices.md) | current |
 | 220 | Expenses may name someone invited to a group before they answer; they read them, accepting writes them, declining leaves a placeholder | [splitting](splitting.md) | current |
 | 221 | A claim and a merge write the earlier expenses one by one; the budget page points at 待分類 and 待確認 | [splitting](splitting.md) | current |
+| 222 | An invoice can be recorded as a shared expense from the 發票 page | [invoices](invoices.md) | current |
+| 223 | An invoice finds a shared expense someone else recorded that the owner paid, and linking it says from which account | [invoices](invoices.md) | current |
 
 <!-- index:end -->

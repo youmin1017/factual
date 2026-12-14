@@ -37,6 +37,7 @@ import {
   groupsQuery,
   ledgerChanged,
   payeesQuery,
+  splittingChanged,
 } from '#/lib/budget'
 import { formatAmount } from '#/lib/money'
 import {
@@ -1029,18 +1030,7 @@ export async function afterSave(
 ): Promise<void> {
   await Promise.all([
     ledgerChanged(queryClient, budgetId),
-    ...(shared
-      ? [
-          queryClient.invalidateQueries({ queryKey: friendsQuery.queryKey }),
-          queryClient.invalidateQueries({ queryKey: groupsQuery.queryKey }),
-          queryClient.invalidateQueries({
-            queryKey: ['get', '/friends/{friendId}/expenses'],
-          }),
-          queryClient.invalidateQueries({
-            queryKey: ['get', '/groups/{groupId}/expenses'],
-          }),
-        ]
-      : []),
+    ...(shared ? [splittingChanged(queryClient)] : []),
   ])
 }
 
