@@ -55,6 +55,7 @@ import { plainWords, rebaseLines } from '#/lib/standard'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, goalKeys, goalStandard } from '../register/key-help'
+import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
 import type {
   Goal,
@@ -386,14 +387,7 @@ export function GoalGrid({
     void save(except)
   })
 
-  useEffect(() => {
-    const el = scrollRef.current
-    if (!el) return
-    const top = (cursor.row + 1) * ROW_HEIGHT
-    if (top < el.scrollTop + ROW_HEIGHT) el.scrollTop = top - ROW_HEIGHT
-    else if (top + ROW_HEIGHT > el.scrollTop + el.clientHeight)
-      el.scrollTop = top + ROW_HEIGHT - el.clientHeight
-  }, [cursor.row])
+  const scroll = useGridScroll(scrollRef, { line: cursor.row })
 
   // ---------- buffer changes
 
@@ -1167,10 +1161,6 @@ export function GoalGrid({
       pending.current = { count: '', op: '' }
       return true
     }
-    const half = Math.max(
-      1,
-      Math.floor((scrollRef.current?.clientHeight ?? 320) / ROW_HEIGHT / 2),
-    )
     const counted = { from: cursor.row, to: cursor.row + count - 1 }
 
     if (p.op) {
@@ -1222,9 +1212,21 @@ export function GoalGrid({
           moveTo(p.count ? count - 1 : rows.length - 1, cursor.col),
         )
       case '<C-d>':
-        return done(() => moveTo(cursor.row + half, cursor.col))
+        return done(() => moveTo(cursor.row + scroll.half(), cursor.col))
       case '<C-u>':
-        return done(() => moveTo(cursor.row - half, cursor.col))
+        return done(() => moveTo(cursor.row - scroll.half(), cursor.col))
+      case '<C-f>':
+      case '<PageDown>':
+        return done(() => moveTo(cursor.row + scroll.page(), cursor.col))
+      case '<C-b>':
+      case '<PageUp>':
+        return done(() => moveTo(cursor.row - scroll.page(), cursor.col))
+      case '<C-e>':
+      case '<C-y>':
+        return done(() => {
+          const to = scroll.scrollLines(k === '<C-e>' ? count : -count)
+          if (to !== null) moveTo(to, cursor.col)
+        })
       case 'g':
       case '<C-w>':
         pending.current = { count: p.count, op: k }
@@ -1467,10 +1469,7 @@ export function GoalGrid({
   /** Ordinary keys on the grid in standard mode; false leaves them to the browser. */
   function standardKey(e: React.KeyboardEvent): boolean {
     const ctrl = e.ctrlKey || e.metaKey
-    const page = Math.max(
-      1,
-      Math.floor((scrollRef.current?.clientHeight ?? 320) / ROW_HEIGHT),
-    )
+    const page = scroll.page()
     const step = (to: number) => {
       if (e.shiftKey) tickRange(tickFrom.current, to)
       else tickFrom.current = clamp(to)
@@ -1895,6 +1894,7 @@ export function GoalGrid({
               <div style={{ width: layout.width }} className="relative">
                 <div
                   role="row"
+                  data-head
                   className="sticky top-0 z-20 grid border-b border-rule bg-card text-xs text-muted-foreground"
                   style={{
                     gridTemplateColumns: layout.template,
@@ -2374,6 +2374,7 @@ function GoalLine({
       role="row"
       aria-rowindex={index + 1}
       data-row-id={row.id}
+      data-line={index}
       className={cn(
         'absolute inset-x-0 grid border-b border-rule/60 text-sm leading-normal',
         row.deleted && 'text-muted-foreground line-through',

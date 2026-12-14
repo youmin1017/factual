@@ -63,6 +63,7 @@ import { cn } from '#/lib/utils'
 import { BrandIcon, useIconSlugs } from '../brand-icon'
 import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, providerKeys, providerStandard } from '../register/key-help'
+import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
 import type { Key, Keymap } from '#/lib/keymap'
 import type {
@@ -319,6 +320,12 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
           to: clamp(Math.max(anchor, cursor.row)),
         }
       : null
+  const scroll = useGridScroll(scrollRef, {
+    line: cursor.row,
+    target: setting
+      ? `[data-line="${cursor.row}"] ~ [data-sub="${sub}"]`
+      : undefined,
+  })
 
   useEffect(() => {
     setEditorStatus({ mode, dirty, standard })
@@ -1337,6 +1344,22 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
         return done(() =>
           moveTo(p.count ? count - 1 : rows.length - 1, cursor.col),
         )
+      case '<C-d>':
+        return done(() => moveTo(cursor.row + scroll.half(), cursor.col))
+      case '<C-u>':
+        return done(() => moveTo(cursor.row - scroll.half(), cursor.col))
+      case '<C-f>':
+      case '<PageDown>':
+        return done(() => moveTo(cursor.row + scroll.page(), cursor.col))
+      case '<C-b>':
+      case '<PageUp>':
+        return done(() => moveTo(cursor.row - scroll.page(), cursor.col))
+      case '<C-e>':
+      case '<C-y>':
+        return done(() => {
+          const to = scroll.scrollLines(k === '<C-e>' ? count : -count)
+          if (to !== null) moveTo(to, cursor.col)
+        })
       case '<M-j>':
       case '<M-Down>':
         return done(() => moveLines(idsIn(range), (from) => from + count))
@@ -1600,10 +1623,7 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
   /** Ordinary keys on the grid in standard mode; false leaves them to the browser. */
   function standardKey(e: React.KeyboardEvent): boolean {
     const ctrl = e.ctrlKey || e.metaKey
-    const page = Math.max(
-      1,
-      Math.floor((scrollRef.current?.clientHeight ?? 320) / ROW_HEIGHT),
-    )
+    const page = scroll.page()
     if (ctrl) {
       switch (e.key.toLowerCase()) {
         case 'z':
@@ -2103,6 +2123,7 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
               <div style={{ width: layout.width }} className="relative">
                 <div
                   role="row"
+                  data-head
                   className="sticky top-0 z-20 grid border-b border-rule bg-card text-xs text-muted-foreground"
                   style={{
                     gridTemplateColumns: layout.template,
@@ -2559,6 +2580,7 @@ function ProviderLine({
       role="row"
       aria-rowindex={index + 1}
       data-row-id={row.id}
+      data-line={index}
       className={cn(
         'relative grid border-b border-rule/60 text-sm leading-normal',
         row.deleted && 'text-muted-foreground line-through',

@@ -84,6 +84,7 @@ import { activityQuery } from '#/lib/query'
 import { evalAmount, parseTsv, toTsv } from '#/lib/register'
 import { plainWords } from '#/lib/standard'
 import { cn } from '#/lib/utils'
+import { useGridScroll } from '../register/use-grid-scroll'
 import {
   deleteNodes,
   pasteCopy,
@@ -425,14 +426,11 @@ export function BudgetGrid({
   const settingAt =
     setting && current ? settingPlace(settingLines(current), setting.key) : null
   const subLine = settingAt?.line
-  useEffect(() => {
-    const el = scrollRef.current?.querySelector(
-      subLine === undefined
-        ? `[data-line="${row}"]`
-        : `[data-setting="${row}:${subLine}"]`,
-    )
-    el?.scrollIntoView({ block: 'nearest' })
-  }, [row, subLine])
+  const scroll = useGridScroll(scrollRef, {
+    line: row,
+    target:
+      subLine === undefined ? undefined : `[data-setting="${row}:${subLine}"]`,
+  })
 
   function say(text: string, tone: Message['tone'] = 'info') {
     setMessage({ text: standard ? plainWords(text) : text, tone })
@@ -1960,10 +1958,6 @@ export function BudgetGrid({
       // Ctrl-C and Ctrl-V are the copy and paste events' (onCopy, onPaste).
       return
     }
-    const page = Math.max(
-      1,
-      Math.floor((scrollRef.current?.clientHeight ?? 320) / ROW_HEIGHT),
-    )
     const left = () => (setting ? side(-1) : setCol(stepCol(-1)))
     const right = () => (setting ? side(1) : setCol(stepCol(1)))
     switch (k) {
@@ -1982,9 +1976,9 @@ export function BudgetGrid({
       case 'End':
         return done(() => setCol(months.length - 1))
       case 'PageDown':
-        return done(() => moveTo(row + page))
+        return done(() => moveTo(row + scroll.page()))
       case 'PageUp':
-        return done(() => moveTo(row - page))
+        return done(() => moveTo(row - scroll.page()))
       case 'Enter':
       case 'F2':
         return done(() =>
@@ -2551,10 +2545,6 @@ export function BudgetGrid({
       say('儲存中…')
       return true
     }
-    const half = Math.max(
-      1,
-      Math.floor((scrollRef.current?.clientHeight ?? 320) / ROW_HEIGHT / 2),
-    )
     /** `count` lines from the cursor down, as `3dd` and `3yy` take. */
     const counted = () => lines.slice(row, row + count)
 
@@ -2619,15 +2609,21 @@ export function BudgetGrid({
       case 'G':
         return done(() => moveTo(p.count ? count - 1 : lines.length - 1))
       case '<C-d>':
-        return done(() => moveTo(row + half))
+        return done(() => moveTo(row + scroll.half()))
       case '<C-u>':
-        return done(() => moveTo(row - half))
-      case '<PageDown>':
+        return done(() => moveTo(row - scroll.half()))
       case '<C-f>':
-        return done(() => moveTo(row + half * 2))
-      case '<PageUp>':
+      case '<PageDown>':
+        return done(() => moveTo(row + scroll.page()))
       case '<C-b>':
-        return done(() => moveTo(row - half * 2))
+      case '<PageUp>':
+        return done(() => moveTo(row - scroll.page()))
+      case '<C-e>':
+      case '<C-y>':
+        return done(() => {
+          const to = scroll.scrollLines(k === '<C-e>' ? count : -count)
+          if (to !== null) moveTo(to)
+        })
       case 'g':
       case 'z':
       case '<C-w>':
@@ -2966,7 +2962,10 @@ export function BudgetGrid({
                   gridRef.current?.focus({ preventScroll: true })
               }}
             >
-              <div className="sticky top-0 z-20 border-b border-rule bg-card text-xs text-muted-foreground">
+              <div
+                data-head
+                className="sticky top-0 z-20 border-b border-rule bg-card text-xs text-muted-foreground"
+              >
                 {several && (
                   <div
                     role="row"

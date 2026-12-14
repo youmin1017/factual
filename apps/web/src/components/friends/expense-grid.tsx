@@ -87,6 +87,7 @@ import { plainWords, rebaseLines } from '#/lib/standard'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, friendKeys, friendStandard } from '../register/key-help'
+import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
 import type { Key, Keymap } from '#/lib/keymap'
 import type { Context } from '#/lib/register'
@@ -524,14 +525,14 @@ export function ExpenseGrid({
   const cursorTop =
     topOf(cursor.row) + (subLine === null ? 0 : (subLine + 1) * ROW_HEIGHT)
 
-  useEffect(() => {
-    const el = scrollRef.current
-    if (!el) return
-    const top = cursorTop + ROW_HEIGHT
-    if (top < el.scrollTop + ROW_HEIGHT) el.scrollTop = top - ROW_HEIGHT
-    else if (top + ROW_HEIGHT > el.scrollTop + el.clientHeight)
-      el.scrollTop = top + ROW_HEIGHT - el.clientHeight
-  }, [cursorTop])
+  // The cursor's line kept in view, or the member line it is on.
+  const scroll = useGridScroll(scrollRef, {
+    line: cursor.row,
+    target:
+      subLine !== null && current
+        ? `[data-row-id="${current.id}"][data-sub="${subLine}"]`
+        : undefined,
+  })
 
   // Standard mode saves as it goes (ADR-155): a change is saved as soon as
   // no cell is being typed in (the expense being typed in, its member lines
@@ -1862,10 +1863,6 @@ export function ExpenseGrid({
       pending.current = { count: '', op: '' }
       return true
     }
-    const half = Math.max(
-      1,
-      Math.floor((scrollRef.current?.clientHeight ?? 320) / ROW_HEIGHT / 2),
-    )
     const counted = { from: cursor.row, to: cursor.row + count - 1 }
 
     if (p.op) {
@@ -1920,9 +1917,26 @@ export function ExpenseGrid({
           moveTo(p.count ? count - 1 : rows.length - 1, cursor.col),
         )
       case '<C-d>':
-        return done(() => moveTo(cursor.row + half, cursor.col))
+        return done(() => moveTo(cursor.row + scroll.half(), cursor.col))
       case '<C-u>':
-        return done(() => moveTo(cursor.row - half, cursor.col))
+        return done(() => moveTo(cursor.row - scroll.half(), cursor.col))
+      case '<C-f>':
+      case '<PageDown>':
+        return done(() => moveTo(cursor.row + scroll.page(), cursor.col))
+      case '<C-b>':
+      case '<PageUp>':
+        return done(() => moveTo(cursor.row - scroll.page(), cursor.col))
+      case '<C-e>':
+      case '<C-y>':
+        return done(() => {
+          const to = scroll.scrollLines(k === '<C-e>' ? count : -count)
+          // Onto the line itself even when it is the cursor's own: the
+          // member line it was on left the view.
+          if (to !== null) {
+            setSub(null)
+            moveTo(to, cursor.col)
+          }
+        })
       case 'g':
       case 'z':
       case '<C-w>':
@@ -2246,10 +2260,7 @@ export function ExpenseGrid({
   /** Ordinary keys on the grid in standard mode; false leaves them to the browser. */
   function standardKey(e: React.KeyboardEvent): boolean {
     const ctrl = e.ctrlKey || e.metaKey
-    const page = Math.max(
-      1,
-      Math.floor((scrollRef.current?.clientHeight ?? 320) / ROW_HEIGHT),
-    )
+    const page = scroll.page()
     /** ↑ and ↓ go through the member lines too; with Shift they tick. */
     const step = (n: number) => {
       const to = lineAfter(n)
@@ -2649,6 +2660,7 @@ export function ExpenseGrid({
               <div style={{ width: layout.width }} className="relative">
                 <div
                   role="row"
+                  data-head
                   className="sticky top-0 z-20 grid border-b border-rule bg-card text-xs text-muted-foreground"
                   style={{
                     gridTemplateColumns: layout.template,
@@ -3189,6 +3201,7 @@ function ExpenseLine({
       role="row"
       aria-rowindex={index + 1}
       data-row-id={row.id}
+      data-line={index}
       className={cn(
         'absolute inset-x-0 grid border-b border-rule/60 text-sm leading-normal',
         row.deleted && 'text-muted-foreground line-through',

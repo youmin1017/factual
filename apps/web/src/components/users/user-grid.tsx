@@ -63,6 +63,7 @@ import { BrandIcon } from '../brand-icon'
 import { CopyButton } from '../copy-button'
 import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, userKeys, userStandard } from '../register/key-help'
+import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
 import type { Key, Keymap } from '#/lib/keymap'
 import type {
@@ -352,6 +353,12 @@ export function UserGrid({
           to: clamp(Math.max(anchor, cursor.row)),
         }
       : null
+  const scroll = useGridScroll(scrollRef, {
+    line: cursor.row,
+    target: ownLine
+      ? `[data-line="${cursor.row}"] ~ [data-own="${sub}"]`
+      : undefined,
+  })
 
   useEffect(() => {
     setEditorStatus({ mode, dirty, standard })
@@ -1297,6 +1304,22 @@ export function UserGrid({
         return done(() =>
           moveTo(p.count ? count - 1 : rows.length - 1, cursor.col),
         )
+      case '<C-d>':
+        return done(() => moveTo(cursor.row + scroll.half(), cursor.col))
+      case '<C-u>':
+        return done(() => moveTo(cursor.row - scroll.half(), cursor.col))
+      case '<C-f>':
+      case '<PageDown>':
+        return done(() => moveTo(cursor.row + scroll.page(), cursor.col))
+      case '<C-b>':
+      case '<PageUp>':
+        return done(() => moveTo(cursor.row - scroll.page(), cursor.col))
+      case '<C-e>':
+      case '<C-y>':
+        return done(() => {
+          const to = scroll.scrollLines(k === '<C-e>' ? count : -count)
+          if (to !== null) moveTo(to, cursor.col)
+        })
       case 'g':
       case 'z':
       case '<C-w>':
@@ -2156,6 +2179,7 @@ export function UserGrid({
               <div style={{ width: layout.width }} className="relative">
                 <div
                   role="row"
+                  data-head
                   className="sticky top-0 z-20 grid border-b border-rule bg-card text-xs text-muted-foreground"
                   style={{
                     gridTemplateColumns: layout.template,
@@ -2517,6 +2541,7 @@ function UserLine({
       role="row"
       aria-rowindex={index + 1}
       data-row-id={row.id}
+      data-line={index}
       className={cn(
         'relative grid border-b border-rule/60 text-sm leading-normal',
         first && 'border-t border-t-rule',

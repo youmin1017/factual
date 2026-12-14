@@ -36,6 +36,7 @@ import { plainWords, rebaseLines } from '#/lib/standard'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret } from '../register/cell-editor'
 import { KeyHelp, connectorKeys, connectorStandard } from '../register/key-help'
+import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
 import type { AccessToken, TokenColumn, TokenLine } from '#/lib/connector'
 import type { Key, Keymap } from '#/lib/keymap'
@@ -157,6 +158,7 @@ export function TokenGrid({
   /** Ids revoked for good: an undo cannot bring a token back. */
   const revoked = useRef<Set<string>>(new Set())
 
+  const scroll = useGridScroll(scrollRef, { line: cursor.row })
   const states = lines.map(tokenStatus)
   const dirty = states.filter((s) => s !== 'clean').length
   const current = lines.at(cursor.row)
@@ -639,6 +641,22 @@ export function TokenGrid({
         return done(() =>
           moveTo(p.count ? count - 1 : lines.length - 1, cursor.col),
         )
+      case '<C-d>':
+        return done(() => moveTo(cursor.row + scroll.half(), cursor.col))
+      case '<C-u>':
+        return done(() => moveTo(cursor.row - scroll.half(), cursor.col))
+      case '<C-f>':
+      case '<PageDown>':
+        return done(() => moveTo(cursor.row + scroll.page(), cursor.col))
+      case '<C-b>':
+      case '<PageUp>':
+        return done(() => moveTo(cursor.row - scroll.page(), cursor.col))
+      case '<C-e>':
+      case '<C-y>':
+        return done(() => {
+          const to = scroll.scrollLines(k === '<C-e>' ? count : -count)
+          if (to !== null) moveTo(to, cursor.col)
+        })
       case 'g':
       case '<C-w>':
         pending.current = { count: p.count, op: k }
@@ -1115,6 +1133,7 @@ export function TokenGrid({
               <div style={{ width: layout.width }} className="relative">
                 <div
                   role="row"
+                  data-head
                   className="sticky top-0 z-20 grid border-b border-rule bg-card text-xs text-muted-foreground"
                   style={{
                     gridTemplateColumns: layout.template,
@@ -1368,6 +1387,7 @@ function TokenRow({
       role="row"
       aria-rowindex={index + 1}
       data-row-id={line.id}
+      data-line={index}
       className={cn(
         'absolute inset-x-0 grid border-b border-rule/60 text-sm leading-normal',
         line.deleted && 'text-muted-foreground line-through',

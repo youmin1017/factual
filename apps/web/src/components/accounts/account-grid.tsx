@@ -77,6 +77,7 @@ import { plainWords, rebaseLines } from '#/lib/standard'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, accountKeys, accountStandard } from '../register/key-help'
+import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
 import { LoanPreviewLine, LoanTermsPlaceholder } from './loan-preview-line'
 import type {
@@ -400,6 +401,14 @@ export function AccountGrid({
   const dirty = states.filter((s) => s !== 'clean').length
   const current = rows.at(cursor.row)
   const column = columns[cursor.col]
+  // The cursor's line, or the line under its account the cursor is on.
+  const scroll = useGridScroll(scrollRef, {
+    line: cursor.row,
+    target:
+      sub && current
+        ? `[data-row-id="${CSS.escape(current.id)}"][data-detail="${sub.line}"]`
+        : undefined,
+  })
   const selection: Range | null =
     mode === 'visual'
       ? {
@@ -1824,10 +1833,6 @@ export function AccountGrid({
       pending.current = { count: '', op: '' }
       return true
     }
-    const half = Math.max(
-      1,
-      Math.floor((scrollRef.current?.clientHeight ?? 320) / ROW_HEIGHT / 2),
-    )
     const counted = { from: cursor.row, to: cursor.row + count - 1 }
 
     if (p.op) {
@@ -1900,9 +1905,21 @@ export function AccountGrid({
           moveTo(p.count ? count - 1 : rows.length - 1, cursor.col),
         )
       case '<C-d>':
-        return done(() => moveTo(cursor.row + half, cursor.col))
+        return done(() => moveTo(cursor.row + scroll.half(), cursor.col))
       case '<C-u>':
-        return done(() => moveTo(cursor.row - half, cursor.col))
+        return done(() => moveTo(cursor.row - scroll.half(), cursor.col))
+      case '<C-f>':
+      case '<PageDown>':
+        return done(() => moveTo(cursor.row + scroll.page(), cursor.col))
+      case '<C-b>':
+      case '<PageUp>':
+        return done(() => moveTo(cursor.row - scroll.page(), cursor.col))
+      case '<C-e>':
+      case '<C-y>':
+        return done(() => {
+          const to = scroll.scrollLines(k === '<C-e>' ? count : -count)
+          if (to !== null) moveTo(to, cursor.col)
+        })
       // Moving accounts, as editors move lines: Alt-j down, Alt-k up.
       case '<M-j>':
       case '<M-Down>':
@@ -2202,10 +2219,6 @@ export function AccountGrid({
   /** Ordinary keys on the grid in standard mode; false leaves them to the browser. */
   function standardKey(e: React.KeyboardEvent): boolean {
     const ctrl = e.ctrlKey || e.metaKey
-    const page = Math.max(
-      1,
-      Math.floor((scrollRef.current?.clientHeight ?? 320) / ROW_HEIGHT),
-    )
     // ↑ ↓ go through the lines under an account too; with Shift they tick
     // accounts from the one ticked last.
     const step = (dir: 1 | -1) => {
@@ -2284,10 +2297,10 @@ export function AccountGrid({
         moveTo(cursor.row, columns.length - 1)
         return true
       case 'PageDown':
-        moveTo(cursor.row + page, cursor.col)
+        moveTo(cursor.row + scroll.page(), cursor.col)
         return true
       case 'PageUp':
-        moveTo(cursor.row - page, cursor.col)
+        moveTo(cursor.row - scroll.page(), cursor.col)
         return true
       case 'Enter':
       case 'F2':
@@ -2633,6 +2646,7 @@ export function AccountGrid({
               <div style={{ width: layout.width }} className="relative">
                 <div
                   role="row"
+                  data-head
                   className="sticky top-0 z-20 grid border-b border-rule bg-card text-xs text-muted-foreground"
                   style={{
                     gridTemplateColumns: layout.template,
@@ -2704,7 +2718,7 @@ export function AccountGrid({
                       index >= selection.from &&
                       index <= selection.to
                     return (
-                      <div key={row.id} className="relative" data-line={index}>
+                      <div key={row.id} className="relative">
                         {((at && !sub) || selected) && (
                           <div
                             aria-hidden
@@ -3244,6 +3258,7 @@ function AccountLine({
       role="row"
       aria-rowindex={index + 1}
       data-row-id={row.id}
+      data-line={index}
       className={cn(
         'relative grid border-b border-rule/60 text-sm leading-normal',
         row.deleted && 'text-muted-foreground line-through',

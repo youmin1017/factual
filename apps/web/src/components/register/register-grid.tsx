@@ -97,6 +97,7 @@ import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from './cell-editor'
 import { KeyHelp, registerKeys, registerStandard } from './key-help'
 import { SplitEditor } from './split-editor'
+import { useGridScroll } from './use-grid-scroll'
 import { useKeyFeed } from './use-key-feed'
 import type { CardStatements } from '#/lib/card'
 import type { Key, Keymap } from '#/lib/keymap'
@@ -651,10 +652,17 @@ export function RegisterGrid({
   })
 
   const cursorLine = (lineOf[cursor.row] ?? cursor.row) + (atDetail ? 1 : 0)
-  useEffect(() => {
-    if (lineRows.length > 0)
-      virtualizer.scrollToIndex(cursorLine, { align: 'auto' })
-  }, [cursorLine, lineRows.length, virtualizer])
+  // The cursor's line (or its detail line) shown below the heads as every
+  // grid shows it; the virtualizer only brings a line not rendered near,
+  // and moves the view so that it does not take it back.
+  const scroll = useGridScroll(scrollRef, {
+    line: cursor.row,
+    target: atDetail
+      ? `[data-detail-of="${CSS.escape(current.key)}"]`
+      : undefined,
+    scrollTo: (top) => virtualizer.scrollToOffset(top),
+    missing: () => virtualizer.scrollToIndex(cursorLine, { align: 'auto' }),
+  })
   // Leaving the row leaves its detail line.
   const currentKey = current?.key
   useEffect(() => {
@@ -2668,11 +2676,6 @@ export function RegisterGrid({
       pending.current = { count: '', op: '' }
       return true
     }
-    const half = Math.max(
-      1,
-      Math.floor((scrollRef.current?.clientHeight ?? 320) / ROW_HEIGHT / 2),
-    )
-
     // dd, 3yy: this row and the ones under it.
     const counted = { from: cursor.row, to: cursor.row + count - 1 }
 
@@ -2748,15 +2751,21 @@ export function RegisterGrid({
           moveTo(p.count ? count - 1 : rows.length - 1, cursor.col),
         )
       case '<C-d>':
-        return done(() => moveTo(cursor.row + half, cursor.col))
+        return done(() => moveTo(cursor.row + scroll.half(), cursor.col))
       case '<C-u>':
-        return done(() => moveTo(cursor.row - half, cursor.col))
-      case '<PageDown>':
+        return done(() => moveTo(cursor.row - scroll.half(), cursor.col))
       case '<C-f>':
-        return done(() => moveTo(cursor.row + half * 2, cursor.col))
-      case '<PageUp>':
+      case '<PageDown>':
+        return done(() => moveTo(cursor.row + scroll.page(), cursor.col))
       case '<C-b>':
-        return done(() => moveTo(cursor.row - half * 2, cursor.col))
+      case '<PageUp>':
+        return done(() => moveTo(cursor.row - scroll.page(), cursor.col))
+      case '<C-e>':
+      case '<C-y>':
+        return done(() => {
+          const to = scroll.scrollLines(k === '<C-e>' ? count : -count)
+          if (to !== null) moveTo(to, cursor.col)
+        })
       // The order within a day, as editors move lines (ADR-178).
       case '<M-j>':
       case '<M-Down>':
@@ -3056,10 +3065,6 @@ export function RegisterGrid({
   /** Ordinary keys on the grid in standard mode; false leaves them to the browser. */
   function standardKey(e: React.KeyboardEvent): boolean {
     const ctrl = e.ctrlKey || e.metaKey
-    const half = Math.max(
-      1,
-      Math.floor((scrollRef.current?.clientHeight ?? 320) / ROW_HEIGHT / 2),
-    )
     const step = (to: number) => {
       if (e.shiftKey) tickRange(tickFrom.current, to)
       else tickFrom.current = clamp(to)
@@ -3128,10 +3133,10 @@ export function RegisterGrid({
         moveTo(cursor.row, columns.length - 1)
         return true
       case 'PageDown':
-        moveTo(cursor.row + half * 2, cursor.col)
+        moveTo(cursor.row + scroll.page(), cursor.col)
         return true
       case 'PageUp':
-        moveTo(cursor.row - half * 2, cursor.col)
+        moveTo(cursor.row - scroll.page(), cursor.col)
         return true
       case 'Enter':
       case 'F2':
@@ -3504,6 +3509,7 @@ export function RegisterGrid({
                 {/* Header */}
                 <div
                   role="row"
+                  data-head
                   className="sticky top-0 z-20 grid border-b border-rule bg-card text-xs text-muted-foreground"
                   style={{
                     gridTemplateColumns: layout.template,
@@ -4182,6 +4188,7 @@ function RowView({
       aria-rowindex={index + 1}
       aria-selected={selected || undefined}
       data-row-id={row.key}
+      data-line={index}
       className={cn(
         'group/row absolute inset-x-0 grid border-b border-rule/60 text-sm leading-normal',
         onTick && selected && 'bg-kraft/15',

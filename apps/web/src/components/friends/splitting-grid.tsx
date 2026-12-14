@@ -117,6 +117,7 @@ import { plainWords, rebaseLines } from '#/lib/standard'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, splittingKeys, splittingStandard } from '../register/key-help'
+import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
 import type { Key, Keymap } from '#/lib/keymap'
 import type { Friend, Group } from '#/lib/split'
@@ -499,6 +500,7 @@ export function SplittingGrid({
   const lines = visibleLines(rows, shownGroups)
   const guides = memberGuides(lines)
   const current = lines.at(cursor.row)
+  const scroll = useGridScroll(scrollRef, { line: cursor.row })
   /** The row the cursor's line stands for (a member line's person). */
   const currentRow = current
     ? (rows.find((r) => r.id === rowIdOf(current.id)) ?? current)
@@ -1926,6 +1928,22 @@ export function SplittingGrid({
         return done(() =>
           moveTo(p.count ? count - 1 : lines.length - 1, cursor.col),
         )
+      case '<C-d>':
+        return done(() => moveTo(cursor.row + scroll.half(), cursor.col))
+      case '<C-u>':
+        return done(() => moveTo(cursor.row - scroll.half(), cursor.col))
+      case '<C-f>':
+      case '<PageDown>':
+        return done(() => moveTo(cursor.row + scroll.page(), cursor.col))
+      case '<C-b>':
+      case '<PageUp>':
+        return done(() => moveTo(cursor.row - scroll.page(), cursor.col))
+      case '<C-e>':
+      case '<C-y>':
+        return done(() => {
+          const to = scroll.scrollLines(k === '<C-e>' ? count : -count)
+          if (to !== null) moveTo(to, cursor.col)
+        })
       case 'g':
       case 'z':
       case '<C-w>':
@@ -2164,10 +2182,6 @@ export function SplittingGrid({
   /** Ordinary keys on the grid in standard mode; false leaves them to the browser. */
   function standardKey(e: React.KeyboardEvent): boolean {
     const ctrl = e.ctrlKey || e.metaKey
-    const page = Math.max(
-      1,
-      Math.floor((scrollRef.current?.clientHeight ?? 320) / ROW_HEIGHT),
-    )
     const step = (to: number) => {
       if (e.shiftKey) tickRange(tickFrom.current, to)
       else tickFrom.current = clamp(to)
@@ -2227,10 +2241,10 @@ export function SplittingGrid({
         moveTo(cursor.row, columns.length - 1)
         return true
       case 'PageDown':
-        moveTo(cursor.row + page, cursor.col)
+        moveTo(cursor.row + scroll.page(), cursor.col)
         return true
       case 'PageUp':
-        moveTo(cursor.row - page, cursor.col)
+        moveTo(cursor.row - scroll.page(), cursor.col)
         return true
       case 'Enter':
       case 'F2':
@@ -2661,6 +2675,7 @@ export function SplittingGrid({
               <div style={{ width: layout.width }} className="relative">
                 <div
                   role="row"
+                  data-head
                   className="sticky top-0 z-20 grid border-b border-rule bg-card text-xs text-muted-foreground"
                   style={{
                     gridTemplateColumns: layout.template,
@@ -3427,6 +3442,7 @@ function PartyLine({
       role="row"
       aria-rowindex={index + 1}
       data-row-id={row.id}
+      data-line={index}
       className={cn(
         'group/row absolute inset-x-0 grid border-b border-rule/60 text-sm leading-normal',
         first && 'border-t border-t-rule',

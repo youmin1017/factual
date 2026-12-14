@@ -34,6 +34,7 @@ import { plainWords } from '#/lib/standard'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, carrierKeys, carrierStandard } from '../register/key-help'
+import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
 import type { CarrierColumn, CarrierLine } from '#/lib/carriers'
 import type { InvoiceCarrier, InvoicePage } from '#/lib/invoices'
@@ -131,6 +132,7 @@ export function CarrierGrid({
   const [savedAt, setSavedAt] = useState<number | null>(null)
 
   const gridRef = useRef<HTMLDivElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLElement>(null)
   const history = useRef<{
     undo: Array<Array<CarrierLine>>
@@ -153,6 +155,7 @@ export function CarrierGrid({
         }
       : null
 
+  const scroll = useGridScroll(scrollRef, { line: cursor.row })
   useEffect(() => {
     setEditorStatus({ mode, dirty, standard })
   }, [mode, dirty, standard])
@@ -484,6 +487,22 @@ export function CarrierGrid({
         return done(() =>
           moveTo(p.count ? count - 1 : lines.length - 1, cursor.col),
         )
+      case '<C-d>':
+        return done(() => moveTo(cursor.row + scroll.half(), cursor.col))
+      case '<C-u>':
+        return done(() => moveTo(cursor.row - scroll.half(), cursor.col))
+      case '<C-f>':
+      case '<PageDown>':
+        return done(() => moveTo(cursor.row + scroll.page(), cursor.col))
+      case '<C-b>':
+      case '<PageUp>':
+        return done(() => moveTo(cursor.row - scroll.page(), cursor.col))
+      case '<C-e>':
+      case '<C-y>':
+        return done(() => {
+          const to = scroll.scrollLines(k === '<C-e>' ? count : -count)
+          if (to !== null) moveTo(to, cursor.col)
+        })
       case 'g':
       case '<C-w>':
         pending.current = { count: p.count, op: k }
@@ -920,12 +939,14 @@ export function CarrierGrid({
         <ContextMenu modal={false}>
           <ContextMenuTrigger asChild>
             <div
+              ref={scrollRef}
               className="min-h-0 flex-1 overflow-auto"
               onContextMenu={onContextLine}
             >
               <div style={{ width }} className="relative">
                 <div
                   role="row"
+                  data-head
                   className="sticky top-0 z-20 grid border-b border-rule bg-card text-xs text-muted-foreground"
                   style={{
                     gridTemplateColumns: template(gutter),
@@ -1003,6 +1024,7 @@ export function CarrierGrid({
                         role="row"
                         aria-rowindex={index + 1}
                         data-row-id={l.id}
+                        data-line={index}
                         className={cn(
                           'absolute inset-x-0 grid border-b border-rule/60 text-sm leading-normal',
                           isTicked && 'bg-kraft/15',

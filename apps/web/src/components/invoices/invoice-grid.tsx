@@ -85,6 +85,7 @@ import { plainWords } from '#/lib/standard'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, invoiceKeys, invoiceStandard } from '../register/key-help'
+import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
 import type {
   InvoiceCarrier,
@@ -341,6 +342,7 @@ export function InvoiceGrid({
   useEffect(() => {
     latest.current = { lines, wants }
   }, [lines, wants])
+  const scroll = useGridScroll(scrollRef, { line: cursor.row })
   // A period not fetched lately is fetched once when it is opened (ADR-214).
   useEffect(() => {
     if (fetched.current || !page.fetchDue || page.source.status !== 'ok') return
@@ -1064,6 +1066,22 @@ export function InvoiceGrid({
         return done(() =>
           moveTo(p.count ? count - 1 : visible.length - 1, cursor.col),
         )
+      case '<C-d>':
+        return done(() => moveTo(cursor.row + scroll.half(), cursor.col))
+      case '<C-u>':
+        return done(() => moveTo(cursor.row - scroll.half(), cursor.col))
+      case '<C-f>':
+      case '<PageDown>':
+        return done(() => moveTo(cursor.row + scroll.page(), cursor.col))
+      case '<C-b>':
+      case '<PageUp>':
+        return done(() => moveTo(cursor.row - scroll.page(), cursor.col))
+      case '<C-e>':
+      case '<C-y>':
+        return done(() => {
+          const to = scroll.scrollLines(k === '<C-e>' ? count : -count)
+          if (to !== null) moveTo(to, cursor.col)
+        })
       case 'g':
       case '<C-w>':
         pending.current = { count: p.count, op: k }
@@ -1650,6 +1668,7 @@ export function InvoiceGrid({
               <div style={{ width: layout.width }} className="relative">
                 <div
                   role="row"
+                  data-head
                   className="sticky top-0 z-20 grid border-b border-rule bg-card text-xs text-muted-foreground"
                   style={{
                     gridTemplateColumns: layout.template,
@@ -1916,6 +1935,7 @@ function InvoiceRow({
       role="row"
       aria-rowindex={index + 1}
       data-row-id={line.id}
+      data-line={index}
       className={cn(
         'absolute inset-x-0 grid border-b border-rule/60 text-sm leading-normal',
         line.dismissed && !changed && 'text-muted-foreground',
