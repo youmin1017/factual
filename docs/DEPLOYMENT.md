@@ -90,7 +90,7 @@ claude mcp add --transport http factual https://money.example.com/api/mcp --head
 | `FACTUAL_INVOS_MCP_URL` | 發票存摺的 MCP 伺服器，使用者的電子發票從這裡抓（ADR-210），預設 `https://mdata-mcp.invos.com.tw/invoice/mcp`；它搬家時才需要改。伺服器要能連到它 |
 | `FACTUAL_API_DOCS` | 設為 `true` 會在 `/api/docs` 提供 API 文件（Scalar，script 從 jsDelivr 載入），預設 `false`。規格本身一律在 `/api/openapi.json` |
 
-只有 Compose 用到的：`POSTGRES_PASSWORD`（只用英數字，它會放進連線網址）、`FACTUAL_LISTEN`（主機上的監聽位址，預設 `127.0.0.1:8080`）、`FACTUAL_IMAGE`（要跑的映像檔，預設 `ghcr.io/youmin1017/factual:latest`）。
+只有 Compose 用到的：`POSTGRES_PASSWORD`（只用英數字，它會放進連線網址）、`FACTUAL_LISTEN`（主機上的監聽位址，預設 `127.0.0.1:8080`）、`FACTUAL_IMAGE`（要跑的映像檔，預設 `ghcr.io/youmin1017/factual:latest`）、`FACTUAL_PULL_POLICY`（`always` 讓每次 `up` 都重新拉映像檔，給只跑 `up` 的部署工具用，見下面的 Dokploy；預設 `missing`）。
 
 ## 健康檢查
 
@@ -148,6 +148,10 @@ docker compose -f deploy/docker-compose.yml start factual
 docker compose -f deploy/docker-compose.yml pull
 docker compose -f deploy/docker-compose.yml up -d
 ```
+
+### 選用：用 Dokploy 部署
+
+不用上面的 Compose，也可以用 Dokploy 把 PostgreSQL 和 Factual 分成兩個服務，推到 `main` 時由 GitHub Actions 自動更新：見 [`DOKPLOY.md`](DOKPLOY.md)。
 
 新版啟動時會自動套用新的 migration（log 會出現 `applied migrations`）。Migration 只會往前：舊版程式不能用在已升級的資料庫上，要回到舊版就把升級前的備份還原到舊版。若想手動控制 migration，設 `FACTUAL_DB_AUTO_MIGRATE=false`，再用 goose 自行套用 `apps/api/db/migrations`。
 

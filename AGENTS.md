@@ -7,7 +7,7 @@ Current phase: Phases 2–4 are done (personal budgeting; card statements, sched
 ## Map
 - `apps/api` Go module `factual/apps/api` (echo, oapi-codegen, sqlc on pgx/v5, goose); domains in `internal/domain/<name>`, shared helpers in `internal/shared`.
 - `apps/web` TanStack Start in SPA mode (pnpm workspace member): React 19 + React Compiler, Tailwind, shadcn/ui (Radix), TanStack Query, openapi-fetch.
-- `Dockerfile` builds the one image, published by `.github/workflows/image.yml` to `ghcr.io/youmin1017/factual`; `deploy/` holds the production Compose file; `docs/DEPLOYMENT.md` documents running, backing up and upgrading it.
+- `Dockerfile` builds the one image, published by `.github/workflows/image.yml` to `ghcr.io/youmin1017/factual`; `deploy/` holds the production Compose file; `docs/DEPLOYMENT.md` documents running, backing up and upgrading it; `docs/DOKPLOY.md` deploying on Dokploy, which the workflow's `deploy` job redeploys after pushing main's image.
 - `docs/PROJECT_BRIEF.md` goal, phases, milestones and what is out of scope.
 - `docs/decisions/` the decisions (ADRs), one file per area, with an index of every ADR and whether it is still current in `README.md`. Read the relevant ones before changing the architecture or the ledger model; the bullets below point at them.
 

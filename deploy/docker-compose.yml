@@ -27,6 +27,9 @@ services:
 
   factual:
     image: ${FACTUAL_IMAGE:-ghcr.io/youmin1017/factual:latest}
+    # always: every `up` pulls the tag again (Dokploy deploys with `up`
+    # only); missing keeps an image built here usable.
+    pull_policy: ${FACTUAL_PULL_POLICY:-missing}
     restart: unless-stopped
     depends_on:
       postgres:

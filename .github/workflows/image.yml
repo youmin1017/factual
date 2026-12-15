@@ -3,6 +3,8 @@
 # (ghcr.io/<owner>/factual) from main and from version tags.
 #   main      -> :latest and :sha-<short>
 #   v1.2.3    -> :1.2.3, :1.2 and :sha-<short>
+# Once main's image is pushed, Dokploy is told to deploy it (the deploy
+# job), when its secrets are set (docs/DEPLOYMENT.md).
 name: image
 
 on:
@@ -68,3 +70,36 @@ jobs:
           build-args: VERSION=${{ steps.version.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # Main's new image, deployed on Dokploy by its API (docs/DEPLOYMENT.md):
+  # an Application whose source is the image (DOKPLOY_APPLICATION_ID), or a
+  # Compose service (DOKPLOY_COMPOSE_ID, with FACTUAL_PULL_POLICY=always so
+  # deploying pulls the new :latest). Skipped until DOKPLOY_URL,
+  # DOKPLOY_API_KEY and one of the two ids are set as repository secrets.
+  deploy:
+    needs: image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy on Dokploy
+        env:
+          DOKPLOY_URL: ${{ secrets.DOKPLOY_URL }}
+          DOKPLOY_API_KEY: ${{ secrets.DOKPLOY_API_KEY }}
+          DOKPLOY_APPLICATION_ID: ${{ secrets.DOKPLOY_APPLICATION_ID }}
+          DOKPLOY_COMPOSE_ID: ${{ secrets.DOKPLOY_COMPOSE_ID }}
+        run: |
+          if [ -n "$DOKPLOY_APPLICATION_ID" ]; then
+            endpoint=application.deploy
+            body="{\"applicationId\":\"${DOKPLOY_APPLICATION_ID}\"}"
+          elif [ -n "$DOKPLOY_COMPOSE_ID" ]; then
+            endpoint=compose.deploy
+            body="{\"composeId\":\"${DOKPLOY_COMPOSE_ID}\"}"
+          fi
+          if [ -z "$DOKPLOY_URL" ] || [ -z "$DOKPLOY_API_KEY" ] || [ -z "${endpoint:-}" ]; then
+            echo "Dokploy secrets are not set: not deploying."
+            exit 0
+          fi
+          curl --fail-with-body -sS -X POST "${DOKPLOY_URL%/}/api/${endpoint}" \
+            -H "x-api-key: ${DOKPLOY_API_KEY}" \
+            -H "Content-Type: application/json" \
+            -d "$body"
