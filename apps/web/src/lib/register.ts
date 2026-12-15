@@ -1339,6 +1339,20 @@ export function isoDate(d: Date): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
+/**
+ * The date of a line opened with `o` or `O` at `at`, from the cursor's
+ * line `near` (the register and the 分帳 grid): the cursor's date, so the
+ * entries of a day go in one after another; today when there is no line
+ * yet or the line opens above the first (`O` there, newest first).
+ */
+export function openedDate(
+  near: { date: string } | undefined,
+  at: number,
+  today: string,
+): string {
+  return at <= 0 || !near ? today : near.date
+}
+
 function isIsoDate(s: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(s) && makeDate(s) !== null
 }

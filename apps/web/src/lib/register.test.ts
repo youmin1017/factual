@@ -21,6 +21,7 @@ import {
   moveInDay,
   newRow,
   normalizeInvoice,
+  openedDate,
   openedOn,
   orderOnly,
   parseDate,
@@ -1110,6 +1111,28 @@ assert.equal(fullDate('2027-01-07'), '2027/01/07')
   // The last part is kept even when it does not fit; the cell cuts it.
   assert.equal(fitPath(path, within(3)), '…/Parking')
   assert.equal(fitPath('Parking', within(3)), 'Parking')
+}
+
+// o and O open a line on the cursor's date; today on the first line or an
+// empty list.
+{
+  const near = { date: '2026-11-03' }
+  assert.equal(openedDate(near, 1, '2026-12-15'), '2026-11-03', 'o')
+  assert.equal(
+    openedDate(near, 4, '2026-12-15'),
+    '2026-11-03',
+    'O below the top',
+  )
+  assert.equal(
+    openedDate(near, 0, '2026-12-15'),
+    '2026-12-15',
+    'O on the first line',
+  )
+  assert.equal(
+    openedDate(undefined, 0, '2026-12-15'),
+    '2026-12-15',
+    'nothing yet',
+  )
 }
 
 console.log('register: ok')

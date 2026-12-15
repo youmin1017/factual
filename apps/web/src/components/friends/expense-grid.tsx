@@ -23,6 +23,7 @@ import {
   formatDate,
   fullDate,
   isoDate,
+  openedDate,
   parseDate,
   parseTsv,
   rankCell,
@@ -117,9 +118,11 @@ import type { Suggestion } from '../register/cell-editor'
 // drafts kept locally (ADR-043).
 
 const ROW_HEIGHT = 32
-const GUTTER = 28
+// Room for the marker (or the scheduled icon) and the arrow, with a little
+// space around them (ADR-227).
+const GUTTER = 36
 /** Standard mode's gutter: a tick box beside the marker (ADR-155). */
-const STANDARD_GUTTER = 52
+const STANDARD_GUTTER = 60
 const widths: Record<SplitColumn, number> = {
   date: 72,
   payee: 128,
@@ -720,7 +723,8 @@ export function ExpenseGrid({
     if (locked()) return
     const row = newSplitRow(
       crypto.randomUUID(),
-      today,
+      // The cursor's date; today on the first line (ADR-226).
+      openedDate(rows.at(cursor.row), at, today),
       defaultAccount(),
       current?.categoryId ?? null,
       people,
@@ -2825,6 +2829,7 @@ export function ExpenseGrid({
                       index={index}
                       top={topOf(index)}
                       open={linesOpen(row)}
+                      active={index === cursor.row}
                       onToggle={() => {
                         if (!standard || leaveCell()) setOpen(row, 'toggle')
                       }}
@@ -2982,6 +2987,7 @@ function ExpenseLine({
   index,
   top,
   open,
+  active,
   onToggle,
   layout,
   state,
@@ -2999,6 +3005,8 @@ function ExpenseLine({
   top: number
   /** Its member lines are open under it. */
   open: boolean
+  /** The cursor is on it: its arrow shows without the mouse. */
+  active: boolean
   onToggle: () => void
   layout: Layout
   state: SplitRowStatus
@@ -3047,33 +3055,6 @@ function ExpenseLine({
       case 'payee':
         return (
           <span key={c} data-col={col} className={cn(cell, bad)}>
-            {/* The mouse's za: the member lines under the line. */}
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label={open ? '收合每個人的分攤' : '展開每個人的分攤'}
-              title={
-                ticked === null
-                  ? open
-                    ? '收合（za）'
-                    : '展開每個人的分攤（za）'
-                  : open
-                    ? '收合'
-                    : '展開每個人的分攤'
-              }
-              className="-ml-1 mr-1 shrink-0 text-muted-foreground hover:text-foreground"
-              onMouseDown={(e) => {
-                e.preventDefault()
-                e.stopPropagation()
-                onToggle()
-              }}
-            >
-              {open ? (
-                <ChevronDownIcon className="size-3.5" />
-              ) : (
-                <ChevronRightIcon className="size-3.5" />
-              )}
-            </button>
             <span className="truncate">{row.payee}</span>
             {changedByText(row, people) && (
               <span className="ml-2 shrink-0 text-xs text-muted-foreground">
@@ -3203,7 +3184,7 @@ function ExpenseLine({
       data-row-id={row.id}
       data-line={index}
       className={cn(
-        'absolute inset-x-0 grid border-b border-rule/60 text-sm leading-normal',
+        'group/row absolute inset-x-0 grid border-b border-rule/60 text-sm leading-normal',
         row.deleted && 'text-muted-foreground line-through',
         ticked && 'bg-kraft/15',
         ticked !== null && 'cursor-text',
@@ -3236,7 +3217,7 @@ function ExpenseLine({
               }
         }
         className={cn(
-          'flex items-center justify-center gap-1.5 font-mono text-xs',
+          'flex items-center justify-center gap-1 font-mono text-xs',
           problem || state === 'deleted' ? 'text-destructive' : 'text-kraft',
           ticked !== null && 'cursor-pointer',
         )}
@@ -3251,7 +3232,39 @@ function ExpenseLine({
             tabIndex={-1}
           />
         )}
-        {marker}
+        {/* Fixed slots, so the arrow showing under the mouse moves nothing. */}
+        <span className="flex w-3.5 shrink-0 justify-center">{marker}</span>
+        {/* The mouse's za: the member lines under the line, where the register has its arrow. */}
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={open ? '收合每個人的分攤' : '展開每個人的分攤'}
+          aria-expanded={open}
+          title={
+            ticked === null
+              ? open
+                ? '收合（za）'
+                : '展開每個人的分攤（za）'
+              : open
+                ? '收合'
+                : '展開每個人的分攤'
+          }
+          className={cn(
+            'w-3 shrink-0 text-muted-foreground hover:text-foreground',
+            !open && !active && 'invisible group-hover/row:visible',
+          )}
+          onMouseDown={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            if (e.button === 0) onToggle()
+          }}
+        >
+          {open ? (
+            <ChevronDownIcon className="size-3" />
+          ) : (
+            <ChevronRightIcon className="size-3" />
+          )}
+        </button>
       </span>
       {splitColumns.map((c, col) => content(c, col))}
     </div>

@@ -64,6 +64,7 @@ import {
   multiColumns,
   newRow,
   normalizeInvoice,
+  openedDate,
   openedOn,
   orderOnly,
   parseDate,
@@ -120,13 +121,15 @@ import type { Suggestion } from './cell-editor'
 // ---------- layout (ADR-045: fixed row height, one cursor overlay)
 
 const ROW_HEIGHT = 32
-const GUTTER = 28
+// Room for the marker (or the scheduled icon) and the arrow, with a little
+// space around them (ADR-227).
+const GUTTER = 36
 /** The width of the account picked on a transaction's detail line (ADR-167). */
 const DETAIL_WIDTH = 220
 /** The detail line's cells: the account, the instalments (ADR-171). */
 const DETAIL_WIDTHS = [DETAIL_WIDTH, 120, 120]
 /** Standard mode's gutter also holds the line's tick box. */
-const STANDARD_GUTTER = 52
+const STANDARD_GUTTER = 60
 const widths: Record<Column, number> = {
   date: 84,
   account: 168,
@@ -910,7 +913,7 @@ export function RegisterGrid({
    * is opened under, so it takes that line's date, as receipts of one day
    * are typed one after another; `O`, the menu and 新增交易 date it today.
    */
-  function openRow(at: number, below = false) {
+  function openRow(at: number) {
     const near = rows.at(cursor.row)
     // Friend, group and suspense accounts move only through shared
     // expenses (ADR-106): a new row is on one of the user's own accounts.
@@ -923,7 +926,8 @@ export function RegisterGrid({
         ? say('朋友、群組和待確認付款帳戶只隨分帳變動：到分帳頁新增', 'error')
         : say('還沒有帳戶：先到「帳戶」新增一個', 'error')
     }
-    const date = below && near ? near.date : isoDate(today)
+    // The cursor's date; today on the first line (ADR-226).
+    const date = openedDate(near, at, isoDate(today))
     const row = newRow(crypto.randomUUID(), date, accountId)
     const index = Math.max(0, Math.min(at, rows.length))
     change(rows.toSpliced(index, 0, row))
@@ -2893,7 +2897,7 @@ export function RegisterGrid({
       case 's':
         return done(() => startInsertAt(cursor.row, cursor.col, true))
       case 'o':
-        return done(() => openRow(rows.length === 0 ? 0 : cursor.row + 1, true))
+        return done(() => openRow(rows.length === 0 ? 0 : cursor.row + 1))
       case 'O':
         return done(() => openRow(cursor.row))
       case 'p':
@@ -4220,7 +4224,7 @@ function RowView({
     >
       <span
         className={cn(
-          'flex items-center justify-center gap-0.5 font-mono text-xs',
+          'flex items-center justify-center gap-1 font-mono text-xs',
           problem || status === 'deleted' ? 'text-destructive' : 'text-kraft',
         )}
         title={

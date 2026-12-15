@@ -258,5 +258,7 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 223 | An invoice finds a shared expense someone else recorded that the owner paid, and linking it says from which account | [invoices](invoices.md) | current |
 | 224 | The grids scroll through one shared layer | [editor](editor.md) | current |
 | 225 | The 收付款對象 page is a grid saved with :w | [editor](editor.md) | current |
+| 226 | A line opened with o or O takes the cursor's date, and a line's arrow sits in the gutter | [editor](editor.md) | current |
+| 227 | The gutter leaves room around its marks | [editor](editor.md) | current |
 
 <!-- index:end -->
