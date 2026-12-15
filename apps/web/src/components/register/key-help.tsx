@@ -1110,7 +1110,10 @@ export const payeeKeys: Array<KeyGroup> = [
   {
     title: '修改',
     entries: [
-      ['i a Enter', '在「名稱」改名；在「合併到」打要併入的名稱'],
+      [
+        'i a Enter',
+        '在「名稱」改名；在「類型」選人或公司（自動：照自動判斷，灰色的是猜的）；在「合併到」打要併入的名稱',
+      ],
       ['c s', '清空再輸入（清空「合併到」就不合併）'],
       [
         'dd',
@@ -1126,7 +1129,7 @@ export const payeeKeys: Array<KeyGroup> = [
     entries: [
       ['V', '開始選取（Shift-點擊也可以）'],
       ['d', '刪除選取的對象'],
-      ['c', '在「合併到」：選取的都併入同一個'],
+      ['c', '在「類型」或「合併到」：選取的都改成同一個'],
       [':', ':merge 作用在選取的對象'],
     ],
   },
@@ -1156,6 +1159,7 @@ export const payeeKeys: Array<KeyGroup> = [
 /** What the 收付款對象 page adds in standard mode. */
 export const payeeStandard: Array<Entry> = [
   ['點「名稱」', '改名'],
+  ['點「類型」', '選人或公司；灰色的是自動猜的'],
   ['點「合併到」', '選要併入的名稱：交易、排程和發票公司都移過去'],
   ['點左邊的箭頭', '展開這個名稱學到的發票公司'],
   ['Delete', '刪除勾選的對象（沒有交易的才能刪），或讓勾選的發票公司不再對應'],

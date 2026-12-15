@@ -32,17 +32,28 @@ func (h *Handlers) ListPayees(ctx context.Context, req api.ListPayeesRequestObje
 	}
 	out := make(api.ListPayees200JSONResponse, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, api.Payee{
+		p := api.Payee{
 			Id: r.ID, Name: r.Name, LastCategoryId: idPtr(r.LastCategoryID), TransactionCount: r.TransactionCount,
 			Sellers: orEmpty(of[r.ID]),
-		})
+		}
+		if r.Kind.Valid {
+			k := api.PayeeKind(r.Kind.PayeeKind)
+			p.Kind = &k
+		}
+		if r.KindGuess != "" {
+			k := api.PayeeKind(r.KindGuess)
+			p.KindGuess = &k
+		}
+		out = append(out, p)
 	}
 	return out, nil
 }
 
 // payeePlan is what a payee batch does, in this order: companies
-// forgotten, payees merged, payees deleted, payees renamed.
+// forgotten, payees merged, payees deleted, payees renamed, kinds set.
 type payeePlan struct {
+	// kinds are what payees are said to be (ADR-228); an invalid one is none.
+	kinds   map[uuid.UUID]db.NullPayeeKind
 	forgets []db.ForgetPayeeSellerParams
 	// merges are the sources merged into each target.
 	merges  map[uuid.UUID][]uuid.UUID
@@ -57,7 +68,7 @@ func planPayees(budgetID uuid.UUID, b api.PayeeBatch, names map[uuid.UUID]string
 	sellers map[uuid.UUID]map[string]bool, inUse map[uuid.UUID]bool,
 ) (payeePlan, problems) {
 	var probs problems
-	plan := payeePlan{merges: map[uuid.UUID][]uuid.UUID{}, renames: map[uuid.UUID]string{}}
+	plan := payeePlan{merges: map[uuid.UUID][]uuid.UUID{}, renames: map[uuid.UUID]string{}, kinds: map[uuid.UUID]db.NullPayeeKind{}}
 	seen := map[uuid.UUID]bool{}
 	mergedInto := map[uuid.UUID]uuid.UUID{}
 	for _, c := range b.Changes {
@@ -97,6 +108,16 @@ func planPayees(budgetID uuid.UUID, b api.PayeeBatch, names map[uuid.UUID]string
 			}
 			// A payee merged away keeps no name of its own.
 			continue
+		}
+		if c.Kind != nil {
+			switch *c.Kind {
+			case api.PayeeChangeKindPerson, api.PayeeChangeKindBusiness:
+				plan.kinds[c.Id] = db.NullPayeeKind{PayeeKind: db.PayeeKind(*c.Kind), Valid: true}
+			case api.PayeeChangeKindAuto:
+				plan.kinds[c.Id] = db.NullPayeeKind{}
+			default:
+				probs.add(c.Id, "kind", "invalid_payee_kind", "a payee is a person, a business or left to the guess")
+			}
 		}
 		if c.Name != nil {
 			name := strings.TrimSpace(*c.Name)
@@ -242,6 +263,12 @@ func (h *Handlers) SavePayees(ctx context.Context, req api.SavePayeesRequestObje
 			}
 		}
 		saved.Renamed = int32(len(plan.renames))
+		for id, kind := range plan.kinds {
+			if err := q.SetPayeeKind(ctx, db.SetPayeeKindParams{BudgetID: budgetID, ID: id, Kind: kind}); err != nil {
+				return err
+			}
+		}
+		saved.Kinds = int32(len(plan.kinds))
 		return nil
 	})
 	if err != nil {

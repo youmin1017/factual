@@ -193,6 +193,14 @@ func TestParticipantsTransactions(t *testing.T) {
 		s.PayeeName == nil || *s.PayeeName != mingUser.DisplayName {
 		t.Fatalf("my settlement = %+v", s)
 	}
+	// The other one's name on a settlement is guessed a person (ADR-228); a
+	// shop is guessed nothing.
+	if p := payees(t, admin, f.budget)[mingUser.DisplayName]; p.KindGuess == nil || *p.KindGuess != api.PayeeKindPerson || p.Kind != nil {
+		t.Fatalf("the settlement's payee = %+v", p)
+	}
+	if p := payees(t, ming, mb)["大都會車隊"]; p.KindGuess != nil {
+		t.Fatalf("a shop = %+v", p)
+	}
 	for _, e := range x.Entries {
 		if e.CategoryId != nil && (*e.CategoryId != transport || e.Amount != -400) {
 			t.Fatalf("share again = %+v", e)

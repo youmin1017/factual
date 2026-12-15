@@ -4960,6 +4960,11 @@ components:
         - all
         - onBudget
         - offBudget
+    PayeeKind:
+      type: string
+      enum:
+        - person
+        - business
     PayeeSeller:
       type: object
       required:
@@ -4977,6 +4982,8 @@ components:
       required:
         - id
         - name
+        - kind
+        - kindGuess
         - lastCategoryId
         - transactionCount
         - sellers
@@ -4986,6 +4993,19 @@ components:
           format: uuid
         name:
           type: string
+        kind:
+          description: Whether it is a person or a business, as the user said (ADR-228); null until they do.
+          allOf:
+            - $ref: '#/components/schemas/PayeeKind'
+          nullable: true
+        kindGuess:
+          description: |
+            What it is guessed to be: a person when a settlement names it or it
+            is the name of someone the budget splits with, else a business
+            when invoices taught a company for it; null when nothing says.
+          allOf:
+            - $ref: '#/components/schemas/PayeeKind'
+          nullable: true
         lastCategoryId:
           type: string
           format: uuid
@@ -5010,6 +5030,13 @@ components:
         name:
           type: string
           description: The new name (1 to 64 characters); left out to keep it.
+        kind:
+          type: string
+          enum:
+            - person
+            - business
+            - auto
+          description: What it is; auto leaves it to the guess. Left out to keep it.
         mergeInto:
           type: string
           format: uuid
@@ -5044,7 +5071,12 @@ components:
         - merged
         - deleted
         - forgotten
+        - kinds
       properties:
+        kinds:
+          type: integer
+          format: int32
+          description: How many payees were said to be a person or a business, or left to the guess.
         renamed:
           type: integer
           format: int32

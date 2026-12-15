@@ -3119,6 +3119,8 @@ export interface components {
     }
     /** @enum {string} */
     RegisterScope: 'all' | 'onBudget' | 'offBudget'
+    /** @enum {string} */
+    PayeeKind: 'person' | 'business'
     PayeeSeller: {
       /** @description The company's tax ID (統編). */
       taxId: string
@@ -3129,6 +3131,14 @@ export interface components {
       /** Format: uuid */
       id: string
       name: string
+      /** @description Whether it is a person or a business, as the user said (ADR-228); null until they do. */
+      kind: components['schemas']['PayeeKind'] | null
+      /**
+       * @description What it is guessed to be: a person when a settlement names it or it
+       *     is the name of someone the budget splits with, else a business
+       *     when invoices taught a company for it; null when nothing says.
+       */
+      kindGuess: components['schemas']['PayeeKind'] | null
       /**
        * Format: uuid
        * @description The category of the payee's most recent categorized entry, to fill in new rows.
@@ -3145,6 +3155,11 @@ export interface components {
       /** @description The new name (1 to 64 characters); left out to keep it. */
       name?: string
       /**
+       * @description What it is; auto leaves it to the guess. Left out to keep it.
+       * @enum {string}
+       */
+      kind?: 'person' | 'business' | 'auto'
+      /**
        * Format: uuid
        * @description The payee this one is merged into.
        */
@@ -3157,6 +3172,11 @@ export interface components {
       deletes: string[]
     }
     PayeeBatchSaved: {
+      /**
+       * Format: int32
+       * @description How many payees were said to be a person or a business, or left to the guess.
+       */
+      kinds: number
       /** Format: int32 */
       renamed: number
       /** Format: int32 */

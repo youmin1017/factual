@@ -104,6 +104,17 @@ func TestRenameMergeAndDeletePayees(t *testing.T) {
 		t.Fatalf("payees after a swap = %+v", swapped)
 	}
 
+	// What a payee is, as the user says; auto leaves it to the guess (ADR-228).
+	business, auto := api.PayeeChangeKindBusiness, api.PayeeChangeKindAuto
+	wantStatus(t, savePayees(admin, f.budget, []api.PayeeChange{{Id: after["全聯"].Id, Kind: &business}}), http.StatusOK)
+	if p := payees(t, admin, f.budget)["7-ELEVEN"]; p.Kind == nil || *p.Kind != api.PayeeKindBusiness {
+		t.Fatalf("after saying a business = %+v", p)
+	}
+	wantStatus(t, savePayees(admin, f.budget, []api.PayeeChange{{Id: after["全聯"].Id, Kind: &auto}}), http.StatusOK)
+	if p := payees(t, admin, f.budget)["7-ELEVEN"]; p.Kind != nil {
+		t.Fatalf("after leaving it to the guess = %+v", p)
+	}
+
 	// Only an unused payee can be deleted.
 	var lone api.TransactionInput
 	for _, tx := range register(t, admin, f.budget, f.card) {

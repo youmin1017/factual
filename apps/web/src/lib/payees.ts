@@ -11,12 +11,20 @@ import type { PayeeFacts } from './query.ts'
 
 type Payee = Schemas['Payee']
 type PayeeSeller = Schemas['PayeeSeller']
+export type PayeeKind = Schemas['PayeeKind']
 export type PayeeBatch = Schemas['PayeeBatch']
 
-export type PayeeColumn = 'name' | 'merge' | 'sellers' | 'category' | 'count'
+export type PayeeColumn =
+  | 'name'
+  | 'kind'
+  | 'merge'
+  | 'sellers'
+  | 'category'
+  | 'count'
 
 export const payeeColumns: Array<PayeeColumn> = [
   'name',
+  'kind',
   'sellers',
   'category',
   'merge',
@@ -25,6 +33,7 @@ export const payeeColumns: Array<PayeeColumn> = [
 
 export const payeeLabels: Record<PayeeColumn, string> = {
   name: '名稱',
+  kind: '類型',
   merge: '合併到',
   sellers: '發票公司',
   category: '上次分類',
@@ -40,6 +49,8 @@ export interface PayeeLine {
   base: Payee
   /** Its name as typed. */
   name: string
+  /** What it is, as the user says (ADR-228); null leaves it to the guess. */
+  kind: PayeeKind | null
   /** The payee it is merged into on :w; null for none. */
   mergeInto: string | null
   /** `dd`: deleted on :w. */
@@ -55,6 +66,7 @@ export function payeeLines(payees: Array<Payee>): Array<PayeeLine> {
     id: p.id,
     base: p,
     name: p.name,
+    kind: p.kind,
     mergeInto: null,
     deleted: false,
     forgotten: [],
@@ -64,6 +76,7 @@ export function payeeLines(payees: Array<Payee>): Array<PayeeLine> {
 export function payeeStatus(line: PayeeLine): PayeeStatus {
   if (line.deleted) return 'deleted'
   return line.name !== line.base.name ||
+    line.kind !== line.base.kind ||
     line.mergeInto !== null ||
     line.forgotten.length > 0
     ? 'changed'
@@ -126,6 +139,10 @@ export function payeeCellText(
   switch (col) {
     case 'name':
       return line.name
+    case 'kind': {
+      const kind = line.kind ?? line.base.kindGuess
+      return kind ? kindLabels[kind] : ''
+    }
     case 'merge':
       return line.mergeInto
         ? (lines.find((l) => l.id === line.mergeInto)?.name ?? '')
@@ -159,6 +176,45 @@ export function renamePayee(
   const taken = lines.find((l) => l.id !== id && stays(l) && l.name === name)
   if (taken) return `已經有「${name}」：要合併的話在「合併到」填它`
   return lines.map((l) => (l.id === id ? { ...l, name } : l))
+}
+
+/** How a kind reads in the 類型 cell. */
+export const kindLabels: Record<PayeeKind, string> = {
+  person: '人',
+  business: '公司',
+}
+
+/** What the 類型 cell offers: the kinds, and the guess. */
+export const kindChoices: Array<{ text: string; hint: string }> = [
+  { text: '人', hint: '分帳的朋友、群組成員' },
+  { text: '公司', hint: '店家、公司、機關' },
+  { text: '自動', hint: '照自動判斷' },
+]
+
+/** Whether the 類型 cell shows the guess rather than what the user said. */
+export function kindGuessed(line: PayeeLine): boolean {
+  return line.kind === null && line.base.kindGuess !== null
+}
+
+/** The 類型 typed for the lines `ids`: 人, 公司, or 自動 (or nothing) for the guess. */
+export function setKind(
+  lines: Array<PayeeLine>,
+  ids: Array<string>,
+  text: string,
+): Array<PayeeLine> | string {
+  const t = text.trim()
+  const kind: PayeeKind | null | undefined =
+    t === '' || t === '自動'
+      ? null
+      : (Object.keys(kindLabels) as Array<PayeeKind>).find(
+          (k) => kindLabels[k] === t,
+        )
+  if (kind === undefined)
+    return '類型是「人」或「公司」，清空或「自動」照自動判斷'
+  const set = new Set(ids)
+  return lines.map((l) =>
+    set.has(l.id) && l.kind !== kind ? { ...l, kind } : l,
+  )
 }
 
 /** The payee a 合併到 names: a line that stays, by its name as typed. */
@@ -200,8 +256,9 @@ export function mergeInto(
         ...l,
         mergeInto: targetId,
         deleted: false,
-        // A payee merged away keeps no name of its own.
+        // A payee merged away keeps no name or kind of its own.
         name: targetId === null ? l.name : l.base.name,
+        kind: targetId === null ? l.kind : l.base.kind,
       }
     if (targetId !== null && l.mergeInto !== null && set.has(l.mergeInto))
       return { ...l, mergeInto: targetId }
@@ -254,7 +311,13 @@ export function toggleDeleted(
       return l
     }
     changed++
-    return { ...l, deleted: true, mergeInto: null, name: l.base.name }
+    return {
+      ...l,
+      deleted: true,
+      mergeInto: null,
+      name: l.base.name,
+      kind: l.base.kind,
+    }
   })
   return { lines: next, changed, reason }
 }
@@ -296,6 +359,9 @@ export function payeeBatch(lines: Array<PayeeLine>): PayeeBatch {
         : l.name !== l.base.name
           ? { name: l.name }
           : {}),
+      ...(l.mergeInto === null && l.kind !== l.base.kind
+        ? { kind: l.kind ?? 'auto' }
+        : {}),
       ...(l.forgotten.length > 0 ? { forget: l.forgotten } : {}),
     })
   }
@@ -332,6 +398,7 @@ export const payeeProblemMessages: Record<string, string> = {
   payee_in_use: '還有交易或排程用到它：在「合併到」填另一個名稱',
   invalid_merge: '不能合併到自己',
   merge_target_gone: '要合併到的對象也被合併或刪除了，換一個留下來的',
+  invalid_payee_kind: '類型是「人」或「公司」，或照自動判斷',
 }
 
 /** What the line will do on :w, in a sentence (its marker's hover). */
@@ -341,8 +408,13 @@ export function payeeHint(line: PayeeLine, lines: Array<PayeeLine>): string {
   if (line.mergeInto) {
     const to = lines.find((l) => l.id === line.mergeInto)?.name ?? ''
     parts.push(`:w 後併入「${to}」：交易、排程和發票公司都移過去`)
-  } else if (line.name !== line.base.name)
-    parts.push(`原名「${line.base.name}」`)
+  } else {
+    if (line.name !== line.base.name) parts.push(`原名「${line.base.name}」`)
+    if (line.kind !== line.base.kind)
+      parts.push(
+        line.kind ? `標成${kindLabels[line.kind]}` : '類型改回自動判斷',
+      )
+  }
   if (line.forgotten.length > 0)
     parts.push(`${line.forgotten.length} 家公司的發票不再猜這個名稱`)
   return parts.join('；')

@@ -26,8 +26,27 @@ func (q *Queries) DeletePayees(ctx context.Context, arg DeletePayeesParams) erro
 }
 
 const listPayees = `-- name: ListPayees :many
-select p.id, p.name, lc.category_id as last_category_id,
-       (select count(*) from transactions t where t.payee_id = p.id)::int as transaction_count
+select p.id, p.name, p.kind, lc.category_id as last_category_id,
+       (select count(*) from transactions t where t.payee_id = p.id)::int as transaction_count,
+       coalesce(case
+          when exists (select 1
+                         from transactions t
+                         join shared_expenses se on se.id = t.shared_expense_id
+                        where t.payee_id = p.id and se.kind = 'settlement')
+            or exists (select 1
+                         from accounts a
+                         join users u on u.id = a.friend_user_id
+                        where a.budget_id = p.budget_id
+                          and lower(p.name) in (lower(btrim(u.display_name)), lower(btrim(a.name))))
+            or exists (select 1
+                         from accounts a
+                         join group_members gm on gm.group_id = a.group_id
+                         join users u on u.id = gm.user_id
+                        where a.budget_id = p.budget_id and lower(p.name) = lower(btrim(u.display_name)))
+          then 'person'
+          when exists (select 1 from invoice_seller_payees s where s.budget_id = p.budget_id and s.payee_id = p.id)
+          then 'business'
+        end, '')::text as kind_guess
   from payees p
   left join lateral (
         select e.category_id
@@ -43,11 +62,17 @@ select p.id, p.name, lc.category_id as last_category_id,
 type ListPayeesRow struct {
 	ID               uuid.UUID
 	Name             string
+	Kind             NullPayeeKind
 	LastCategoryID   uuid.NullUUID
 	TransactionCount int32
+	KindGuess        string
 }
 
-// Payees with the category last used for each and how often each is used.
+// Payees with the category last used for each, how often each is used,
+// the kind the user gave it and the kind guessed (ADR-228): a person when
+// a settlement names it or it is the name of someone the budget splits
+// with (a friend, a member of one of its groups), else a business when
+// invoices taught a company for it (” when nothing says).
 func (q *Queries) ListPayees(ctx context.Context, budgetID uuid.UUID) ([]ListPayeesRow, error) {
 	rows, err := q.db.Query(ctx, listPayees, budgetID)
 	if err != nil {
@@ -60,8 +85,10 @@ func (q *Queries) ListPayees(ctx context.Context, budgetID uuid.UUID) ([]ListPay
 		if err := rows.Scan(
 			&i.ID,
 			&i.Name,
+			&i.Kind,
 			&i.LastCategoryID,
 			&i.TransactionCount,
+			&i.KindGuess,
 		); err != nil {
 			return nil, err
 		}
@@ -151,5 +178,20 @@ type RenamePayeeParams struct {
 
 func (q *Queries) RenamePayee(ctx context.Context, arg RenamePayeeParams) error {
 	_, err := q.db.Exec(ctx, renamePayee, arg.Name, arg.BudgetID, arg.ID)
+	return err
+}
+
+const setPayeeKind = `-- name: SetPayeeKind :exec
+update payees set kind = $1 where budget_id = $2 and id = $3
+`
+
+type SetPayeeKindParams struct {
+	Kind     NullPayeeKind
+	BudgetID uuid.UUID
+	ID       uuid.UUID
+}
+
+func (q *Queries) SetPayeeKind(ctx context.Context, arg SetPayeeKindParams) error {
+	_, err := q.db.Exec(ctx, setPayeeKind, arg.Kind, arg.BudgetID, arg.ID)
 	return err
 }

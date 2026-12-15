@@ -545,6 +545,57 @@ func (e LoanMethod) Valid() bool {
 	return false
 }
 
+type PayeeKind string
+
+const (
+	PayeeKindPerson   PayeeKind = "person"
+	PayeeKindBusiness PayeeKind = "business"
+)
+
+func (e *PayeeKind) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = PayeeKind(s)
+	case string:
+		*e = PayeeKind(s)
+	default:
+		return fmt.Errorf("unsupported scan type for PayeeKind: %T", src)
+	}
+	return nil
+}
+
+type NullPayeeKind struct {
+	PayeeKind PayeeKind
+	Valid     bool // Valid is true if PayeeKind is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullPayeeKind) Scan(value interface{}) error {
+	if value == nil {
+		ns.PayeeKind, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.PayeeKind.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullPayeeKind) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.PayeeKind), nil
+}
+
+func (e PayeeKind) Valid() bool {
+	switch e {
+	case PayeeKindPerson,
+		PayeeKindBusiness:
+		return true
+	}
+	return false
+}
+
 type PrepayMode string
 
 const (

@@ -93,6 +93,7 @@ const messages: Record<string, string> = {
   payee_exists: '已經有同名的收付款對象；要合併請在「合併到」填它',
   payee_in_use: '還有交易或排程用到這個收付款對象；可以把它合併到別的對象',
   invalid_merge: '不能把收付款對象合併到自己',
+  invalid_payee_kind: '收付款對象的類型是人或公司，或照自動判斷',
   merge_target_gone: '要合併到的收付款對象也被合併或刪除了，換一個留下來的',
   keymap_too_long: '自訂快捷鍵太長了',
   keymap_changed:

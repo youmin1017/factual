@@ -20,6 +20,8 @@ import { movePane, windowDirection } from '#/lib/panes'
 import {
   isPayeeChanged,
   keptOf,
+  kindChoices,
+  kindGuessed,
   mergeInto,
   mergeSavedPayees,
   mergeTarget,
@@ -34,12 +36,13 @@ import {
   payeeRows,
   payeeStatus,
   renamePayee,
+  setKind,
   stays,
   toggleDeleted,
   toggleForgotten,
 } from '#/lib/payees'
 import { useStandardMode } from '#/lib/preferences'
-import { rankCell } from '#/lib/register'
+import { rank, rankCell } from '#/lib/register'
 import { plainWords } from '#/lib/standard'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
@@ -64,20 +67,23 @@ const ROW_HEIGHT = 32
 const GUTTER = 36
 const STANDARD_GUTTER = 60
 const widths: Record<PayeeColumn, number> = {
-  name: 220,
-  merge: 180,
-  sellers: 300,
-  category: 200,
-  count: 72,
+  name: 160,
+  kind: 64,
+  sellers: 180,
+  category: 240,
+  merge: 160,
+  count: 64,
 }
 const nameCol = payeeColumns.indexOf('name')
 const mergeCol = payeeColumns.indexOf('merge')
+/** The cells typed in, in their order. */
+const typed: ReadonlySet<PayeeColumn> = new Set(['name', 'kind', 'merge'])
 /** How the room past the columns' least widths is shared out. */
 const stretch: Partial<Record<PayeeColumn, number>> = {
-  name: 0.3,
-  merge: 0.2,
-  sellers: 0.35,
-  category: 0.15,
+  name: 0.15,
+  sellers: 0.15,
+  category: 0.45,
+  merge: 0.25,
 }
 
 interface Layout {
@@ -492,7 +498,7 @@ export function PayeeGrid({
       return say(
         `${row.seller.name}（統編 ${row.seller.taxId}）的發票會猜「${row.line.name}」；dd 讓它不再對應`,
       )
-    if (col !== 'name' && col !== 'merge') {
+    if (!typed.has(col)) {
       const b = row.line.base
       return say(
         col === 'sellers'
@@ -507,8 +513,13 @@ export function PayeeGrid({
     const why = locked()
     if (why) return say(why, 'error')
     if (row.line.deleted) return say('標記要刪除了：再 dd 取消', 'error')
-    if (col === 'name' && row.line.mergeInto)
-      return say('要合併掉的對象不用改名：先清空「合併到」', 'error')
+    if (col !== 'merge' && row.line.mergeInto)
+      return say(
+        col === 'name'
+          ? '要合併掉的對象不用改名：先清空「合併到」'
+          : '要合併掉的對象不用標類型：先清空「合併到」',
+        'error',
+      )
     setEdit(clear ? '' : payeeCellText(row.line, col, lines, categories))
     setBulk(false)
     setPick(0)
@@ -516,10 +527,13 @@ export function PayeeGrid({
     setMode('insert')
   }
 
-  /** `c` over a selection: one 合併到 for every payee selected. */
+  /** `c` over a selection: one 類型 or 合併到 for every payee selected. */
   function changeSelection(range: Range) {
-    if (column !== 'merge')
-      return say('名稱一次改一個；選取的可以一起改「合併到」', 'error')
+    if (column !== 'merge' && column !== 'kind')
+      return say(
+        '名稱一次改一個；選取的可以一起改「類型」或「合併到」',
+        'error',
+      )
     const why = locked()
     if (why) return say(why, 'error')
     bulkRows.current = rowsIn(range)
@@ -536,7 +550,12 @@ export function PayeeGrid({
       : ''
 
   function suggestions(): Array<Suggestion> {
-    if (mode !== 'insert' || column !== 'merge') return []
+    if (mode !== 'insert') return []
+    if (column === 'kind')
+      return rank(kindChoices, edit === own ? '' : edit, (c) => c.text).map(
+        (c) => ({ value: c.text, label: c.text, hint: c.hint }),
+      )
+    if (column !== 'merge') return []
     const exclude = new Set(
       bulk ? payeeIds(bulkRows.current) : current ? [current.line.id] : [],
     )
@@ -569,6 +588,7 @@ export function PayeeGrid({
     const ids = bulk ? payeeIds(bulkRows.current) : [current.line.id]
     let next: Array<PayeeLine> | string
     if (column === 'name') next = renamePayee(lines, current.line.id, value)
+    else if (column === 'kind') next = setKind(lines, ids, value)
     else if (value.trim() === '') next = mergeInto(lines, ids, null)
     else {
       const target = mergeTarget(lines, value)
@@ -639,6 +659,7 @@ export function PayeeGrid({
       else {
         const parts = [
           data.renamed && `改名 ${data.renamed}`,
+          data.kinds && `類型 ${data.kinds}`,
           data.merged && `合併 ${data.merged}`,
           data.deleted && `刪除 ${data.deleted}`,
           data.forgotten && `不再對應 ${data.forgotten} 家公司`,
@@ -924,16 +945,12 @@ export function PayeeGrid({
         if (commitCell(chosenText())) {
           leaveInsert()
           if (!bulk) {
-            // On to the other cell that is typed in (名稱 and 合併到).
+            // On to the next cell that is typed in (名稱, 類型, 合併到).
             const step = k === '<Tab>' ? 1 : -1
-            const to =
-              cursor.col === nameCol && step > 0
-                ? mergeCol
-                : cursor.col === mergeCol && step < 0
-                  ? nameCol
-                  : cursor.col + step
-            if (to === nameCol || to === mergeCol) startInsertAt(cursor.row, to)
-            else moveTo(cursor.row, to)
+            let to = cursor.col + step
+            while (payeeColumns[to] && !typed.has(payeeColumns[to])) to += step
+            if (payeeColumns[to]) startInsertAt(cursor.row, to)
+            else moveTo(cursor.row, cursor.col + step)
           }
         }
         return true
@@ -1114,7 +1131,7 @@ export function PayeeGrid({
     }
     if (
       [...e.key].length === 1 &&
-      (column === 'name' || column === 'merge') &&
+      typed.has(column) &&
       current?.kind === 'payee'
     ) {
       setCaretPoint(null)
@@ -1244,6 +1261,32 @@ export function PayeeGrid({
           >
             不合併{merged.length > 1 ? ` ${merged.length} 個` : ''}
           </ContextMenuItem>
+        )}
+        {ids.length > 0 && (
+          <>
+            <ContextMenuSeparator />
+            {kindChoices.map((c) => (
+              <ContextMenuItem
+                key={c.text}
+                disabled={locked() !== null}
+                onSelect={act(() => {
+                  const next = setKind(
+                    lines,
+                    ids.filter((id) =>
+                      lines.some((l) => l.id === id && stays(l)),
+                    ),
+                    c.text,
+                  )
+                  if (typeof next === 'string') say(next, 'error')
+                  else if (next.some((l, i) => l !== lines[i])) change(next)
+                })}
+              >
+                {c.text === '自動' ? '類型照自動判斷' : `標成${c.text}`}
+                {ids.length > 1 ? ` ${ids.length} 個` : ''}
+              </ContextMenuItem>
+            ))}
+            <ContextMenuSeparator />
+          </>
         )}
         {withSellers.length > 0 && (
           <ContextMenuItem
@@ -1682,14 +1725,19 @@ function PayeeRowView({
           c === 'count' && 'amount justify-end text-muted-foreground',
           (c === 'sellers' || c === 'category') && 'text-muted-foreground',
           c === 'merge' && 'text-kraft',
+          c === 'kind' && kindGuessed(l) && 'text-muted-foreground',
           bad,
         )}
         title={
-          c === 'sellers' && l.base.sellers.length > 0
-            ? l.base.sellers.map((s) => `${s.name}　統編 ${s.taxId}`).join('\n')
-            : c === 'name' && l.name !== l.base.name
-              ? `原名「${l.base.name}」`
-              : undefined
+          c === 'kind' && kindGuessed(l)
+            ? `自動判斷是${text}（${l.base.kindGuess === 'person' ? '分帳的朋友、群組成員或還款的對象' : '有學到發票公司'}）；i 可以改`
+            : c === 'sellers' && l.base.sellers.length > 0
+              ? l.base.sellers
+                  .map((s) => `${s.name}　統編 ${s.taxId}`)
+                  .join('\n')
+              : c === 'name' && l.name !== l.base.name
+                ? `原名「${l.base.name}」`
+                : undefined
         }
       >
         <span className="truncate">{text}</span>
