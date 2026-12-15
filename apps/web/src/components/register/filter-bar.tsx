@@ -25,6 +25,8 @@ export function FilterBar({
   onLeave,
   inputRef,
   className,
+  label = '篩選交易',
+  placeholder = '篩選：cat:飲食 date:thismonth payee:全聯（/）',
 }: {
   /** The query in force ('' for none). */
   text: string
@@ -41,6 +43,9 @@ export function FilterBar({
   onLeave?: () => void
   inputRef?: React.RefObject<HTMLInputElement | null>
   className?: string
+  /** What is filtered, for the field's name. */
+  label?: string
+  placeholder?: string
 }) {
   const [value, setValue] = useState(text)
   const [problem, setProblem] = useState<string | null>(null)
@@ -122,10 +127,10 @@ export function FilterBar({
           <input
             ref={input}
             value={value}
-            aria-label="篩選交易"
+            aria-label={label}
             aria-autocomplete="list"
             aria-expanded={open}
-            placeholder="篩選：cat:飲食 date:thismonth payee:全聯（/）"
+            placeholder={placeholder}
             autoComplete="off"
             spellCheck={false}
             onFocus={() => setFocused(true)}

@@ -27,14 +27,6 @@ parameters:
       type: string
       format: uuid
 
-  PayeeId:
-    name: payeeId
-    in: path
-    required: true
-    schema:
-      type: string
-      format: uuid
-
   ScheduleId:
     name: scheduleId
     in: path

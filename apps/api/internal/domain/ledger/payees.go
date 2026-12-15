@@ -2,7 +2,6 @@ package ledger
 
 import (
 	"context"
-	"net/http"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -14,8 +13,9 @@ import (
 	"factual/apps/api/internal/shared/apperr"
 )
 
-// Payees are created by name when transactions are saved (ADR-065); here
-// they are listed, renamed, merged and deleted (ADR-069).
+// Payees are created by name when transactions are saved (ADR-065); the
+// 收付款對象 page renames, merges and deletes them and forgets companies
+// learned for them (ADR-069, ADR-215), all through one batch saved with :w.
 
 func (h *Handlers) ListPayees(ctx context.Context, req api.ListPayeesRequestObject) (api.ListPayeesResponseObject, error) {
 	rows, err := h.s.q.ListPayees(ctx, req.BudgetId)
@@ -32,111 +32,220 @@ func (h *Handlers) ListPayees(ctx context.Context, req api.ListPayeesRequestObje
 	}
 	out := make(api.ListPayees200JSONResponse, 0, len(rows))
 	for _, r := range rows {
-		p := payeeOut(db.GetPayeeRow(r))
-		p.Sellers = orEmpty(of[r.ID])
-		out = append(out, p)
+		out = append(out, api.Payee{
+			Id: r.ID, Name: r.Name, LastCategoryId: idPtr(r.LastCategoryID), TransactionCount: r.TransactionCount,
+			Sellers: orEmpty(of[r.ID]),
+		})
 	}
 	return out, nil
 }
 
-// ForgetPayeeSeller forgets that a company's invoices are the payee (ADR-215).
-func (h *Handlers) ForgetPayeeSeller(ctx context.Context, req api.ForgetPayeeSellerRequestObject) (api.ForgetPayeeSellerResponseObject, error) {
-	n, err := h.s.q.ForgetPayeeSeller(ctx, db.ForgetPayeeSellerParams{BudgetID: req.BudgetId, PayeeID: req.PayeeId, SellerTaxID: req.TaxId})
-	if err != nil {
-		return nil, err
-	}
-	if n == 0 {
-		return nil, notFound("payee's company")
-	}
-	return api.ForgetPayeeSeller204Response{}, nil
+// payeePlan is what a payee batch does, in this order: companies
+// forgotten, payees merged, payees deleted, payees renamed.
+type payeePlan struct {
+	forgets []db.ForgetPayeeSellerParams
+	// merges are the sources merged into each target.
+	merges  map[uuid.UUID][]uuid.UUID
+	deletes []uuid.UUID
+	renames map[uuid.UUID]string
 }
 
-func (h *Handlers) RenamePayee(ctx context.Context, req api.RenamePayeeRequestObject) (api.RenamePayeeResponseObject, error) {
-	name := strings.TrimSpace(req.Body.Name)
-	if name == "" || utf8.RuneCountInString(name) > maxPayeeLen {
-		return nil, apperr.BadRequest("invalid_payee_name", "a payee name is 1 to 64 characters")
-	}
-	n, err := h.s.q.RenamePayee(ctx, db.RenamePayeeParams{BudgetID: req.BudgetId, ID: req.PayeeId, Name: name})
-	if err != nil {
-		if e, ok := apperr.As(apperr.FromDB(err)); ok && e.Status == http.StatusConflict {
-			return nil, apperr.New(http.StatusConflict, "payee_exists", "another payee has this name; merge them instead")
+// planPayees checks a batch against the budget's payees as they are
+// (names, the companies learned for each, which are in use) and as they
+// will be: a name is taken only by a payee that stays.
+func planPayees(budgetID uuid.UUID, b api.PayeeBatch, names map[uuid.UUID]string,
+	sellers map[uuid.UUID]map[string]bool, inUse map[uuid.UUID]bool,
+) (payeePlan, problems) {
+	var probs problems
+	plan := payeePlan{merges: map[uuid.UUID][]uuid.UUID{}, renames: map[uuid.UUID]string{}}
+	seen := map[uuid.UUID]bool{}
+	mergedInto := map[uuid.UUID]uuid.UUID{}
+	for _, c := range b.Changes {
+		if seen[c.Id] {
+			probs.add(c.Id, "", "duplicate_id", "the payee appears twice in the batch")
+			continue
 		}
-		return nil, err
+		seen[c.Id] = true
+		current, ok := names[c.Id]
+		if !ok {
+			probs.add(c.Id, "", "not_found", "payee not found")
+			continue
+		}
+		if c.Forget != nil {
+			forgotten := map[string]bool{}
+			for _, tax := range *c.Forget {
+				if forgotten[tax] {
+					continue
+				}
+				forgotten[tax] = true
+				if !sellers[c.Id][tax] {
+					probs.add(c.Id, "sellers", "not_found", "the payee has no such company")
+					continue
+				}
+				plan.forgets = append(plan.forgets, db.ForgetPayeeSellerParams{BudgetID: budgetID, PayeeID: c.Id, SellerTaxID: tax})
+			}
+		}
+		if c.MergeInto != nil {
+			target := *c.MergeInto
+			switch _, known := names[target]; {
+			case target == c.Id:
+				probs.add(c.Id, "mergeInto", "invalid_merge", "a payee cannot be merged into itself")
+			case !known:
+				probs.add(c.Id, "mergeInto", "not_found", "the payee to merge into was not found")
+			default:
+				mergedInto[c.Id] = target
+			}
+			// A payee merged away keeps no name of its own.
+			continue
+		}
+		if c.Name != nil {
+			name := strings.TrimSpace(*c.Name)
+			if name == "" || utf8.RuneCountInString(name) > maxPayeeLen {
+				probs.add(c.Id, "name", "invalid_payee_name", "a payee name is 1 to 64 characters")
+			} else if name != current {
+				plan.renames[c.Id] = name
+			}
+		}
 	}
-	if n == 0 {
-		return nil, notFound("payee")
+	gone := map[uuid.UUID]bool{}
+	for id := range mergedInto {
+		gone[id] = true
 	}
-	p, err := h.s.q.GetPayee(ctx, db.GetPayeeParams{BudgetID: req.BudgetId, ID: req.PayeeId})
-	if err != nil {
-		return nil, err
+	for _, id := range b.Deletes {
+		if seen[id] {
+			probs.add(id, "", "duplicate_id", "the payee is both changed and deleted")
+			continue
+		}
+		seen[id] = true
+		if _, ok := names[id]; !ok {
+			probs.add(id, "", "not_found", "payee not found")
+			continue
+		}
+		if inUse[id] {
+			probs.add(id, "", "payee_in_use", "transactions or schedules use this payee; merge it instead")
+			continue
+		}
+		gone[id] = true
+		plan.deletes = append(plan.deletes, id)
 	}
-	return api.RenamePayee200JSONResponse(payeeOut(p)), nil
+	for id, target := range mergedInto {
+		if gone[target] {
+			probs.add(id, "mergeInto", "merge_target_gone", "the payee to merge into is merged or deleted too")
+			continue
+		}
+		plan.merges[target] = append(plan.merges[target], id)
+	}
+
+	// Two payees that stay may not end with one name.
+	holders := map[string][]uuid.UUID{}
+	for id, name := range names {
+		if gone[id] {
+			continue
+		}
+		if n, ok := plan.renames[id]; ok {
+			name = n
+		}
+		holders[name] = append(holders[name], id)
+	}
+	for id, name := range plan.renames {
+		if !gone[id] && len(holders[name]) > 1 {
+			probs.add(id, "name", "payee_exists", "another payee has this name; merge them instead")
+		}
+	}
+	slices.SortFunc(probs, func(a, b api.BatchProblem) int { return strings.Compare(a.Id.String(), b.Id.String()) })
+	return plan, probs
 }
 
-func (h *Handlers) MergePayees(ctx context.Context, req api.MergePayeesRequestObject) (api.MergePayeesResponseObject, error) {
-	sources := slices.Clone(req.Body.SourceIds)
-	slices.SortFunc(sources, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
-	sources = slices.Compact(sources)
-	if slices.Contains(sources, req.PayeeId) {
-		return nil, apperr.BadRequest("invalid_merge", "a payee cannot be merged into itself")
+func (h *Handlers) SavePayees(ctx context.Context, req api.SavePayeesRequestObject) (api.SavePayeesResponseObject, error) {
+	budgetID := req.BudgetId
+	list, err := h.s.q.ListPayees(ctx, budgetID)
+	if err != nil {
+		return nil, err
 	}
-	all := append([]uuid.UUID{req.PayeeId}, sources...)
-	err := h.s.inTx(ctx, func(q *db.Queries) error {
-		n, err := q.CountPayees(ctx, db.CountPayeesParams{BudgetID: req.BudgetId, Ids: all})
-		if err != nil {
-			return err
+	names := make(map[uuid.UUID]string, len(list))
+	for _, p := range list {
+		names[p.ID] = p.Name
+	}
+	learned, err := h.s.q.ListPayeeSellers(ctx, budgetID)
+	if err != nil {
+		return nil, err
+	}
+	sellers := map[uuid.UUID]map[string]bool{}
+	for _, s := range learned {
+		if sellers[s.PayeeID] == nil {
+			sellers[s.PayeeID] = map[string]bool{}
 		}
-		if int(n) != len(all) {
-			return notFound("payee")
+		sellers[s.PayeeID][s.SellerTaxID] = true
+	}
+	used, err := h.s.q.PayeesInUse(ctx, db.PayeesInUseParams{BudgetID: budgetID, Ids: req.Body.Deletes})
+	if err != nil {
+		return nil, err
+	}
+	inUse := make(map[uuid.UUID]bool, len(used))
+	for _, id := range used {
+		inUse[id] = true
+	}
+
+	plan, probs := planPayees(budgetID, *req.Body, names, sellers, inUse)
+	if len(probs) > 0 {
+		return api.SavePayees422JSONResponse{Errors: probs}, nil
+	}
+
+	var saved api.PayeeBatchSaved
+	err = h.s.inTx(ctx, func(q *db.Queries) error {
+		for _, f := range plan.forgets {
+			n, err := q.ForgetPayeeSeller(ctx, f)
+			if err != nil {
+				return err
+			}
+			saved.Forgotten += int32(n)
 		}
-		target := uuid.NullUUID{UUID: req.PayeeId, Valid: true}
-		if err := q.MovePayeeTransactions(ctx, db.MovePayeeTransactionsParams{BudgetID: req.BudgetId, TargetID: target, SourceIds: sources}); err != nil {
-			return err
+		targets := make([]uuid.UUID, 0, len(plan.merges))
+		for t := range plan.merges {
+			targets = append(targets, t)
 		}
-		if err := q.MovePayeeSchedules(ctx, db.MovePayeeSchedulesParams{BudgetID: req.BudgetId, TargetID: target, SourceIds: sources}); err != nil {
-			return err
+		slices.SortFunc(targets, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+		for _, t := range targets {
+			sources := plan.merges[t]
+			target := uuid.NullUUID{UUID: t, Valid: true}
+			if err := q.MovePayeeTransactions(ctx, db.MovePayeeTransactionsParams{BudgetID: budgetID, TargetID: target, SourceIds: sources}); err != nil {
+				return err
+			}
+			if err := q.MovePayeeSchedules(ctx, db.MovePayeeSchedulesParams{BudgetID: budgetID, TargetID: target, SourceIds: sources}); err != nil {
+				return err
+			}
+			// What invoices taught about the sellers stays (ADR-211).
+			if err := q.MovePayeeSellers(ctx, db.MovePayeeSellersParams{BudgetID: budgetID, TargetID: t, SourceIds: sources}); err != nil {
+				return err
+			}
+			if err := q.DeletePayees(ctx, db.DeletePayeesParams{BudgetID: budgetID, Ids: sources}); err != nil {
+				return err
+			}
+			saved.Merged += int32(len(sources))
 		}
-		// What invoices taught about the sellers stays (ADR-211).
-		if err := q.MovePayeeSellers(ctx, db.MovePayeeSellersParams{BudgetID: req.BudgetId, TargetID: req.PayeeId, SourceIds: sources}); err != nil {
-			return err
+		if len(plan.deletes) > 0 {
+			if err := q.DeletePayees(ctx, db.DeletePayeesParams{BudgetID: budgetID, Ids: plan.deletes}); err != nil {
+				return err
+			}
+			saved.Deleted = int32(len(plan.deletes))
 		}
-		return q.DeletePayees(ctx, db.DeletePayeesParams{BudgetID: req.BudgetId, Ids: sources})
+		// Names are unique per budget: renamed payees first step aside, so
+		// two may swap names.
+		for id := range plan.renames {
+			if err := q.RenamePayee(ctx, db.RenamePayeeParams{BudgetID: budgetID, ID: id, Name: "\u2063" + id.String()}); err != nil {
+				return err
+			}
+		}
+		for id, name := range plan.renames {
+			if err := q.RenamePayee(ctx, db.RenamePayeeParams{BudgetID: budgetID, ID: id, Name: name}); err != nil {
+				return err
+			}
+		}
+		saved.Renamed = int32(len(plan.renames))
+		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, apperr.FromDB(err)
 	}
-	p, err := h.s.q.GetPayee(ctx, db.GetPayeeParams{BudgetID: req.BudgetId, ID: req.PayeeId})
-	if err != nil {
-		return nil, err
-	}
-	return api.MergePayees200JSONResponse(payeeOut(p)), nil
-}
-
-func (h *Handlers) DeletePayee(ctx context.Context, req api.DeletePayeeRequestObject) (api.DeletePayeeResponseObject, error) {
-	if _, err := h.s.q.GetPayee(ctx, db.GetPayeeParams{BudgetID: req.BudgetId, ID: req.PayeeId}); err != nil {
-		if isNoRows(err) {
-			return nil, notFound("payee")
-		}
-		return nil, err
-	}
-	used, err := h.s.q.PayeeInUse(ctx, req.PayeeId)
-	if err != nil {
-		return nil, err
-	}
-	if used {
-		return nil, apperr.New(http.StatusConflict, "payee_in_use", "transactions or schedules use this payee; merge it instead")
-	}
-	if err := h.s.q.DeletePayees(ctx, db.DeletePayeesParams{BudgetID: req.BudgetId, Ids: []uuid.UUID{req.PayeeId}}); err != nil {
-		return nil, err
-	}
-	return api.DeletePayee204Response{}, nil
-}
-
-// payeeOut is a payee; the companies learned for it are the list's
-// (ListPayees), empty elsewhere.
-func payeeOut(p db.GetPayeeRow) api.Payee {
-	return api.Payee{
-		Id: p.ID, Name: p.Name, LastCategoryId: idPtr(p.LastCategoryID), TransactionCount: p.TransactionCount,
-		Sellers: []api.PayeeSeller{},
-	}
+	return api.SavePayees200JSONResponse(saved), nil
 }

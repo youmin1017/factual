@@ -65,6 +65,7 @@ const paneNames: Record<Pane, string> = {
   connector: 'MCP',
   invoices: '發票',
   carriers: '載具',
+  payees: '收付款對象',
   main: '分帳頁和其他頁面',
 }
 

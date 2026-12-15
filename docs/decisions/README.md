@@ -102,7 +102,7 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 066 | Running balances follow time, not the screen | [editor](editor.md) | current |
 | 067 | The editor keeps Vim's names and keys | [editor](editor.md) | current |
 | 068 | Splits are lines, edited in a window under the register | [editor](editor.md) | current |
-| 069 | Payees are renamed, merged and deleted on their own page | [editor](editor.md) | current |
+| 069 | Payees are renamed, merged and deleted on their own page | [editor](editor.md) | partly superseded by [ADR-225](editor.md) |
 | 070 | Key mappings are a vimrc kept on the server | [editor](editor.md) | partly superseded by [ADR-205](editor.md) |
 | 071 | Accounts live in the sidebar, and groups of them have registers | [editor](editor.md) | partly superseded by [ADR-078](budget.md) |
 | 072 | Moving between panes is Vim's window commands, bound by the user | [editor](editor.md) | current |
@@ -247,7 +247,7 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 212 | The 發票 page | [invoices](invoices.md) | current |
 | 213 | The connector reads invoices | [invoices](invoices.md) | current |
 | 214 | Invoices are fetched a period at a time, when wanted | [invoices](invoices.md) | current |
-| 215 | A company's brands are payees, learned from every transaction with its invoice | [invoices](invoices.md) | current |
+| 215 | A company's brands are payees, learned from every transaction with its invoice | [invoices](invoices.md) | partly superseded by [ADR-225](editor.md) |
 | 216 | The carriers' list | [invoices](invoices.md) | current |
 | 217 | A transaction carries several invoices | [invoices](invoices.md) | current |
 | 218 | Items go into the note when the owner wants | [invoices](invoices.md) | current |
@@ -257,5 +257,6 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 222 | An invoice can be recorded as a shared expense from the 發票 page | [invoices](invoices.md) | current |
 | 223 | An invoice finds a shared expense someone else recorded that the owner paid, and linking it says from which account | [invoices](invoices.md) | current |
 | 224 | The grids scroll through one shared layer | [editor](editor.md) | current |
+| 225 | The 收付款對象 page is a grid saved with :w | [editor](editor.md) | current |
 
 <!-- index:end -->

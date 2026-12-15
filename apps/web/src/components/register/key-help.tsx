@@ -1094,6 +1094,74 @@ export const carrierKeys: Array<KeyGroup> = [
   },
 ]
 
+/** The 收付款對象 page (ADR-225). */
+export const payeeKeys: Array<KeyGroup> = [
+  {
+    title: '移動',
+    entries: [
+      ['j k', '下一行、上一行（方向鍵也可以）'],
+      ['h l', '左右一欄（0 到最左，$ 到最右）'],
+      ['gg G', '第一個、最後一個'],
+      ['Ctrl-d Ctrl-u', '往下、往上半頁（Ctrl-f Ctrl-b 一頁）'],
+      ['Ctrl-e Ctrl-y', '畫面往下、往上捲一行，游標留在畫面裡'],
+      ['/', '篩選：名稱、發票公司或統編，payee: 名稱，cat: 上次的分類'],
+    ],
+  },
+  {
+    title: '修改',
+    entries: [
+      ['i a Enter', '在「名稱」改名；在「合併到」打要併入的名稱'],
+      ['c s', '清空再輸入（清空「合併到」就不合併）'],
+      [
+        'dd',
+        '刪除沒有交易的對象（:w 才刪；再 dd 取消）；在發票公司那一行：這家公司的發票不再猜這個名稱',
+      ],
+      ['za zo zc', '展開、收合發票公司（zR 全部展開，zM 全部收合）'],
+      ['u Ctrl-r', '復原、重做'],
+      ['gx', '看這個對象的交易（所有帳戶）'],
+    ],
+  },
+  {
+    title: '選取多個',
+    entries: [
+      ['V', '開始選取（Shift-點擊也可以）'],
+      ['d', '刪除選取的對象'],
+      ['c', '在「合併到」：選取的都併入同一個'],
+      [':', ':merge 作用在選取的對象'],
+    ],
+  },
+  {
+    title: '輸入中',
+    entries: [
+      ['Enter Esc', '完成這一格'],
+      ['Tab Shift-Tab', '完成，到下一格、上一格'],
+      ['Ctrl-n Ctrl-p', '選建議'],
+      ['Ctrl-c', '放棄這次輸入'],
+    ],
+  },
+  {
+    title: '指令',
+    entries: [
+      [':w', '儲存：改名、合併、刪除一起存'],
+      [
+        ':merge :merge 全聯',
+        '選取的對象合併成一個：留下交易最多的那個，或留下指定的名稱',
+      ],
+      [':e!', '放棄所有未儲存的變更'],
+      [':q', '離開'],
+    ],
+  },
+]
+
+/** What the 收付款對象 page adds in standard mode. */
+export const payeeStandard: Array<Entry> = [
+  ['點「名稱」', '改名'],
+  ['點「合併到」', '選要併入的名稱：交易、排程和發票公司都移過去'],
+  ['點左邊的箭頭', '展開這個名稱學到的發票公司'],
+  ['Delete', '刪除勾選的對象（沒有交易的才能刪），或讓勾選的發票公司不再對應'],
+  ['右鍵', '合併勾選的、看交易、展開發票公司'],
+]
+
 /** What the 發票 page adds in standard mode. */
 export const invoiceStandard: Array<Entry> = [
   ['點「交易」', '從候選交易、新增交易、不記錄裡選'],
@@ -1178,6 +1246,7 @@ const paneNames: Record<Pane, string> = {
   connector: 'MCP',
   invoices: '發票',
   carriers: '載具',
+  payees: '收付款對象',
   main: '其他頁面',
 }
 

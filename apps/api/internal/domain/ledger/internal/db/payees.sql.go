@@ -11,23 +11,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const countPayees = `-- name: CountPayees :one
-select count(*)::int from payees where budget_id = $1 and id = any($2::uuid[])
-`
-
-type CountPayeesParams struct {
-	BudgetID uuid.UUID
-	Ids      []uuid.UUID
-}
-
-// How many of the ids are payees of the budget.
-func (q *Queries) CountPayees(ctx context.Context, arg CountPayeesParams) (int32, error) {
-	row := q.db.QueryRow(ctx, countPayees, arg.BudgetID, arg.Ids)
-	var column_1 int32
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const deletePayees = `-- name: DeletePayees :exec
 delete from payees where budget_id = $1 and id = any($2::uuid[])
 `
@@ -40,44 +23,6 @@ type DeletePayeesParams struct {
 func (q *Queries) DeletePayees(ctx context.Context, arg DeletePayeesParams) error {
 	_, err := q.db.Exec(ctx, deletePayees, arg.BudgetID, arg.Ids)
 	return err
-}
-
-const getPayee = `-- name: GetPayee :one
-select p.id, p.name, lc.category_id as last_category_id,
-       (select count(*) from transactions t where t.payee_id = p.id)::int as transaction_count
-  from payees p
-  left join lateral (
-        select e.category_id
-          from transactions t
-          join entries e on e.transaction_id = t.id
-         where t.payee_id = p.id and e.category_id is not null
-         order by t.date desc, t.created_at desc
-         limit 1) lc on true
- where p.budget_id = $1 and p.id = $2
-`
-
-type GetPayeeParams struct {
-	BudgetID uuid.UUID
-	ID       uuid.UUID
-}
-
-type GetPayeeRow struct {
-	ID               uuid.UUID
-	Name             string
-	LastCategoryID   uuid.NullUUID
-	TransactionCount int32
-}
-
-func (q *Queries) GetPayee(ctx context.Context, arg GetPayeeParams) (GetPayeeRow, error) {
-	row := q.db.QueryRow(ctx, getPayee, arg.BudgetID, arg.ID)
-	var i GetPayeeRow
-	err := row.Scan(
-		&i.ID,
-		&i.Name,
-		&i.LastCategoryID,
-		&i.TransactionCount,
-	)
-	return i, err
 }
 
 const listPayees = `-- name: ListPayees :many
@@ -160,19 +105,41 @@ func (q *Queries) MovePayeeTransactions(ctx context.Context, arg MovePayeeTransa
 	return err
 }
 
-const payeeInUse = `-- name: PayeeInUse :one
-select (exists (select 1 from transactions t where t.payee_id = $1::uuid)
-     or exists (select 1 from schedules s where s.payee_id = $1::uuid))::boolean as in_use
+const payeesInUse = `-- name: PayeesInUse :many
+select p.id
+  from payees p
+ where p.budget_id = $1 and p.id = any($2::uuid[])
+   and (exists (select 1 from transactions t where t.payee_id = p.id)
+     or exists (select 1 from schedules s where s.payee_id = p.id))
 `
 
-func (q *Queries) PayeeInUse(ctx context.Context, id uuid.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, payeeInUse, id)
-	var in_use bool
-	err := row.Scan(&in_use)
-	return in_use, err
+type PayeesInUseParams struct {
+	BudgetID uuid.UUID
+	Ids      []uuid.UUID
 }
 
-const renamePayee = `-- name: RenamePayee :execrows
+// Which of the payees a transaction or a schedule uses.
+func (q *Queries) PayeesInUse(ctx context.Context, arg PayeesInUseParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, payeesInUse, arg.BudgetID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const renamePayee = `-- name: RenamePayee :exec
 update payees set name = $1 where budget_id = $2 and id = $3
 `
 
@@ -182,10 +149,7 @@ type RenamePayeeParams struct {
 	ID       uuid.UUID
 }
 
-func (q *Queries) RenamePayee(ctx context.Context, arg RenamePayeeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, renamePayee, arg.Name, arg.BudgetID, arg.ID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+func (q *Queries) RenamePayee(ctx context.Context, arg RenamePayeeParams) error {
+	_, err := q.db.Exec(ctx, renamePayee, arg.Name, arg.BudgetID, arg.ID)
+	return err
 }

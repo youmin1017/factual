@@ -2,6 +2,8 @@ package server
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,7 +12,7 @@ import (
 	"factual/apps/api/internal/api"
 )
 
-// Integration tests of payee renaming, merging and deleting (ADR-069) and of
+// Integration tests of the payees batch: renaming, merging and deleting (ADR-069) and of
 // the user's preferences (ADR-070).
 
 func payees(t *testing.T, b *browser, budget api.Budget) map[string]api.Payee {
@@ -24,6 +26,17 @@ func payees(t *testing.T, b *browser, budget api.Budget) map[string]api.Payee {
 		out[p.Name] = p
 	}
 	return out
+}
+
+// savePayees posts the payees page's batch (:w).
+func savePayees(b *browser, budget api.Budget, changes []api.PayeeChange, deletes ...uuid.UUID) *httptest.ResponseRecorder {
+	if changes == nil {
+		changes = []api.PayeeChange{}
+	}
+	if deletes == nil {
+		deletes = []uuid.UUID{}
+	}
+	return b.do(http.MethodPost, budgetPath(budget, "/payees/batch"), api.PayeeBatch{Changes: changes, Deletes: deletes})
 }
 
 func TestRenameMergeAndDeletePayees(t *testing.T) {
@@ -43,33 +56,38 @@ func TestRenameMergeAndDeletePayees(t *testing.T) {
 		t.Fatalf("payee = %+v", ps["全聯"])
 	}
 
-	// Renaming onto another payee's name is refused; merging is the way.
-	path := func(p api.Payee, rest string) string { return budgetPath(f.budget, "/payees/"+p.Id.String()+rest) }
-	wantError(t, admin.do(http.MethodPut, path(ps["全聯福利中心"], ""), api.PayeeUpdate{Name: "全聯"}), http.StatusConflict, "payee_exists")
-	wantError(t, admin.do(http.MethodPut, path(ps["7-11"], ""), api.PayeeUpdate{Name: "  "}), http.StatusBadRequest, "invalid_payee_name")
-	rec := admin.do(http.MethodPut, path(ps["7-11"], ""), api.PayeeUpdate{Name: " 7-ELEVEN "})
-	wantStatus(t, rec, http.StatusOK)
-	var renamed api.Payee
-	decode(t, rec, &renamed)
-	if renamed.Name != "7-ELEVEN" || renamed.TransactionCount != 1 {
-		t.Fatalf("renamed = %+v", renamed)
+	// The page's buffer is saved in one batch (ADR-069): every problem is
+	// reported and nothing is saved.
+	str := func(s string) *string { return &s }
+	rec := savePayees(admin, f.budget, []api.PayeeChange{
+		{Id: ps["全聯福利中心"].Id, Name: str("全聯")},
+		{Id: ps["7-11"].Id, Name: str("  ")},
+	}, ps["PX Mart"].Id)
+	wantStatus(t, rec, http.StatusUnprocessableEntity)
+	var bad api.BatchErrors
+	decode(t, rec, &bad)
+	if got := problemCodes(bad); got != "invalid_payee_name payee_exists payee_in_use" {
+		t.Fatalf("problems = %s", got)
+	}
+	if after := payees(t, admin, f.budget); after["全聯福利中心"].Id != ps["全聯福利中心"].Id {
+		t.Fatalf("a refused batch changed payees: %+v", after)
 	}
 
-	wantError(t, admin.do(http.MethodPost, path(ps["全聯"], "/merge"), api.PayeeMerge{SourceIds: []uuid.UUID{ps["全聯"].Id}}),
-		http.StatusBadRequest, "invalid_merge")
-	wantError(t, admin.do(http.MethodPost, path(ps["全聯"], "/merge"), api.PayeeMerge{SourceIds: []uuid.UUID{uuid.New()}}),
-		http.StatusNotFound, "not_found")
-	rec = admin.do(http.MethodPost, path(ps["全聯"], "/merge"), api.PayeeMerge{
-		SourceIds: []uuid.UUID{ps["全聯福利中心"].Id, ps["PX Mart"].Id, ps["PX Mart"].Id},
+	// Merges, a rename onto a name merged away and a swap, in one batch.
+	rec = savePayees(admin, f.budget, []api.PayeeChange{
+		{Id: ps["全聯"].Id, MergeInto: ptr(ps["全聯福利中心"].Id)},
+		{Id: ps["PX Mart"].Id, MergeInto: ptr(ps["全聯福利中心"].Id)},
+		{Id: ps["全聯福利中心"].Id, Name: str("全聯")},
+		{Id: ps["7-11"].Id, Name: str(" 7-ELEVEN ")},
 	})
 	wantStatus(t, rec, http.StatusOK)
-	var merged api.Payee
-	decode(t, rec, &merged)
-	if merged.TransactionCount != 3 {
-		t.Fatalf("merged = %+v", merged)
+	var saved api.PayeeBatchSaved
+	decode(t, rec, &saved)
+	if saved.Merged != 2 || saved.Renamed != 2 {
+		t.Fatalf("saved = %+v", saved)
 	}
 	after := payees(t, admin, f.budget)
-	if len(after) != 2 {
+	if len(after) != 2 || after["全聯"].TransactionCount != 3 || after["全聯"].Id != ps["全聯福利中心"].Id {
 		t.Fatalf("payees after merge = %+v", after)
 	}
 	for _, tx := range register(t, admin, f.budget, f.card) {
@@ -77,18 +95,29 @@ func TestRenameMergeAndDeletePayees(t *testing.T) {
 			t.Fatalf("transaction kept payee %q", *tx.PayeeName)
 		}
 	}
+	rec = savePayees(admin, f.budget, []api.PayeeChange{
+		{Id: after["全聯"].Id, Name: str("7-ELEVEN")},
+		{Id: after["7-ELEVEN"].Id, Name: str("全聯")},
+	})
+	wantStatus(t, rec, http.StatusOK)
+	if swapped := payees(t, admin, f.budget); swapped["全聯"].Id != after["7-ELEVEN"].Id {
+		t.Fatalf("payees after a swap = %+v", swapped)
+	}
 
 	// Only an unused payee can be deleted.
-	wantError(t, admin.do(http.MethodDelete, path(after["全聯"], ""), nil), http.StatusConflict, "payee_in_use")
 	var lone api.TransactionInput
 	for _, tx := range register(t, admin, f.budget, f.card) {
-		if tx.PayeeName != nil && *tx.PayeeName == "7-ELEVEN" {
+		if tx.PayeeName != nil && *tx.PayeeName == "全聯" {
 			lone.Id = tx.Id
 		}
 	}
 	wantStatus(t, save(admin, f.budget, nil, lone.Id), http.StatusOK)
-	wantStatus(t, admin.do(http.MethodDelete, path(after["7-ELEVEN"], ""), nil), http.StatusNoContent)
-	wantError(t, admin.do(http.MethodDelete, path(after["7-ELEVEN"], ""), nil), http.StatusNotFound, "not_found")
+	wantStatus(t, savePayees(admin, f.budget, nil, after["7-ELEVEN"].Id), http.StatusOK)
+	rec = savePayees(admin, f.budget, nil, after["7-ELEVEN"].Id)
+	decode(t, rec, &bad)
+	if got := problemCodes(bad); got != "not_found" {
+		t.Fatalf("deleting again: %s", got)
+	}
 
 	// Viewers can read payees but not change them.
 	hs.addUser("ming", "ming-password")
@@ -99,7 +128,17 @@ func TestRenameMergeAndDeletePayees(t *testing.T) {
 		t.Fatal(err)
 	}
 	payees(t, ming, f.budget)
-	wantError(t, ming.do(http.MethodPut, path(after["全聯"], ""), api.PayeeUpdate{Name: "x"}), http.StatusForbidden, "forbidden")
+	wantError(t, savePayees(ming, f.budget, []api.PayeeChange{{Id: after["全聯"].Id, Name: str("x")}}), http.StatusForbidden, "forbidden")
+}
+
+// problemCodes are a batch's problem codes, sorted, separated by spaces.
+func problemCodes(e api.BatchErrors) string {
+	codes := make([]string, 0, len(e.Errors))
+	for _, p := range e.Errors {
+		codes = append(codes, p.Code)
+	}
+	slices.Sort(codes)
+	return strings.Join(codes, " ")
 }
 
 func TestPreferences(t *testing.T) {

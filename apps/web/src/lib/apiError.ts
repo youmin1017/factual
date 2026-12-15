@@ -90,9 +90,10 @@ const messages: Record<string, string> = {
   system_category: '這是系統類別，不能修改',
   category_in_use: '類別底下還有子類別，或已有交易、預算；可以改為封存',
   invalid_payee_name: '收付款對象的名稱是 1 到 64 個字',
-  payee_exists: '已經有同名的收付款對象；要合併請用「合併」',
+  payee_exists: '已經有同名的收付款對象；要合併請在「合併到」填它',
   payee_in_use: '還有交易或排程用到這個收付款對象；可以把它合併到別的對象',
   invalid_merge: '不能把收付款對象合併到自己',
+  merge_target_gone: '要合併到的收付款對象也被合併或刪除了，換一個留下來的',
   keymap_too_long: '自訂快捷鍵太長了',
   keymap_changed:
     '自訂快捷鍵在別處改過了（例如透過 Claude）。按「捨棄修改」看新的版本，或再按一次儲存，用你的版本取代',

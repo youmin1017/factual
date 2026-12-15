@@ -500,6 +500,68 @@ export function matcher(query: Query, ctx: QueryContext): Matcher {
   return { transaction, entry, empty: query.terms.length === 0 }
 }
 
+/** What a payee is found by on the 收付款對象 page. */
+export interface PayeeFacts {
+  name: string
+  /** The companies learned for it (ADR-215). */
+  sellers: Array<{ taxId: string; name: string }>
+  lastCategoryId: string | null
+}
+
+/** The fields a payee is filtered by; free words are its name or a company's. */
+const PAYEE_FIELDS: ReadonlySet<Field> = new Set(['text', 'payee', 'cat'])
+
+/**
+ * A query read against payees (the 收付款對象 page's `/`): free words are
+ * found in the name, a company's name or the start of its tax ID, `payee:`
+ * in the name, `cat:` the category it was last recorded in. Words of one
+ * field are alternatives, free words must all be found, as for
+ * transactions.
+ */
+export function payeeMatcher(
+  query: Query,
+  categories: QueryContext['categories'],
+): ((p: PayeeFacts) => boolean) | { error: string } {
+  const other = query.terms.find((t) => !PAYEE_FIELDS.has(t.field))
+  if (other)
+    return {
+      error: `收付款對象只能用文字、payee: 和 cat: 篩選（${other.field}: 不行）`,
+    }
+  const catSets = new Map<Term, Set<string>>()
+  for (const t of query.terms)
+    if (t.field === 'cat') catSets.set(t, categoriesNamed(t.value, categories))
+  const has = (text: string, v: string) => lower(text).includes(lower(v))
+  const holds = (t: Term, p: PayeeFacts): boolean => {
+    switch (t.field) {
+      case 'payee':
+        return has(p.name, t.value)
+      case 'cat':
+        return (
+          p.lastCategoryId !== null && !!catSets.get(t)?.has(p.lastCategoryId)
+        )
+      default:
+        return (
+          has(p.name, t.value) ||
+          p.sellers.some(
+            (s) =>
+              has(s.name, t.value) ||
+              (/^\d+$/.test(t.value) && s.taxId.startsWith(t.value)),
+          )
+        )
+    }
+  }
+  return (p) =>
+    (['text', 'payee', 'cat'] as const).every((f) => {
+      const yes = query.terms.filter((t) => t.field === f && !t.negate)
+      const no = query.terms.filter((t) => t.field === f && t.negate)
+      const ok =
+        f === 'text'
+          ? yes.every((t) => holds(t, p))
+          : yes.length === 0 || yes.some((t) => holds(t, p))
+      return ok && !no.some((t) => holds(t, p))
+    })
+}
+
 /**
  * What the transactions in the query add up to on the accounts shown:
  * their entries there that the query counts (a category's spending with
@@ -539,6 +601,8 @@ export function activityQuery(
 
 /** What the filter bar completes values from: the budget's own names. */
 export interface QuerySources {
+  /** The fields offered; every field when left out. */
+  fields?: Array<Exclude<Field, 'text'>>
   /** Category paths, `飲食/外食`. */
   categories: Array<string>
   labels: Array<string>
@@ -732,7 +796,10 @@ export function queryCompletions(
   if (m && field) return at(valuesOf(field, m[2].replaceAll('"', '')))
 
   // No field yet: the fields its start names, then the names it matches.
-  const fields = (Object.keys(FIELD_NAMES) as Array<Exclude<Field, 'text'>>)
+  const offered =
+    sources.fields ??
+    (Object.keys(FIELD_NAMES) as Array<Exclude<Field, 'text'>>)
+  const fields = offered
     .filter((f) => word === '' || f.startsWith(lower(word)))
     .map((f) => ({
       word: `${f}:`,
@@ -743,8 +810,8 @@ export function queryCompletions(
   const names =
     word === ''
       ? []
-      : (['cat', 'payee', 'acct', 'label'] as const).flatMap((f) =>
-          valuesOf(f, word),
-        )
+      : (['cat', 'payee', 'acct', 'label'] as const)
+          .filter((f) => offered.includes(f))
+          .flatMap((f) => valuesOf(f, word))
   return at([...fields, ...names])
 }

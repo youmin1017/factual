@@ -399,8 +399,7 @@ func TestInvoiceMatchingAndBatch(t *testing.T) {
 		{Id: uuid.New(), Date: day(1), Payee: "大大", Entries: []api.EntryInput{entry(f.bank.Id, &f.food.Id, -1)}},
 	}), http.StatusOK)
 	ps := payees(t, admin, f.budget)
-	wantStatus(t, admin.do(http.MethodPost, budgetPath(f.budget, "/payees/"+ps["大大"].Id.String()+"/merge"),
-		api.PayeeMerge{SourceIds: []uuid.UUID{ps["大大超市"].Id}}), http.StatusOK)
+	wantStatus(t, savePayees(admin, f.budget, []api.PayeeChange{{Id: ps["大大超市"].Id, MergeInto: ptr(ps["大大"].Id)}}), http.StatusOK)
 	if g := byNumber(t, invoicePage(t, admin, f.budget, "11512"))["AB00000006"].Guess; g.Payee != "大大" {
 		t.Errorf("after merging: %+v", g)
 	}
@@ -528,11 +527,12 @@ func TestInvoiceFollowups(t *testing.T) {
 	// A company wrongly learned is forgotten on the payees' page; merging
 	// keeps the others.
 	ps := payees(t, admin, f.budget)
-	wantStatus(t, admin.do(http.MethodDelete, budgetPath(f.budget, "/payees/"+ps["果汁吧"].Id.String()+"/sellers/"+juice), nil), http.StatusNoContent)
-	wantError(t, admin.do(http.MethodDelete, budgetPath(f.budget, "/payees/"+ps["果汁吧"].Id.String()+"/sellers/"+juice), nil),
-		http.StatusNotFound, "not_found")
-	wantStatus(t, admin.do(http.MethodPost, budgetPath(f.budget, "/payees/"+ps["果果迪"].Id.String()+"/merge"),
-		api.PayeeMerge{SourceIds: []uuid.UUID{ps["果果迪 信義店"].Id}}), http.StatusOK)
+	forget := []api.PayeeChange{{Id: ps["果汁吧"].Id, Forget: &[]string{juice}}}
+	wantStatus(t, savePayees(admin, f.budget, forget), http.StatusOK)
+	if p := wantProblems(t, savePayees(admin, f.budget, forget))[ps["果汁吧"].Id]; p.Code != "not_found" || p.Field != "sellers" {
+		t.Errorf("forgetting again: %+v", p)
+	}
+	wantStatus(t, savePayees(admin, f.budget, []api.PayeeChange{{Id: ps["果果迪 信義店"].Id, MergeInto: ptr(ps["果果迪"].Id)}}), http.StatusOK)
 	if p := payees(t, admin, f.budget)["果果迪"]; len(p.Sellers) != 1 || p.Sellers[0].TaxId != juice {
 		t.Fatalf("after merging: %+v", p.Sellers)
 	}

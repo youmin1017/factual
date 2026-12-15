@@ -1070,70 +1070,30 @@ export interface paths {
     patch?: never
     trace?: never
   }
-  '/budgets/{budgetId}/payees/{payeeId}': {
+  '/budgets/{budgetId}/payees/batch': {
     parameters: {
       query?: never
       header?: never
       path: {
         budgetId: components['parameters']['BudgetId']
-        payeeId: components['parameters']['PayeeId']
-      }
-      cookie?: never
-    }
-    get?: never
-    /**
-     * Rename a payee
-     * @description Answers 409 `payee_exists` when another payee has the name; merge them instead.
-     */
-    put: operations['renamePayee']
-    post?: never
-    /** Delete a payee no transaction or schedule uses */
-    delete: operations['deletePayee']
-    options?: never
-    head?: never
-    patch?: never
-    trace?: never
-  }
-  '/budgets/{budgetId}/payees/{payeeId}/merge': {
-    parameters: {
-      query?: never
-      header?: never
-      path: {
-        budgetId: components['parameters']['BudgetId']
-        payeeId: components['parameters']['PayeeId']
       }
       cookie?: never
     }
     get?: never
     put?: never
     /**
-     * Merge other payees into this one
-     * @description Transactions and schedules of the source payees move to this payee,
-     *     then the sources are deleted, in one database transaction.
+     * Apply the payees page's buffer in one database transaction (:w)
+     * @description Renames, merges, deletes and forgets companies (ADR-069, ADR-215) in
+     *     one database transaction, all or nothing, with problems reported per
+     *     payee. Names are checked as they will be after the batch: a payee may
+     *     take the name of one merged or deleted in the same batch, and two
+     *     payees may swap names. A payee merged into another moves its
+     *     transactions, schedules and companies there and is deleted; the
+     *     payee it is merged into must stay. Only a payee nothing uses can be
+     *     deleted (`payee_in_use`).
      */
-    post: operations['mergePayees']
+    post: operations['savePayees']
     delete?: never
-    options?: never
-    head?: never
-    patch?: never
-    trace?: never
-  }
-  '/budgets/{budgetId}/payees/{payeeId}/sellers/{taxId}': {
-    parameters: {
-      query?: never
-      header?: never
-      path: {
-        budgetId: components['parameters']['BudgetId']
-        payeeId: components['parameters']['PayeeId']
-        taxId: string
-      }
-      cookie?: never
-    }
-    get?: never
-    put?: never
-    post?: never
-    /** Forget that a company's invoices are this payee (ADR-215) */
-    delete: operations['forgetPayeeSeller']
     options?: never
     head?: never
     patch?: never
@@ -3179,11 +3139,32 @@ export interface components {
       /** @description The companies whose invoices were recorded as this payee (ADR-215), the latest first. */
       sellers: components['schemas']['PayeeSeller'][]
     }
-    PayeeUpdate: {
-      name: string
+    PayeeChange: {
+      /** Format: uuid */
+      id: string
+      /** @description The new name (1 to 64 characters); left out to keep it. */
+      name?: string
+      /**
+       * Format: uuid
+       * @description The payee this one is merged into.
+       */
+      mergeInto?: string
+      /** @description Tax IDs of companies whose invoices no longer suggest this payee. */
+      forget?: string[]
     }
-    PayeeMerge: {
-      sourceIds: string[]
+    PayeeBatch: {
+      changes: components['schemas']['PayeeChange'][]
+      deletes: string[]
+    }
+    PayeeBatchSaved: {
+      /** Format: int32 */
+      renamed: number
+      /** Format: int32 */
+      merged: number
+      /** Format: int32 */
+      deleted: number
+      /** Format: int32 */
+      forgotten: number
     }
     EntryInput: {
       /** Format: uuid */
@@ -4545,7 +4526,6 @@ export interface components {
     Month: string
     AccountId: string
     CategoryId: string
-    PayeeId: string
     ScheduleId: string
     /** @description The friend's user id. */
     FriendId: string
@@ -6018,109 +5998,42 @@ export interface operations {
       404: components['responses']['NotFound']
     }
   }
-  renamePayee: {
+  savePayees: {
     parameters: {
       query?: never
       header?: never
       path: {
         budgetId: components['parameters']['BudgetId']
-        payeeId: components['parameters']['PayeeId']
       }
       cookie?: never
     }
     requestBody: {
       content: {
-        'application/json': components['schemas']['PayeeUpdate']
+        'application/json': components['schemas']['PayeeBatch']
       }
     }
     responses: {
-      /** @description Renamed */
+      /** @description Saved */
       200: {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['Payee']
+          'application/json': components['schemas']['PayeeBatchSaved']
         }
       }
       400: components['responses']['BadRequest']
+      403: components['responses']['Forbidden']
       404: components['responses']['NotFound']
-      409: components['responses']['Conflict']
-    }
-  }
-  deletePayee: {
-    parameters: {
-      query?: never
-      header?: never
-      path: {
-        budgetId: components['parameters']['BudgetId']
-        payeeId: components['parameters']['PayeeId']
-      }
-      cookie?: never
-    }
-    requestBody?: never
-    responses: {
-      /** @description Deleted */
-      204: {
-        headers: {
-          [name: string]: unknown
-        }
-        content?: never
-      }
-      404: components['responses']['NotFound']
-      409: components['responses']['Conflict']
-    }
-  }
-  mergePayees: {
-    parameters: {
-      query?: never
-      header?: never
-      path: {
-        budgetId: components['parameters']['BudgetId']
-        payeeId: components['parameters']['PayeeId']
-      }
-      cookie?: never
-    }
-    requestBody: {
-      content: {
-        'application/json': components['schemas']['PayeeMerge']
-      }
-    }
-    responses: {
-      /** @description Merged */
-      200: {
+      /** @description Nothing was saved; the payees listed have problems */
+      422: {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['Payee']
+          'application/json': components['schemas']['BatchErrors']
         }
       }
-      400: components['responses']['BadRequest']
-      404: components['responses']['NotFound']
-    }
-  }
-  forgetPayeeSeller: {
-    parameters: {
-      query?: never
-      header?: never
-      path: {
-        budgetId: components['parameters']['BudgetId']
-        payeeId: components['parameters']['PayeeId']
-        taxId: string
-      }
-      cookie?: never
-    }
-    requestBody?: never
-    responses: {
-      /** @description Forgotten */
-      204: {
-        headers: {
-          [name: string]: unknown
-        }
-        content?: never
-      }
-      404: components['responses']['NotFound']
     }
   }
   saveTransactions: {

@@ -80,61 +80,22 @@ paths:
         '404':
           $ref: './common.yaml#/responses/NotFound'
 
-  payee:
+  payeeBatch:
     parameters:
       - $ref: './common.yaml#/parameters/BudgetId'
-      - $ref: './common.yaml#/parameters/PayeeId'
-    put:
-      operationId: renamePayee
-      tags: [ledger]
-      summary: Rename a payee
-      description: Answers 409 `payee_exists` when another payee has the name; merge them instead.
-      x-auth: authenticated
-      x-budget: write
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/schemas/PayeeUpdate'
-      responses:
-        '200':
-          description: Renamed
-          content:
-            application/json:
-              schema:
-                $ref: '#/schemas/Payee'
-        '400':
-          $ref: './common.yaml#/responses/BadRequest'
-        '404':
-          $ref: './common.yaml#/responses/NotFound'
-        '409':
-          $ref: './common.yaml#/responses/Conflict'
-    delete:
-      operationId: deletePayee
-      tags: [ledger]
-      summary: Delete a payee no transaction or schedule uses
-      x-auth: authenticated
-      x-budget: write
-      responses:
-        '204':
-          description: Deleted
-        '404':
-          $ref: './common.yaml#/responses/NotFound'
-        '409':
-          $ref: './common.yaml#/responses/Conflict'
-
-  payeeMerge:
-    parameters:
-      - $ref: './common.yaml#/parameters/BudgetId'
-      - $ref: './common.yaml#/parameters/PayeeId'
     post:
-      operationId: mergePayees
+      operationId: savePayees
       tags: [ledger]
-      summary: Merge other payees into this one
+      summary: Apply the payees page's buffer in one database transaction (:w)
       description: |
-        Transactions and schedules of the source payees move to this payee,
-        then the sources are deleted, in one database transaction.
+        Renames, merges, deletes and forgets companies (ADR-069, ADR-215) in
+        one database transaction, all or nothing, with problems reported per
+        payee. Names are checked as they will be after the batch: a payee may
+        take the name of one merged or deleted in the same batch, and two
+        payees may swap names. A payee merged into another moves its
+        transactions, schedules and companies there and is deleted; the
+        payee it is merged into must stay. Only a payee nothing uses can be
+        deleted (`payee_in_use`).
       x-auth: authenticated
       x-budget: write
       requestBody:
@@ -142,39 +103,26 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/schemas/PayeeMerge'
+              $ref: '#/schemas/PayeeBatch'
       responses:
         '200':
-          description: Merged
+          description: Saved
           content:
             application/json:
               schema:
-                $ref: '#/schemas/Payee'
+                $ref: '#/schemas/PayeeBatchSaved'
         '400':
           $ref: './common.yaml#/responses/BadRequest'
+        '403':
+          $ref: './common.yaml#/responses/Forbidden'
         '404':
           $ref: './common.yaml#/responses/NotFound'
-
-  payeeSeller:
-    parameters:
-      - $ref: './common.yaml#/parameters/BudgetId'
-      - $ref: './common.yaml#/parameters/PayeeId'
-      - name: taxId
-        in: path
-        required: true
-        schema:
-          type: string
-    delete:
-      operationId: forgetPayeeSeller
-      tags: [ledger]
-      summary: Forget that a company's invoices are this payee (ADR-215)
-      x-auth: authenticated
-      x-budget: write
-      responses:
-        '204':
-          description: Forgotten
-        '404':
-          $ref: './common.yaml#/responses/NotFound'
+        '422':
+          description: Nothing was saved; the payees listed have problems
+          content:
+            application/json:
+              schema:
+                $ref: './common.yaml#/schemas/BatchErrors'
 
   batch:
     parameters:
@@ -384,26 +332,59 @@ schemas:
         type: string
         description: Its name as an invoice gave it.
 
-  PayeeUpdate:
+  PayeeBatch:
     type: object
-    required: [name]
+    required: [changes, deletes]
     properties:
-      name:
-        type: string
-        minLength: 1
-        maxLength: 64
-
-  PayeeMerge:
-    type: object
-    required: [sourceIds]
-    properties:
-      sourceIds:
+      changes:
         type: array
-        minItems: 1
-        maxItems: 200
+        maxItems: 2000
+        items:
+          $ref: '#/schemas/PayeeChange'
+      deletes:
+        type: array
+        maxItems: 2000
         items:
           type: string
           format: uuid
+
+  PayeeChange:
+    type: object
+    required: [id]
+    properties:
+      id:
+        type: string
+        format: uuid
+      name:
+        type: string
+        description: The new name (1 to 64 characters); left out to keep it.
+      mergeInto:
+        type: string
+        format: uuid
+        description: The payee this one is merged into.
+      forget:
+        type: array
+        maxItems: 200
+        description: Tax IDs of companies whose invoices no longer suggest this payee.
+        items:
+          type: string
+
+  PayeeBatchSaved:
+    type: object
+    required: [renamed, merged, deleted, forgotten]
+    properties:
+      renamed:
+        type: integer
+        format: int32
+      merged:
+        type: integer
+        format: int32
+      deleted:
+        type: integer
+        format: int32
+      forgotten:
+        type: integer
+        format: int32
 
   EntryInput:
     type: object

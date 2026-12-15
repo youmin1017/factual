@@ -7,6 +7,7 @@ import {
   parseAmountTest,
   parseDates,
   parseQuery,
+  payeeMatcher,
   queryCompletions,
   queryWord,
   words,
@@ -376,5 +377,56 @@ const neg = queryCompletions('-pay', 4, sources, today)
 assert.deepEqual([neg.from, neg.to, neg.options[0].word], [1, 4, 'payee:'])
 const after = queryCompletions('cat:飲食 ', 7, sources, today)
 assert.deepEqual([after.from, after.to], [7, 7], 'a new word after a space')
+
+// The 收付款對象 page: free words, payee: and cat: only.
+{
+  const facts = (
+    name: string,
+    lastCategoryId: string | null,
+    sellers: Array<[string, string]> = [],
+  ) => ({
+    name,
+    lastCategoryId,
+    sellers: sellers.map(([taxId, company]) => ({ taxId, name: company })),
+  })
+  const px = facts('全聯', 'out', [['12345678', '全聯實業股份有限公司']])
+  const family = facts('全家', 'fuel')
+  const seven = facts('7-11', null, [['22555003', '統一超商股份有限公司']])
+  const kept = (text: string) => {
+    const read = parseQuery(text)
+    if ('error' in read) throw new Error(read.error)
+    const m = payeeMatcher(read, categories)
+    if ('error' in m) throw new Error(m.error)
+    return [px, family, seven].filter(m).map((p) => p.name)
+  }
+  assert.deepEqual(kept(''), ['全聯', '全家', '7-11'])
+  assert.deepEqual(kept('全'), ['全聯', '全家'])
+  assert.deepEqual(kept('統一'), ['7-11'], 'by a company')
+  assert.deepEqual(kept('2255'), ['7-11'], 'by the start of a tax ID')
+  assert.deepEqual(kept('cat:飲食'), ['全聯'], 'by the last category')
+  assert.deepEqual(kept('-cat:飲食 全'), ['全家'])
+  assert.deepEqual(kept('payee:全聯 payee:7'), ['全聯', '7-11'])
+  const dated = parseQuery('date:thismonth')
+  assert.ok(!('error' in dated) && 'error' in payeeMatcher(dated, categories))
+  const only = queryCompletions(
+    '',
+    0,
+    { ...sources, fields: ['payee', 'cat'] },
+    today,
+  )
+  assert.deepEqual(
+    only.options.map((o) => o.word),
+    ['payee:', 'cat:'],
+  )
+  assert.deepEqual(
+    queryCompletions(
+      '全',
+      1,
+      { ...sources, fields: ['payee', 'cat'] },
+      today,
+    ).options.map((o) => o.word),
+    ['payee:全聯', 'payee:全家'],
+  )
+}
 
 console.log('query: ok')
