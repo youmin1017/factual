@@ -24,9 +24,9 @@ export type PayeeColumn =
 
 export const payeeColumns: Array<PayeeColumn> = [
   'name',
-  'kind',
   'sellers',
   'category',
+  'kind',
   'merge',
   'count',
 ]
@@ -139,10 +139,8 @@ export function payeeCellText(
   switch (col) {
     case 'name':
       return line.name
-    case 'kind': {
-      const kind = line.kind ?? line.base.kindGuess
-      return kind ? kindLabels[kind] : ''
-    }
+    case 'kind':
+      return kindLabels[line.kind ?? line.base.kindGuess]
     case 'merge':
       return line.mergeInto
         ? (lines.find((l) => l.id === line.mergeInto)?.name ?? '')
@@ -180,23 +178,23 @@ export function renamePayee(
 
 /** How a kind reads in the 類型 cell. */
 export const kindLabels: Record<PayeeKind, string> = {
-  person: '人',
-  business: '公司',
+  person: '使用者',
+  business: '店家',
 }
 
 /** What the 類型 cell offers: the kinds, and the guess. */
 export const kindChoices: Array<{ text: string; hint: string }> = [
-  { text: '人', hint: '分帳的朋友、群組成員' },
-  { text: '公司', hint: '店家、公司、機關' },
+  { text: '使用者', hint: '分帳的朋友、群組成員' },
+  { text: '店家', hint: '商店、公司、機關' },
   { text: '自動', hint: '照自動判斷' },
 ]
 
 /** Whether the 類型 cell shows the guess rather than what the user said. */
 export function kindGuessed(line: PayeeLine): boolean {
-  return line.kind === null && line.base.kindGuess !== null
+  return line.kind === null
 }
 
-/** The 類型 typed for the lines `ids`: 人, 公司, or 自動 (or nothing) for the guess. */
+/** The 類型 typed for the lines `ids`: 使用者, 店家, or 自動 (or nothing) for the guess. */
 export function setKind(
   lines: Array<PayeeLine>,
   ids: Array<string>,
@@ -210,7 +208,7 @@ export function setKind(
           (k) => kindLabels[k] === t,
         )
   if (kind === undefined)
-    return '類型是「人」或「公司」，清空或「自動」照自動判斷'
+    return '類型是「使用者」或「店家」，清空或「自動」照自動判斷'
   const set = new Set(ids)
   return lines.map((l) =>
     set.has(l.id) && l.kind !== kind ? { ...l, kind } : l,
@@ -398,7 +396,7 @@ export const payeeProblemMessages: Record<string, string> = {
   payee_in_use: '還有交易或排程用到它：在「合併到」填另一個名稱',
   invalid_merge: '不能合併到自己',
   merge_target_gone: '要合併到的對象也被合併或刪除了，換一個留下來的',
-  invalid_payee_kind: '類型是「人」或「公司」，或照自動判斷',
+  invalid_payee_kind: '類型是「使用者」或「店家」，或照自動判斷',
 }
 
 /** What the line will do on :w, in a sentence (its marker's hover). */

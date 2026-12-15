@@ -18,10 +18,7 @@ import {
 } from './payees.ts'
 import type { PayeeLine } from './payees.ts'
 
-const guesses: Record<string, 'person' | 'business'> = {
-  px: 'business',
-  old: 'person',
-}
+const guesses: Record<string, 'person' | 'business'> = { old: 'person' }
 const payee = (
   id: string,
   name: string,
@@ -32,7 +29,7 @@ const payee = (
   name,
   lastCategoryId: id === 'px' ? 'food' : null,
   kind: null as 'person' | 'business' | null,
-  kindGuess: guesses[id] ?? null,
+  kindGuess: guesses[id] ?? 'business',
   transactionCount,
   sellers: sellers.map(([taxId, n]) => ({ taxId, name: n })),
 })
@@ -173,24 +170,24 @@ const categories = new Map([['food', { path: '飲食/食材' }]])
   let lines = fresh()
   assert.equal(
     payeeCellText(byId(lines, 'px'), 'kind', lines, categories),
-    '公司',
+    '店家',
   )
   assert.equal(kindGuessed(byId(lines, 'px')), true)
   assert.equal(
-    payeeCellText(byId(lines, 'seven'), 'kind', lines, categories),
-    '',
+    payeeCellText(byId(lines, 'old'), 'kind', lines, categories),
+    '使用者',
   )
-  lines = ok(setKind(lines, ['px', 'seven'], '人'))
+  lines = ok(setKind(lines, ['px', 'seven'], '使用者'))
   assert.equal(
     payeeCellText(byId(lines, 'px'), 'kind', lines, categories),
-    '人',
+    '使用者',
   )
   assert.equal(kindGuessed(byId(lines, 'px')), false)
   assert.deepEqual(payeeBatch(lines).changes, [
     { id: 'px', kind: 'person' },
     { id: 'seven', kind: 'person' },
   ])
-  assert.match(setKind(lines, ['px'], '狗') as string, /人」或「公司/)
+  assert.match(setKind(lines, ['px'], '狗') as string, /使用者」或「店家/)
   lines = ok(setKind(lines, ['px', 'seven'], '自動'))
   assert.equal(lines.some(isPayeeChanged), false)
   // A saved kind left to the guess is sent as auto.

@@ -34,15 +34,11 @@ func (h *Handlers) ListPayees(ctx context.Context, req api.ListPayeesRequestObje
 	for _, r := range rows {
 		p := api.Payee{
 			Id: r.ID, Name: r.Name, LastCategoryId: idPtr(r.LastCategoryID), TransactionCount: r.TransactionCount,
-			Sellers: orEmpty(of[r.ID]),
+			Sellers: orEmpty(of[r.ID]), KindGuess: api.PayeeKind(r.KindGuess),
 		}
 		if r.Kind.Valid {
 			k := api.PayeeKind(r.Kind.PayeeKind)
 			p.Kind = &k
-		}
-		if r.KindGuess != "" {
-			k := api.PayeeKind(r.KindGuess)
-			p.KindGuess = &k
 		}
 		out = append(out, p)
 	}

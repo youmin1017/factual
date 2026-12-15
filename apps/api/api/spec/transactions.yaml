@@ -314,12 +314,11 @@ schemas:
         nullable: true
       kindGuess:
         description: |
-          What it is guessed to be: a person when a settlement names it or it
-          is the name of someone the budget splits with, else a business
-          when invoices taught a company for it; null when nothing says.
+          What it is guessed to be (ADR-229): a person when a settlement
+          names it or it is the name of someone the budget splits with, else
+          a business.
         allOf:
           - $ref: '#/schemas/PayeeKind'
-        nullable: true
       lastCategoryId:
         type: string
         format: uuid

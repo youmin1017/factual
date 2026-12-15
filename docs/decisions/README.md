@@ -260,6 +260,7 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 225 | The 收付款對象 page is a grid saved with :w | [editor](editor.md) | current |
 | 226 | A line opened with o or O takes the cursor's date, and a line's arrow sits in the gutter | [editor](editor.md) | current |
 | 227 | The gutter leaves room around its marks | [editor](editor.md) | current |
-| 228 | A payee is a person or a business, as the user says, else as guessed | [editor](editor.md) | current |
+| 228 | A payee is a person or a business, as the user says, else as guessed | [editor](editor.md) | partly superseded by [ADR-229](editor.md) |
+| 229 | A payee not split with is guessed a business; the kinds read 使用者 and 店家 | [editor](editor.md) | current |
 
 <!-- index:end -->

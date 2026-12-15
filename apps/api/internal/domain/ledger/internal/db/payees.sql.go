@@ -28,7 +28,7 @@ func (q *Queries) DeletePayees(ctx context.Context, arg DeletePayeesParams) erro
 const listPayees = `-- name: ListPayees :many
 select p.id, p.name, p.kind, lc.category_id as last_category_id,
        (select count(*) from transactions t where t.payee_id = p.id)::int as transaction_count,
-       coalesce(case
+       (case
           when exists (select 1
                          from transactions t
                          join shared_expenses se on se.id = t.shared_expense_id
@@ -44,9 +44,8 @@ select p.id, p.name, p.kind, lc.category_id as last_category_id,
                          join users u on u.id = gm.user_id
                         where a.budget_id = p.budget_id and lower(p.name) = lower(btrim(u.display_name)))
           then 'person'
-          when exists (select 1 from invoice_seller_payees s where s.budget_id = p.budget_id and s.payee_id = p.id)
-          then 'business'
-        end, '')::text as kind_guess
+          else 'business'
+        end)::text as kind_guess
   from payees p
   left join lateral (
         select e.category_id
@@ -69,10 +68,10 @@ type ListPayeesRow struct {
 }
 
 // Payees with the category last used for each, how often each is used,
-// the kind the user gave it and the kind guessed (ADR-228): a person when
-// a settlement names it or it is the name of someone the budget splits
-// with (a friend, a member of one of its groups), else a business when
-// invoices taught a company for it (” when nothing says).
+// the kind the user gave it and the kind guessed (ADR-228, ADR-229): a
+// person when a settlement names it or it is the name of someone the
+// budget splits with (a friend, a member of one of its groups), else a
+// business.
 func (q *Queries) ListPayees(ctx context.Context, budgetID uuid.UUID) ([]ListPayeesRow, error) {
 	rows, err := q.db.Query(ctx, listPayees, budgetID)
 	if err != nil {

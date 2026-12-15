@@ -76,7 +76,7 @@ const widths: Record<PayeeColumn, number> = {
 }
 const nameCol = payeeColumns.indexOf('name')
 const mergeCol = payeeColumns.indexOf('merge')
-/** The cells typed in, in their order. */
+/** The cells typed in. */
 const typed: ReadonlySet<PayeeColumn> = new Set(['name', 'kind', 'merge'])
 /** How the room past the columns' least widths is shared out. */
 const stretch: Partial<Record<PayeeColumn, number>> = {
@@ -1730,7 +1730,7 @@ function PayeeRowView({
         )}
         title={
           c === 'kind' && kindGuessed(l)
-            ? `自動判斷是${text}（${l.base.kindGuess === 'person' ? '分帳的朋友、群組成員或還款的對象' : '有學到發票公司'}）；i 可以改`
+            ? `自動判斷是${text}（${l.base.kindGuess === 'person' ? '分帳的朋友、群組成員或還款的對象' : '不是分帳的人'}）；i 可以改`
             : c === 'sellers' && l.base.sellers.length > 0
               ? l.base.sellers
                   .map((s) => `${s.name}　統編 ${s.taxId}`)

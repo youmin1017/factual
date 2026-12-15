@@ -3134,11 +3134,11 @@ export interface components {
       /** @description Whether it is a person or a business, as the user said (ADR-228); null until they do. */
       kind: components['schemas']['PayeeKind'] | null
       /**
-       * @description What it is guessed to be: a person when a settlement names it or it
-       *     is the name of someone the budget splits with, else a business
-       *     when invoices taught a company for it; null when nothing says.
+       * @description What it is guessed to be (ADR-229): a person when a settlement
+       *     names it or it is the name of someone the budget splits with, else
+       *     a business.
        */
-      kindGuess: components['schemas']['PayeeKind'] | null
+      kindGuess: components['schemas']['PayeeKind']
       /**
        * Format: uuid
        * @description The category of the payee's most recent categorized entry, to fill in new rows.
