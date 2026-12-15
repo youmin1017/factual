@@ -17,9 +17,9 @@ export type PayeeColumn = 'name' | 'merge' | 'sellers' | 'category' | 'count'
 
 export const payeeColumns: Array<PayeeColumn> = [
   'name',
-  'merge',
   'sellers',
   'category',
+  'merge',
   'count',
 ]
 

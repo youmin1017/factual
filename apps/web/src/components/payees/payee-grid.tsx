@@ -924,7 +924,14 @@ export function PayeeGrid({
         if (commitCell(chosenText())) {
           leaveInsert()
           if (!bulk) {
-            const to = cursor.col + (k === '<Tab>' ? 1 : -1)
+            // On to the other cell that is typed in (名稱 and 合併到).
+            const step = k === '<Tab>' ? 1 : -1
+            const to =
+              cursor.col === nameCol && step > 0
+                ? mergeCol
+                : cursor.col === mergeCol && step < 0
+                  ? nameCol
+                  : cursor.col + step
             if (to === nameCol || to === mergeCol) startInsertAt(cursor.row, to)
             else moveTo(cursor.row, to)
           }
