@@ -195,27 +195,29 @@ function InvoicesPage() {
 
   return (
     <div className="flex h-full flex-col gap-4">
-      <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-2 border-b pb-4">
-        <div className="min-w-0">
-          <PageTitle
-            title="發票"
-            hint={
-              view === 'carriers'
-                ? '你在發票存摺的每個載具。悠遊卡、會員卡這類載具付款時，設定它從哪個帳戶付款，以後它的發票就猜這個帳戶；手機條碼不是付款方式，留空。'
-                : '從發票存摺取得你載具上的電子發票，和這個帳本的交易比對：有相符交易的按 A 採用，沒有的用帳戶、類別新增交易，和朋友或群組分的在分帳欄填他們（記成你付、平分的分帳），別人記、你付錢的分帳（待確認付款）採用時帳戶欄填實際付款的帳戶，不用記的按 x 忽略，:w 儲存。品牌欄打店家的品牌（例如公司是澐怡商行、品牌是果果迪），以後這家公司的發票都用它當收付款對象；勾選品項→備註會用發票的品項取代交易的備註。'
-            }
-          />
-          {!page.data.matchable && (
-            <p className="mt-1 text-sm text-destructive">
-              這個帳本不是新台幣，發票只能看、不能比對
-            </p>
-          )}
+      <div className="border-b pb-4">
+        <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-2">
+          <div className="min-w-0">
+            <PageTitle
+              title="發票"
+              hint={
+                view === 'carriers'
+                  ? '你在發票存摺的每個載具。悠遊卡、會員卡這類載具付款時，設定它從哪個帳戶付款，以後它的發票就猜這個帳戶；手機條碼不是付款方式，留空。'
+                  : '從發票存摺取得你載具上的電子發票，和這個帳本的交易比對：有相符交易的按 A 採用，沒有的用帳戶、類別新增交易，和朋友或群組分的在分帳欄填他們（記成你付、平分的分帳），別人記、你付錢的分帳（待確認付款）採用時帳戶欄填實際付款的帳戶，不用記的按 x 忽略，:w 儲存。品牌欄打店家的品牌（例如公司是澐怡商行、品牌是果果迪），以後這家公司的發票都用它當收付款對象；勾選品項→備註會用發票的品項取代交易的備註。'
+              }
+            />
+            {!page.data.matchable && (
+              <p className="mt-1 text-sm text-destructive">
+                這個帳本不是新台幣，發票只能看、不能比對
+              </p>
+            )}
+          </div>
+          <SourceLine source={page.data.source} />
         </div>
-        <SourceLine source={page.data.source} />
         {view !== 'carriers' && (
           <FilterBar
             key={q}
-            className="w-full max-w-3xl"
+            className="mt-1.5 max-w-3xl"
             text={q}
             error={error}
             summary={summary}
