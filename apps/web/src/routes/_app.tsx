@@ -343,7 +343,7 @@ function AccountsNav({ budget }: { budget: Budget }) {
               label={g.label}
               balance={total(g.accounts)}
             />
-            <SidebarMenuSub>
+            <SidebarMenuSub className="border-l-0">
               {g.own.map((a) => (
                 <AccountSubItem
                   key={a.id}
@@ -355,7 +355,7 @@ function AccountsNav({ budget }: { budget: Budget }) {
                 />
               ))}
               {g.shared.length > 0 && (
-                <SidebarMenuSubItem>
+                <SidebarMenuSubItem className={treeItemClass}>
                   <SidebarMenuSubButton asChild>
                     <button
                       type="button"
@@ -381,7 +381,7 @@ function AccountsNav({ budget }: { budget: Budget }) {
                     </button>
                   </SidebarMenuSubButton>
                   {sharedOpen && (
-                    <SidebarMenuSub className="mr-0 pr-0">
+                    <SidebarMenuSub className="mr-0 border-l-0 pr-0">
                       {g.shared.map((a) => (
                         <AccountSubItem
                           key={a.id}
@@ -422,6 +422,13 @@ function AccountsNav({ budget }: { budget: Budget }) {
     </SidebarGroup>
   )
 }
+
+/**
+ * The budget page's tree lines (ADR-197) in CSS: a stroke down the left of
+ * each account, stopping at the last one's middle, with a branch to it.
+ */
+const treeItemClass =
+  'before:pointer-events-none before:absolute before:top-0 before:-bottom-1 first:before:-top-0.5 before:-left-2.5 before:w-px before:bg-muted-foreground/40 last:before:bottom-auto last:before:h-[calc(0.875rem+1px)] first:last:before:h-[calc(1rem+1px)] after:pointer-events-none after:absolute after:top-3.5 after:-left-2.5 after:h-px after:w-2 after:bg-muted-foreground/40'
 
 /** Whether 分帳往來 is open in the sidebar; kept per browser. */
 const SHARED_OPEN_KEY = 'factual:sidebar:shared-open'
@@ -530,7 +537,7 @@ function AccountSubItem({
   review,
 }: AccountProps) {
   return (
-    <SidebarMenuSubItem>
+    <SidebarMenuSubItem className={treeItemClass}>
       <SidebarMenuSubButton asChild className={navLinkClass}>
         <Link
           to="/b/$budgetId/accounts/$accountId"
