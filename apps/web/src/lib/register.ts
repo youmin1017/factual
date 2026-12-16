@@ -130,8 +130,8 @@ export const columns: Array<Column> = [
   'category',
   'outflow',
   'inflow',
-  'cleared',
   'invoice',
+  'cleared',
 ]
 
 /** A register of several accounts also says whose each row is (ADR-071). */
@@ -143,8 +143,8 @@ export const multiColumns: Array<Column> = [
   'category',
   'outflow',
   'inflow',
-  'cleared',
   'invoice',
+  'cleared',
 ]
 
 /**

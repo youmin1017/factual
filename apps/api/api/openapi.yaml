@@ -5321,6 +5321,11 @@ components:
           type: string
           format: uuid
           description: The account it paid from.
+        categoryId:
+          type: string
+          format: uuid
+          nullable: true
+          description: The category of its entry that spent most; null without one. Shown on the 發票 page beside the account.
         note:
           type: string
         paid:

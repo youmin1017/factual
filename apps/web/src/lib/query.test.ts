@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import {
+  INVOICE_STATES,
   activityQuery,
   categoriesNamed,
+  invoiceMatcher,
   matchedTotal,
   matcher,
   parseAmountTest,
@@ -12,7 +14,12 @@ import {
   queryWord,
   words,
 } from './query.ts'
-import type { Query, QueryContext, QuerySources } from './query.ts'
+import type {
+  InvoiceFacts,
+  Query,
+  QueryContext,
+  QuerySources,
+} from './query.ts'
 import type { Transaction } from './register'
 
 const today = new Date(2026, 11, 10) // 2026-12-10
@@ -426,6 +433,80 @@ assert.deepEqual([after.from, after.to], [7, 7], 'a new word after a space')
       today,
     ).options.map((o) => o.word),
     ['payee:全聯', 'payee:全家'],
+  )
+}
+
+// The 發票 page's filter (ADR-230).
+{
+  const inv = (over: Partial<InvoiceFacts>): InvoiceFacts => ({
+    number: 'AB12345678',
+    date: '2026-11-05',
+    amount: 300,
+    brands: ['全聯'],
+    sellerName: '全聯實業股份有限公司',
+    sellerTaxId: '22555003',
+    items: '牛奶 ×2',
+    carrier: '手機條碼',
+    status: 'unrecorded',
+    accountId: null,
+    categoryId: null,
+    ...over,
+  })
+  const invoices = [
+    inv({}),
+    inv({
+      number: 'CD87654321',
+      brands: ['Uber Eats'],
+      sellerName: '優步福爾摩沙',
+      sellerTaxId: '53111111',
+      items: '外送服務費',
+      amount: 45,
+      status: 'recorded',
+      accountId: 'card',
+      categoryId: 'fuel',
+      date: '2026-11-20',
+    }),
+    inv({ number: 'EF11112222', status: 'dismissed', amount: 1200 }),
+    inv({ number: 'GH33334444', status: 'suggested', items: '便當' }),
+  ]
+  const kept = (text: string) => {
+    const read = parseQuery(text, today, INVOICE_STATES)
+    assert.ok(!('error' in read), text)
+    const m = invoiceMatcher(read, ctx)
+    assert.ok(typeof m === 'function', text)
+    return invoices.filter(m).map((f) => f.number)
+  }
+  assert.equal(kept('').length, 4, 'every invoice without a filter')
+  assert.deepEqual(kept('is:todo'), ['AB12345678', 'GH33334444'])
+  assert.deepEqual(kept('is:done'), ['CD87654321'])
+  assert.deepEqual(kept('is:ignored'), ['EF11112222'])
+  assert.deepEqual(kept('-is:ignored is:suggested is:unrecorded'), [
+    'AB12345678',
+    'GH33334444',
+  ])
+  assert.deepEqual(kept('uber'), ['CD87654321'], 'by the brand')
+  assert.deepEqual(kept('優步'), ['CD87654321'], 'by the company')
+  assert.deepEqual(kept('2255'), ['AB12345678', 'EF11112222', 'GH33334444'])
+  assert.deepEqual(kept('便當'), ['GH33334444'], 'by the items')
+  assert.deepEqual(kept('note:牛奶 -is:ignored'), ['AB12345678'])
+  assert.deepEqual(kept('inv:CD-8765'), ['CD87654321'])
+  assert.deepEqual(kept('amt:>100'), ['AB12345678', 'EF11112222', 'GH33334444'])
+  assert.deepEqual(kept('amt:-45'), ['CD87654321'], 'an invoice is spending')
+  assert.deepEqual(kept('date:2026-11-20'), ['CD87654321'])
+  assert.deepEqual(kept('acct:國泰 cat:交通'), ['CD87654321'])
+  assert.deepEqual(kept('payee:全聯 is:ignored'), ['EF11112222'])
+  const label = parseQuery('label:車', today, INVOICE_STATES)
+  assert.ok(!('error' in label) && 'error' in invoiceMatcher(label, ctx))
+  assert.ok('error' in parseQuery('is:review', today, INVOICE_STATES))
+  assert.ok('error' in parseQuery('is:todo', today), "the register's states")
+  assert.deepEqual(
+    queryCompletions(
+      'is:',
+      3,
+      { ...sources, states: INVOICE_STATES },
+      today,
+    ).options.map((o) => o.word),
+    INVOICE_STATES.map(([st]) => `is:${st}`),
   )
 }
 

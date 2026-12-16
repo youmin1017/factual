@@ -15,6 +15,7 @@ import {
   inShow,
   invoiceBatch,
   invoiceCellText,
+  invoiceFacts,
   invoiceLines,
   invoiceProblem,
   isBrandGuess,
@@ -22,7 +23,6 @@ import {
   isShown,
   mergeSaved,
   parsePeriod,
-  parseShow,
   patchBrand,
   patchPart,
   patchSplit,
@@ -243,8 +243,52 @@ assert.equal(cell(unrecorded, 'account'), '玉山卡')
 assert.equal(cell(unrecorded, 'category'), '飲食')
 assert.equal(
   cell(recorded, 'account'),
+  '玉山卡',
+  "a recorded line shows its transaction's account (ADR-230)",
+)
+assert.equal(
+  cell(recorded, 'category'),
   '',
-  'a recorded line has no new transaction',
+  'a transaction without a category shows none, not the guess',
+)
+const [recordedOnBank] = invoiceLines([
+  invoice({
+    id: 'inv-6',
+    status: 'recorded',
+    transaction: {
+      ...tx('tx-8', '2026-11-04', '大大超市', bank),
+      categoryId: food,
+    },
+  }),
+])
+assert.equal(cell(recordedOnBank, 'account'), '台新')
+assert.equal(cell(recordedOnBank, 'category'), '飲食')
+assert.equal(
+  cell(pickTransaction(suggested, 'tx-2') as InvoiceLine, 'account'),
+  '玉山卡',
+  "a candidate picked shows that transaction's account",
+)
+assert.deepEqual(
+  invoiceFacts(recordedOnBank, ctx),
+  {
+    number: 'AB00000001',
+    date: '2026-11-05',
+    amount: 1280,
+    brands: ['大大', '大大', '大大超市'],
+    sellerName: '大大股份有限公司信義分公司',
+    sellerTaxId: '12345678',
+    items: '牛奶 ×2、麵包',
+    carrier: '手機條碼',
+    status: 'recorded',
+    accountId: bank,
+    categoryId: food,
+  },
+  'what the filter finds a line by: what its cells show',
+)
+assert.equal(
+  invoiceFacts(suggested, ctx).brands.at(-1),
+  '大大超市',
+  "the suggestion's payee",
 )
 assert.equal(cell(elsewhere, 'transaction'), '記在公司帳')
 
@@ -505,9 +549,6 @@ assert.equal(isShown(off, 'todo'), true)
 assert.equal(isShown(elsewhere, 'done'), true)
 assert.equal(isShown(dismissed, 'ignored'), true)
 assert.equal(isShown(dismissed, 'todo'), false)
-assert.equal(parseShow('all'), 'all')
-assert.equal(parseShow('已忽略'), 'ignored')
-assert.equal(parseShow('some'), null)
 
 // After a save, lines changed meanwhile keep their choice over the new base.
 const merged = mergeSaved(

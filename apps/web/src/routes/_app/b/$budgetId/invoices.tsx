@@ -1,10 +1,12 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { useRef } from 'react'
 import { CarrierGrid } from '#/components/invoices/carrier-grid'
 import { InvoiceGrid } from '#/components/invoices/invoice-grid'
 import { SourceLine } from '#/components/invoices/source-line'
 import { PageTitle } from '#/components/page-title'
 import { PhoneInvoices } from '#/components/phone/phone-invoices'
+import { FilterBar } from '#/components/register/filter-bar'
 import { useIsMobile } from '#/hooks/use-mobile'
 import { apiErrorMessage } from '#/lib/apiError'
 import {
@@ -18,8 +20,14 @@ import {
   payeesQuery,
   splittingChanged,
 } from '#/lib/budget'
-import { isPeriod, splitParties } from '#/lib/invoices'
+import {
+  invoiceFacts,
+  invoiceLines,
+  isPeriod,
+  splitParties,
+} from '#/lib/invoices'
 import { useKeymap } from '#/lib/preferences'
+import { INVOICE_STATES, invoiceMatcher, parseQuery } from '#/lib/query'
 import { categoryRefs } from '#/lib/register'
 import type { Context } from '#/lib/register'
 
@@ -28,6 +36,8 @@ interface InvoicesSearch {
   period?: string
   /** The carriers' list instead of the invoices (ADR-216). */
   view?: 'carriers'
+  /** The filter (ADR-230); every invoice without one. */
+  q?: string
 }
 
 export const Route = createFileRoute('/_app/b/$budgetId/invoices')({
@@ -38,6 +48,10 @@ export const Route = createFileRoute('/_app/b/$budgetId/invoices')({
         ? search.period
         : undefined,
     view: search.view === 'carriers' ? 'carriers' : undefined,
+    q:
+      typeof search.q === 'string' && search.q.trim() !== ''
+        ? search.q
+        : undefined,
   }),
   component: InvoicesPage,
 })
@@ -45,10 +59,13 @@ export const Route = createFileRoute('/_app/b/$budgetId/invoices')({
 // The 發票 page (ADR-212): the caller's e-invoices of one period, fetched
 // from 發票存摺 (ADR-210, ADR-214) and matched to this budget's
 // transactions (ADR-211), to record what is missing; `?view=carriers`
-// lists the carriers and the accounts they pay from (ADR-216).
+// lists the carriers and the accounts they pay from (ADR-216). Every
+// invoice is listed; `/` filters them with the register's queries and
+// `is:` for their state, kept in the address as `?q=` (ADR-230).
 function InvoicesPage() {
   const { budget } = Route.useRouteContext()
-  const { period, view } = Route.useSearch()
+  const { period, view, q = '' } = Route.useSearch()
+  const filterInput = useRef<HTMLInputElement>(null)
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const phone = useIsMobile()
@@ -63,7 +80,7 @@ function InvoicesPage() {
   const keymap = useKeymap()
 
   const failed = [accounts, categories, payees, page, friends, groups].find(
-    (q) => q.isError,
+    (x) => x.isError,
   )
   if (failed) {
     return (
@@ -107,7 +124,7 @@ function InvoicesPage() {
     void navigate({
       to: '/b/$budgetId/invoices',
       params: { budgetId: budget.id },
-      search: { period: next },
+      search: { period: next, q: q || undefined },
     })
   }
 
@@ -115,8 +132,46 @@ function InvoicesPage() {
     void navigate({
       to: '/b/$budgetId/invoices',
       params: { budgetId: budget.id },
-      search: { period, view: next },
+      search: { period, view: next, q: q || undefined },
     })
+  }
+
+  const parsed = q ? parseQuery(q, new Date(), INVOICE_STATES) : null
+  const read =
+    parsed && !('error' in parsed) ? invoiceMatcher(parsed, ctx) : parsed
+  const match = read && !('error' in read) ? read : null
+  const error = read && 'error' in read ? read.error : null
+  // What the filter keeps of the saved invoices (the grid's buffer may
+  // keep a few more it changed).
+  const kept = match
+    ? invoiceLines(page.data.invoices).filter((l) =>
+        match(
+          invoiceFacts(l, {
+            ...ctx,
+            carriers: new Map(page.data.carriers.map((c) => [c.id, c])),
+          }),
+        ),
+      )
+    : null
+  const summary = kept && {
+    count: kept.length,
+    total: kept.reduce((sum, l) => sum + l.base.amount, 0),
+  }
+
+  /** Applies a query: it goes into the address, so it is kept and linked. */
+  function onFilter(text: string): string | null {
+    if (text) {
+      const p = parseQuery(text, new Date(), INVOICE_STATES)
+      if ('error' in p) return p.error
+      const m = invoiceMatcher(p, ctx)
+      if ('error' in m) return m.error
+    }
+    void navigate({
+      to: '/b/$budgetId/invoices',
+      params: { budgetId: budget.id },
+      search: { period, q: text || undefined },
+    })
+    return null
   }
 
   const quit = () =>
@@ -157,6 +212,49 @@ function InvoicesPage() {
           )}
         </div>
         <SourceLine source={page.data.source} />
+        {view !== 'carriers' && (
+          <FilterBar
+            key={q}
+            className="w-full max-w-3xl"
+            text={q}
+            error={error}
+            summary={summary}
+            minorUnits={budget.minorUnits}
+            label="篩選發票"
+            unit="張"
+            placeholder="篩選：品牌、公司、品項或號碼，is:todo cat:飲食 amt:>500（/）"
+            sources={{
+              fields: [
+                'is',
+                'payee',
+                'cat',
+                'acct',
+                'note',
+                'date',
+                'amt',
+                'inv',
+              ],
+              states: INVOICE_STATES,
+              categories: categories.data
+                .filter((c) => !c.archived)
+                .map((c) => ctx.categories.get(c.id)?.path ?? c.name),
+              labels: [],
+              accounts: accounts.data
+                .filter((a) => !a.closed)
+                .map((a) => a.name),
+              payees: payees.data
+                .toSorted((a, b) => b.transactionCount - a.transactionCount)
+                .map((p) => p.name),
+            }}
+            onApply={onFilter}
+            onLeave={() =>
+              document
+                .querySelector<HTMLElement>('[data-pane="invoices"]')
+                ?.focus({ preventScroll: true })
+            }
+            inputRef={filterInput}
+          />
+        )}
       </div>
       {view === 'carriers' ? (
         <CarrierGrid
@@ -186,6 +284,9 @@ function InvoicesPage() {
           onPeriod={toPeriod}
           onCarriers={() => toView('carriers')}
           onQuit={quit}
+          filter={q}
+          match={match}
+          filterInput={filterInput}
         />
       )}
     </div>

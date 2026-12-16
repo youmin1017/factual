@@ -37,10 +37,10 @@ import {
   categoryChoices,
   companyTitle,
   confirmsPayment,
-  inShow,
   invoiceBatch,
   invoiceCellText,
   invoiceColumns,
+  invoiceFacts,
   invoiceLabels,
   invoiceLines,
   invoiceProblem,
@@ -48,12 +48,10 @@ import {
   isBrandGuess,
   isChanged,
   isGuess,
-  isShown,
   itemsNoteOf,
   itemsText,
   mergeSaved,
   parsePeriod,
-  parseShow,
   patchBrand,
   patchPart,
   patchSplit,
@@ -64,7 +62,7 @@ import {
   savedOn,
   shiftPeriod,
   shortMoment,
-  showLabels,
+  shownTransaction,
   showsParts,
   splitChoices,
   statusText,
@@ -93,10 +91,10 @@ import type {
   InvoiceContext,
   InvoiceLine,
   InvoicePage,
-  InvoiceShow,
   SplitParty,
 } from '#/lib/invoices'
 import type { Key, Keymap } from '#/lib/keymap'
+import type { InvoiceFacts } from '#/lib/query'
 import type { Context } from '#/lib/register'
 import type { Suggestion } from '../register/cell-editor'
 
@@ -241,6 +239,9 @@ export function InvoiceGrid({
   onPeriod,
   onCarriers,
   onQuit,
+  filter,
+  match,
+  filterInput,
 }: {
   budgetId: string
   /** The period's invoices, as last loaded. */
@@ -262,6 +263,12 @@ export function InvoiceGrid({
   /** The carriers' list (ADR-216). */
   onCarriers: () => void
   onQuit: () => void
+  /** The filter in force (ADR-230), '' for none. */
+  filter: string
+  /** Which invoices the filter keeps; null for every one. */
+  match: ((f: InvoiceFacts) => boolean) | null
+  /** The filter bar's field, which `/` goes to. */
+  filterInput: React.RefObject<HTMLInputElement | null>
 }) {
   const navigate = useNavigate()
   const standard = useStandardMode()
@@ -272,9 +279,9 @@ export function InvoiceGrid({
   )
   const [carriers, setCarriers] = useState<Array<InvoiceCarrier>>(page.carriers)
   const [wants, setWants] = useState(() => carrierWants(page.carriers))
-  const [show, setShow] = useState<InvoiceShow>('todo')
-  /** Lines changed on this visit: shown whatever `:show` says. */
+  /** Lines changed on this visit: shown whatever the filter says. */
   const [stay, setStay] = useState<Set<string>>(new Set())
+  const [filtered, setFiltered] = useState(filter)
   const [cursor, setCursor] = useState({ row: 0, col: transactionCol })
   const [mode, setMode] = useState<Mode>('normal')
   const [edit, setEdit] = useState('')
@@ -311,7 +318,17 @@ export function InvoiceGrid({
     ...base,
     carriers: new Map(carriers.map((c) => [c.id, c])),
   }
-  const visible = lines.filter((l) => isShown(l, show) || stay.has(l.id))
+  // Another filter starts from the top, keeping only what it finds.
+  if (filtered !== filter) {
+    setFiltered(filter)
+    setStay(new Set())
+    setTicked(new Set())
+    setCursor((c) => ({ ...c, row: 0 }))
+  }
+  const visible = lines.filter(
+    (l) =>
+      !match || match(invoiceFacts(l, ctx)) || isChanged(l) || stay.has(l.id),
+  )
   const carrierSending = carrierChanges(wants, carriers)
   const dirty = lines.filter(isChanged).length + carrierSending.size
   const current = visible.at(cursor.row)
@@ -625,15 +642,6 @@ export function InvoiceGrid({
     if (dirty > 0 && !standard)
       return say(`還有 ${dirty} 個未儲存（:w 儲存，:e! 放棄）`, 'error')
     onPeriod(period)
-  }
-
-  /** `:show`: which invoices are listed (anything changed stays). */
-  function showOnly(next: InvoiceShow) {
-    setShow(next)
-    setStay(new Set())
-    setTicked(new Set())
-    setCursor((c) => ({ ...c, row: 0 }))
-    say(`顯示${showLabels[next]}的發票`)
   }
 
   /**
@@ -981,12 +989,7 @@ export function InvoiceGrid({
     else if (cmd === 'ignore') dismissLines(ids)
     else if (cmd === 'items') itemsNoteLines(ids)
     else if (cmd === 'carriers') goCarriers()
-    else if (name === 'show') {
-      const next = parseShow(arg)
-      if (!next)
-        return say(`看不懂「${arg}」：todo、all、done 或 ignored`, 'error')
-      showOnly(next)
-    } else if (name === 'period') {
+    else if (name === 'period') {
       if (arg === '') return goPeriod(page.currentPeriod)
       const p = parsePeriod(arg, page.currentPeriod)
       if (!p) return say(`看不懂「${arg}」：例如 11510、2026-09`, 'error')
@@ -1097,6 +1100,12 @@ export function InvoiceGrid({
         })
       case '?':
         return done(() => setHelp(true))
+      case '/':
+        return done(() => {
+          if (visual) setMode('normal')
+          filterInput.current?.focus()
+          filterInput.current?.select()
+        })
       case '<C-s>':
       case '<D-s>':
         return done(() => {
@@ -1296,6 +1305,10 @@ export function InvoiceGrid({
         case 's':
           tried.current = ''
           void save()
+          return true
+        case 'f':
+          filterInput.current?.focus()
+          filterInput.current?.select()
           return true
         default:
           return false
@@ -1584,28 +1597,6 @@ export function InvoiceGrid({
             載具
           </button>
         </div>
-        <div className="flex items-center gap-1" aria-label="顯示">
-          {(Object.keys(showLabels) as Array<InvoiceShow>).map((k) => (
-            <button
-              key={k}
-              type="button"
-              aria-pressed={show === k}
-              className={cn(
-                button,
-                show === k
-                  ? 'bg-accent text-foreground'
-                  : 'text-muted-foreground',
-              )}
-              onMouseDown={keep}
-              onClick={() => showOnly(k)}
-            >
-              {showLabels[k]}
-              <span className="amount text-xs">
-                {lines.filter((l) => inShow(l.base, k)).length}
-              </span>
-            </button>
-          ))}
-        </div>
       </div>
       {standard && (
         <StandardBar
@@ -1723,7 +1714,7 @@ export function InvoiceGrid({
                       ? page.source.status === 'none'
                         ? '還沒有連結發票存摺：到設定的「發票」填入金鑰。'
                         : `${periodText(page.period)}沒有發票。`
-                      : `${periodText(page.period)}沒有${showLabels[show]}的發票（${hidden} 張在其他分類：${standard ? '' : ':show all 看全部'}）。`}
+                      : `${periodText(page.period)}沒有符合篩選的發票（另有 ${hidden} 張）。`}
                     {lines.length === 0 && page.source.status === 'none' && (
                       <Link
                         to="/settings/invoices"
@@ -1882,7 +1873,9 @@ export function InvoiceGrid({
                   current
                     ? `${current.base.number} ${current.base.sellerName}`
                     : '',
-                  `${showLabels[show]}${hidden > 0 ? `（另有 ${hidden} 張）` : ''}`,
+                  match
+                    ? `篩選出 ${visible.length} 張（另有 ${hidden} 張）`
+                    : '',
                   standard
                     ? '點「交易」選交易 · 點「品牌」改品牌 · 右鍵更多動作 · 改完自動儲存'
                     : 'A 採用 · Enter 選交易 · x 不記錄 · dd 拿回 · gx 開啟交易 · [ ] 換期 · :w 儲存 · ? 快捷鍵',
@@ -2139,6 +2132,10 @@ function InvoiceRow({
                 className={cn(
                   cell,
                   guess && 'text-muted-foreground/70',
+                  // The transaction's own, shown only (ADR-230).
+                  shownTransaction(line) &&
+                    !(c === 'account' && confirmsPayment(line)) &&
+                    'text-muted-foreground',
                   problem &&
                     (line.on === NEW || confirmsPayment(line)) &&
                     'text-destructive',

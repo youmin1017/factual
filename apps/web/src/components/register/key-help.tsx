@@ -26,6 +26,10 @@ export const registerKeys: Array<KeyGroup> = [
       ['Ctrl-e Ctrl-y', '畫面往下、往上捲一行，游標留在畫面裡'],
       ['5j', '數字加移動：往下 5 列'],
       ['Ctrl-o Ctrl-i', '回到上一頁、再往前（例如 gx 打開後回來）'],
+      [
+        'K',
+        '在發票欄，有多張發票時：彈出所有號碼（按任何鍵或移動滑鼠關閉）；其他欄：在下方看這一格的全文（太長被截掉的備註）',
+      ],
     ],
   },
   {
@@ -1001,6 +1005,10 @@ export const invoiceKeys: Array<KeyGroup> = [
       ['Ctrl-e Ctrl-y', '畫面往下、往上捲一行，游標留在畫面裡'],
       ['[ ]', '上一期、下一期（兩個月一期）'],
       ['V', '選取幾張（A、x、d 一起改）'],
+      [
+        '/',
+        '篩選：品牌、公司、品項或號碼；is:todo 待處理、is:done 已記錄、is:ignored 已忽略，cat: acct: amt: date:',
+      ],
     ],
   },
   {
@@ -1040,10 +1048,6 @@ export const invoiceKeys: Array<KeyGroup> = [
       [':w', '儲存'],
       [':accept :ignore', '採用建議、不記錄（游標那張或選取的）'],
       [':items', '品項寫進備註（游標那張或選取的；再一次取消）'],
-      [
-        ':show todo / :show all / :show done / :show ignored',
-        '顯示待處理（預設）、全部、已記錄、已忽略的發票',
-      ],
       [
         ':period 11510',
         '到某一期（也可以打 2026-09）；只打 :period 回到這一期',
@@ -1178,6 +1182,7 @@ export const invoiceStandard: Array<Entry> = [
   ['點「品項→備註」', '切換是否用品項取代交易的備註'],
   ['Delete', '拿回勾選的選擇，已記錄的拿掉號碼'],
   ['右鍵', '採用建議、不記錄、品項寫進備註、開啟交易、載具的付款帳戶'],
+  ['Ctrl-F', '篩選發票（is:todo 只看待處理）'],
 ]
 
 /** What the 載具 list adds in standard mode. */

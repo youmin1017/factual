@@ -111,7 +111,7 @@ export function PhoneInvoices({
 }) {
   const navigate = useNavigate()
   const [toast, say] = usePhoneToast()
-  const [show, setShow] = useState<InvoiceShow>('todo')
+  const [show, setShow] = useState<InvoiceShow>('all')
   const [open, setOpen] = useState<string | null>(null)
   /** The new transaction being chosen in the sheet (its account, category). */
   const [draft, setDraft] = useState<InvoiceLine | null>(null)
@@ -317,7 +317,7 @@ export function PhoneInvoices({
         </div>
         <SourceLine source={page.source} className="text-xs" />
         <div className="flex gap-1 text-sm">
-          {(['todo', 'all'] as const).map((k) => (
+          {(['all', 'todo'] as const).map((k) => (
             <button
               key={k}
               type="button"

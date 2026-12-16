@@ -27,6 +27,7 @@ export function FilterBar({
   className,
   label = '篩選交易',
   placeholder = '篩選：cat:飲食 date:thismonth payee:全聯（/）',
+  unit = '筆',
 }: {
   /** The query in force ('' for none). */
   text: string
@@ -46,6 +47,8 @@ export function FilterBar({
   /** What is filtered, for the field's name. */
   label?: string
   placeholder?: string
+  /** What the count counts (筆 transactions, 張 invoices). */
+  unit?: string
 }) {
   const [value, setValue] = useState(text)
   const [problem, setProblem] = useState<string | null>(null)
@@ -245,7 +248,9 @@ export function FilterBar({
       ) : (
         summary && (
           <span className="flex items-baseline gap-2 text-muted-foreground">
-            <span>{summary.count} 筆</span>
+            <span>
+              {summary.count} {unit}
+            </span>
             <span>合計</span>
             <Amount
               value={summary.total}

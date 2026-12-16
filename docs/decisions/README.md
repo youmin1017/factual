@@ -244,7 +244,7 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 209 | A transaction carries its e-invoice number | [invoices](invoices.md) | partly superseded by [ADR-217](invoices.md) |
 | 210 | Invoices come from 發票存摺's MCP server, which the API calls itself | [invoices](invoices.md) | partly superseded by [ADR-214](invoices.md) |
 | 211 | Invoices are matched to transactions on the server | [invoices](invoices.md) | current |
-| 212 | The 發票 page | [invoices](invoices.md) | current |
+| 212 | The 發票 page | [invoices](invoices.md) | partly superseded by [ADR-230](invoices.md) |
 | 213 | The connector reads invoices | [invoices](invoices.md) | current |
 | 214 | Invoices are fetched a period at a time, when wanted | [invoices](invoices.md) | current |
 | 215 | A company's brands are payees, learned from every transaction with its invoice | [invoices](invoices.md) | partly superseded by [ADR-225](editor.md) |
@@ -262,5 +262,7 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 227 | The gutter leaves room around its marks | [editor](editor.md) | current |
 | 228 | A payee is a person or a business, as the user says, else as guessed | [editor](editor.md) | partly superseded by [ADR-229](editor.md) |
 | 229 | A payee not split with is guessed a business; the kinds read 使用者 and 店家 | [editor](editor.md) | current |
+| 230 | The 發票 page lists every invoice and is filtered as the other lists are; a recorded line shows its transaction's account and category | [invoices](invoices.md) | current |
+| 231 | The register's text columns narrow before it scrolls sideways; the other invoice numbers show on hover and K shows a cell in full | [editor](editor.md) | current |
 
 <!-- index:end -->

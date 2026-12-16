@@ -24,6 +24,11 @@ import {
   ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from '#/components/ui/context-menu'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '#/components/ui/tooltip'
 import { api } from '#/lib/api'
 import { errorCodeMessage } from '#/lib/apiError'
 import {
@@ -139,9 +144,9 @@ const widths: Record<Column, number> = {
   outflow: 112,
   inflow: 112,
   cleared: 52,
-  invoice: 120,
+  invoice: 108,
 }
-const BALANCE = 124
+const BALANCE = 100
 /** A cell's padding on both sides (px-2). */
 const CELL_PADDING = 16
 const labels: Record<Column, string> = {
@@ -171,7 +176,22 @@ interface Layout {
   width: number
 }
 
-/** Column positions for a register `room` pixels wide (at least its minimum). */
+/**
+ * How narrow the text columns may get when the register is narrower than
+ * the columns want, before it scrolls sideways.
+ */
+const narrowest: Partial<Record<Column, number>> = {
+  account: 120,
+  payee: 128,
+  note: 120,
+  category: 128,
+}
+
+/**
+ * Column positions for a register `room` pixels wide: the room beyond the
+ * columns' widths goes to the text columns; when there is less, they give
+ * it up in step down to their narrowest, and only then does it scroll.
+ */
 function layoutOf(
   columns: Array<Column>,
   room: number,
@@ -179,11 +199,24 @@ function layoutOf(
 ): Layout {
   const least = columns.reduce((sum, c) => sum + widths[c], gutter + BALANCE)
   const extra = Math.max(0, room - least)
+  const slack = columns.reduce(
+    (sum, c) => sum + widths[c] - (narrowest[c] ?? widths[c]),
+    0,
+  )
+  // The share of its slack each text column gives up (0 with room enough).
+  const give =
+    room > 0 && room < least && slack > 0
+      ? Math.min(1, (least - room) / slack)
+      : 0
   const lefts = {} as Record<Column, number>
   const sized = {} as Record<Column, number>
   let x = gutter
   for (const c of columns) {
-    sized[c] = widths[c] + Math.floor(extra * (stretch[c] ?? 0))
+    const slackOf = widths[c] - (narrowest[c] ?? widths[c])
+    sized[c] =
+      widths[c] +
+      Math.floor(extra * (stretch[c] ?? 0)) -
+      Math.ceil(slackOf * give)
     lefts[c] = x
     x += sized[c]
   }
@@ -438,6 +471,19 @@ export function RegisterGrid({
     return { ...made, rows: visible(made.rows) }
   })
   const [rows, setRows] = useState<Array<Row>>(init.rows)
+  /** The row whose invoice numbers K shows in their popover (ADR-231). */
+  const [peek, setPeek] = useState<string | null>(null)
+  // The popover K opened goes at the next key or when the mouse moves.
+  useEffect(() => {
+    if (peek === null) return
+    const close = () => setPeek(null)
+    window.addEventListener('pointermove', close, { once: true })
+    window.addEventListener('pointerdown', close, { once: true })
+    return () => {
+      window.removeEventListener('pointermove', close)
+      window.removeEventListener('pointerdown', close)
+    }
+  }, [peek])
   // The register opens at its top left, as a buffer does.
   const [cursor, setCursor] = useState({
     row: 0,
@@ -2794,6 +2840,22 @@ export function RegisterGrid({
         })
       case '?':
         return done(() => setHelp(true))
+      // The whole of the cell, as Vim's K looks up the word: a cut-off
+      // note, every invoice number of a transaction.
+      case 'K':
+        return done(() => {
+          if (!current) return
+          // The invoice numbers in the popover hovering shows.
+          // Several: one shows in full already.
+          if (
+            column === 'invoice' &&
+            !atDetail &&
+            invoiceNumbers(invoiceOf(current) ?? '').length > 1
+          )
+            return setPeek(current.key)
+          const text = cellText(current, column)
+          say(text ? `${labels[column]}：${text}` : `${labels[column]}是空的`)
+        })
       case '/':
         return done(() => {
           if (visual) endVisual()
@@ -3392,6 +3454,8 @@ export function RegisterGrid({
   }
 
   const feed = useKeyFeed(keymap, 'register', (k) => {
+    // K's popover stays until the next key.
+    if (peek !== null) setPeek(null)
     if (mode === 'insert') return runInsert(k)
     if (mode === 'command') return runCommandKey(k)
     return runNormal(k)
@@ -3671,6 +3735,7 @@ export function RegisterGrid({
                         top={item.index * ROW_HEIGHT}
                         open={expanded.has(row.key)}
                         active={v.index === cursor.row}
+                        peek={peek === row.key}
                         onFold={() => {
                           if (mode === 'insert' && !commitCell(edit)) return
                           toggleDetails(v.index, false)
@@ -3899,6 +3964,7 @@ function RowView({
   top,
   open,
   active,
+  peek,
   onFold,
   movedTo,
   installment,
@@ -3921,6 +3987,8 @@ function RowView({
   open: boolean
   /** The cursor's row: its arrow shows, as under the mouse. */
   active: boolean
+  /** K: its invoice numbers' popover is open. */
+  peek: boolean
   onFold: () => void
   /** The account it was moved to, when that one is not on this page. */
   movedTo: string | null
@@ -4161,26 +4229,18 @@ function RowView({
           </span>
         )
       case 'invoice': {
-        const numbers = invoiceNumbers(invoiceOf(row) ?? '')
         return (
-          <span
+          <InvoiceCell
             key={c}
-            data-col={col}
+            col={col}
             className={cn(
               cell,
               'font-mono text-xs text-muted-foreground',
               problem?.field === 'invoice' && 'text-destructive',
             )}
-            title={numbers.length > 1 ? numbers.join('\n') : undefined}
-          >
-            {/* The count of the others never gives way to the first number. */}
-            <span className="truncate">{numbers[0] ?? ''}</span>
-            {numbers.length > 1 && (
-              <span className="ml-1 shrink-0 text-kraft">
-                +{numbers.length - 1}
-              </span>
-            )}
-          </span>
+            numbers={invoiceNumbers(invoiceOf(row) ?? '')}
+            peek={peek}
+          />
         )
       }
     }
@@ -4300,6 +4360,49 @@ function RowView({
  * instalments (ADR-171, ADR-174): its periods and yearly rate, typed in
  * their cells.
  */
+/**
+ * The 發票 cell: the first number and how many more; every number in a
+ * popover above it on hover, or opened with K (ADR-231).
+ */
+function InvoiceCell({
+  col,
+  className,
+  numbers,
+  peek,
+}: {
+  col: number
+  className: string
+  numbers: Array<string>
+  peek: boolean
+}) {
+  const [hovered, setHovered] = useState(false)
+  const shown = (
+    <span data-col={col} className={className}>
+      {/* The count of the others never gives way to the first number. */}
+      <span className="truncate">{numbers[0] ?? ''}</span>
+      {numbers.length > 1 && (
+        <span className="ml-1 shrink-0 text-kraft">+{numbers.length - 1}</span>
+      )}
+    </span>
+  )
+  if (numbers.length === 0) return shown
+  return (
+    <Tooltip
+      open={peek || (hovered && numbers.length > 1)}
+      onOpenChange={setHovered}
+    >
+      <TooltipTrigger asChild>{shown}</TooltipTrigger>
+      <TooltipContent side="top" sideOffset={4} className="py-2">
+        <ul className="font-mono leading-relaxed">
+          {numbers.map((n) => (
+            <li key={n}>{n}</li>
+          ))}
+        </ul>
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
 function DetailRow({
   row,
   top,

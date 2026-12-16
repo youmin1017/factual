@@ -248,6 +248,8 @@ select t.id, t.date, t.payee_id, coalesce(p.name, '')::text as payee, t.note,
        sum(-e.amount) filter (where e.amount < 0 and a.kind <> 'friend')::bigint as paid,
        (array_agg(e.account_id order by e.amount) filter (where e.amount < 0 and a.kind <> 'friend')
        )[1]::uuid as account_id,
+       coalesce((array_agg(e.category_id order by e.amount) filter (where e.category_id is not null))[1],
+                '00000000-0000-0000-0000-000000000000')::uuid as category_id,
        coalesce(bool_or(a.kind = 'suspense' and e.amount < 0), false)::boolean as unconfirmed,
        coalesce((select array_agg(ti.number order by ti.number) from transaction_invoices ti where ti.transaction_id = t.id),
                 '{}')::text[] as numbers
@@ -281,6 +283,7 @@ type ListInvoiceCandidatesRow struct {
 	Note        string
 	Paid        int64
 	AccountID   uuid.UUID
+	CategoryID  uuid.UUID
 	Unconfirmed bool
 	Numbers     []string
 }
@@ -288,6 +291,7 @@ type ListInvoiceCandidatesRow struct {
 // The budget's purchases between two days: not an opening balance or an
 // adjustment, with a categorized entry or one on a friend's account, what
 // they paid from the budget's own accounts and the invoices they carry.
+// Their category is the one that spent most (the nil id for none).
 // What a shared expense's transaction pays from the suspense account is
 // what the owner paid and has not said from where (unconfirmed, ADR-223).
 func (q *Queries) ListInvoiceCandidates(ctx context.Context, arg ListInvoiceCandidatesParams) ([]ListInvoiceCandidatesRow, error) {
@@ -307,6 +311,7 @@ func (q *Queries) ListInvoiceCandidates(ctx context.Context, arg ListInvoiceCand
 			&i.Note,
 			&i.Paid,
 			&i.AccountID,
+			&i.CategoryID,
 			&i.Unconfirmed,
 			&i.Numbers,
 		); err != nil {
@@ -456,6 +461,8 @@ const listInvoiceRecorded = `-- name: ListInvoiceRecorded :many
 select ti.number, t.id, t.date, t.payee_id, coalesce(p.name, '')::text as payee, t.note,
        coalesce(sum(-e.amount) filter (where e.amount < 0 and a.kind <> 'friend'), 0)::bigint as paid,
        (array_agg(e.account_id order by e.amount))[1]::uuid as account_id,
+       coalesce((array_agg(e.category_id order by e.amount) filter (where e.category_id is not null))[1],
+                '00000000-0000-0000-0000-000000000000')::uuid as category_id,
        coalesce(bool_or(a.kind = 'suspense' and e.amount < 0), false)::boolean as unconfirmed,
        coalesce((select array_agg(x.number order by x.number) from transaction_invoices x where x.transaction_id = t.id),
                 '{}')::text[] as numbers
@@ -482,12 +489,14 @@ type ListInvoiceRecordedRow struct {
 	Note        string
 	Paid        int64
 	AccountID   uuid.UUID
+	CategoryID  uuid.UUID
 	Unconfirmed bool
 	Numbers     []string
 }
 
 // The budget's transactions that carry any of the numbers, as a candidate
-// is shown, with all the numbers each carries.
+// is shown, with all the numbers each carries and the category that spent
+// most (the nil id for none).
 func (q *Queries) ListInvoiceRecorded(ctx context.Context, arg ListInvoiceRecordedParams) ([]ListInvoiceRecordedRow, error) {
 	rows, err := q.db.Query(ctx, listInvoiceRecorded, arg.BudgetID, arg.Numbers)
 	if err != nil {
@@ -506,6 +515,7 @@ func (q *Queries) ListInvoiceRecorded(ctx context.Context, arg ListInvoiceRecord
 			&i.Note,
 			&i.Paid,
 			&i.AccountID,
+			&i.CategoryID,
 			&i.Unconfirmed,
 			&i.Numbers,
 		); err != nil {

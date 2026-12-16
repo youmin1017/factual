@@ -25,7 +25,8 @@ import type { Transaction } from './register'
 //                     size (hledger's rule)
 //   inv:XY12345678    an e-invoice number, or a part of one (ADR-209,
 //                     ADR-217); inv:none without one, inv:any with any
-//   is:review         a state: waiting for review (待確認, ADR-221)
+//   is:review         a state: waiting for review (待確認, ADR-221); on the
+//                     發票 page an invoice's: is:todo, is:done… (ADR-230)
 
 export type Field =
   | 'cat'
@@ -81,8 +82,20 @@ const FIELD_NAMES: Record<Exclude<Field, 'text'>, Array<string>> = {
   is: ['is'],
 }
 
-/** The states `is:` takes, with what each means. */
-const STATES: Array<[state: string, hint: string]> = [['review', '待確認']]
+/** A state `is:` takes, with what it means. */
+export type QueryState = [state: string, hint: string]
+
+/** The states `is:` takes for transactions (the register's). */
+export const TRANSACTION_STATES: Array<QueryState> = [['review', '待確認']]
+
+/** The states `is:` takes for invoices (the 發票 page's, ADR-230). */
+export const INVOICE_STATES: Array<QueryState> = [
+  ['todo', '待處理：未記錄或有相符交易'],
+  ['unrecorded', '未記錄'],
+  ['suggested', '有相符交易'],
+  ['done', '已記錄（這個或其他帳本）'],
+  ['ignored', '已忽略'],
+]
 
 const fieldOf = new Map<string, Exclude<Field, 'text'>>(
   Object.entries(FIELD_NAMES).flatMap(([f, names]) =>
@@ -121,11 +134,13 @@ export function words(text: string): Array<string> {
 
 /**
  * Reads a query; an empty text is an empty query (everything). Relative
- * dates (`thismonth`) are read against `today`.
+ * dates (`thismonth`) are read against `today`; `is:` takes `states`
+ * (the transactions' unless said).
  */
 export function parseQuery(
   text: string,
   today: Date = new Date(),
+  states: Array<QueryState> = TRANSACTION_STATES,
 ): Query | { error: string } {
   const terms: Array<Term> = []
   for (const raw of words(text)) {
@@ -149,8 +164,10 @@ export function parseQuery(
     const term: Term = { field, negate, value }
     if (field === 'is') {
       term.value = value.toLowerCase()
-      if (!STATES.some(([st]) => st === term.value))
-        return { error: `看不懂的狀態：${value}（is:review 是待確認）` }
+      if (!states.some(([st]) => st === term.value))
+        return {
+          error: `看不懂的狀態：${value}（${states.map(([st, hint]) => `is:${st} 是${hint.split('：')[0]}`).join('、')}）`,
+        }
     } else if (field === 'kind') {
       term.value = value.toLowerCase()
       if (term.value !== 'expense' && term.value !== 'income')
@@ -562,6 +579,118 @@ export function payeeMatcher(
     })
 }
 
+/** What an invoice is found by on the 發票 page (ADR-230). */
+export interface InvoiceFacts {
+  number: string
+  /** The invoice's day, ISO. */
+  date: string
+  amount: number
+  /** What the line calls the seller (品牌), and the transaction's payee. */
+  brands: Array<string>
+  sellerName: string
+  sellerTaxId: string
+  /** Its items, as the 品項 column shows them. */
+  items: string
+  /** The carrier, as the 載具 column shows it. */
+  carrier: string
+  status: 'unrecorded' | 'suggested' | 'recorded' | 'elsewhere' | 'dismissed'
+  /** The account and category its line shows (the transaction's, or the new one's). */
+  accountId: string | null
+  categoryId: string | null
+}
+
+/** The fields an invoice is filtered by. */
+const INVOICE_FIELDS: ReadonlySet<Field> = new Set([
+  'text',
+  'payee',
+  'cat',
+  'acct',
+  'note',
+  'date',
+  'amt',
+  'inv',
+  'is',
+])
+
+/**
+ * A query read against invoices (the 發票 page's `/`, ADR-230): free words
+ * are found in the brand, the company's name, the start of its tax ID, the
+ * items, the number or the carrier; `payee:` the brand, `note:` the items,
+ * `cat:` and `acct:` what the line shows, `date:`, `amt:` (an invoice is
+ * spending: a signed amount is negative), `inv:` the number and `is:` its
+ * state (todo, unrecorded, suggested, done, ignored). Words of one field
+ * are alternatives, free words must all be found, as for transactions.
+ */
+export function invoiceMatcher(
+  query: Query,
+  ctx: Pick<QueryContext, 'categories' | 'accounts' | 'minorUnits'>,
+): ((f: InvoiceFacts) => boolean) | { error: string } {
+  const other = query.terms.find((t) => !INVOICE_FIELDS.has(t.field))
+  if (other)
+    return {
+      error: `發票不能用 ${other.field}: 篩選（可以用文字、payee: cat: acct: note: date: amt: inv: is:）`,
+    }
+  const catSets = new Map<Term, Set<string>>()
+  for (const t of query.terms)
+    if (t.field === 'cat')
+      catSets.set(t, categoriesNamed(t.value, ctx.categories))
+  const has = (text: string | null | undefined, v: string) =>
+    !!text && lower(text).includes(lower(v))
+  const holds = (t: Term, f: InvoiceFacts): boolean => {
+    switch (t.field) {
+      case 'payee':
+        return f.brands.some((b) => has(b, t.value))
+      case 'note':
+        return has(f.items, t.value)
+      case 'cat':
+        return f.categoryId !== null && !!catSets.get(t)?.has(f.categoryId)
+      case 'acct': {
+        const name = f.accountId ? ctx.accounts.get(f.accountId)?.name : ''
+        return has(name, t.value)
+      }
+      case 'date': {
+        const r = t.dates
+        return !!r && (!r.from || f.date >= r.from) && (!r.to || f.date <= r.to)
+      }
+      case 'amt':
+        return !!t.amount && amountHolds(t.amount, -f.amount, ctx.minorUnits)
+      case 'inv':
+        return has(f.number, t.value.replace(/[\s-]+/g, ''))
+      case 'is':
+        switch (t.value) {
+          case 'todo':
+            return f.status === 'unrecorded' || f.status === 'suggested'
+          case 'done':
+            return f.status === 'recorded' || f.status === 'elsewhere'
+          case 'ignored':
+            return f.status === 'dismissed'
+          default:
+            return f.status === t.value
+        }
+      default:
+        return (
+          f.brands.some((b) => has(b, t.value)) ||
+          has(f.sellerName, t.value) ||
+          (/^\d+$/.test(t.value) && f.sellerTaxId.startsWith(t.value)) ||
+          has(f.items, t.value) ||
+          has(f.number, t.value) ||
+          has(f.carrier, t.value)
+        )
+    }
+  }
+  const fields = [...INVOICE_FIELDS]
+  return (f) =>
+    fields.every((field) => {
+      const yes = query.terms.filter((t) => t.field === field && !t.negate)
+      const no = query.terms.filter((t) => t.field === field && t.negate)
+      const ok =
+        field === 'text'
+          ? yes.every((t) => holds(t, f))
+          : yes.length === 0 || yes.some((t) => holds(t, f))
+      return ok && !no.some((t) => holds(t, f))
+    })
+}
+
 /**
  * What the transactions in the query add up to on the accounts shown:
  * their entries there that the query counts (a category's spending with
@@ -608,6 +737,8 @@ export interface QuerySources {
   labels: Array<string>
   accounts: Array<string>
   payees: Array<string>
+  /** The states `is:` offers; the transactions' when left out. */
+  states?: Array<QueryState>
 }
 
 export interface Completion {
@@ -651,6 +782,13 @@ const fieldHint: Record<Exclude<Field, 'text'>, string> = {
   amt: '金額，例如 amt:>500',
   inv: '發票號碼，例如 inv:none',
   is: '狀態，例如 is:review（待確認）',
+}
+
+/** What `is:` says on a page with states of its own. */
+function stateHint(states: Array<QueryState> | undefined): string {
+  if (!states) return fieldHint.is
+  const [st, hint] = states[0]
+  return `狀態，例如 is:${st}（${hint.split('：')[0]}）`
 }
 
 /** The date words and periods offered after `date:`, today first. */
@@ -757,14 +895,14 @@ export function queryCompletions(
             field: false,
           }))
       case 'is':
-        return STATES.filter(([st]) => st.startsWith(lower(v))).map(
-          ([st, hint]) => ({
+        return (sources.states ?? TRANSACTION_STATES)
+          .filter(([st]) => st.startsWith(lower(v)))
+          .map(([st, hint]) => ({
             word: `is:${st}`,
             label: `is:${st}`,
             hint,
             field: false,
-          }),
-        )
+          }))
       case 'date':
         return dateWords(today)
           .filter(([d]) => d.startsWith(lower(v)))
@@ -804,7 +942,7 @@ export function queryCompletions(
     .map((f) => ({
       word: `${f}:`,
       label: `${f}:`,
-      hint: fieldHint[f],
+      hint: f === 'is' ? stateHint(sources.states) : fieldHint[f],
       field: true,
     }))
   const names =

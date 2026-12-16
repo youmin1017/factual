@@ -58,8 +58,10 @@ type matchTx struct {
 	payeeID uuid.NullUUID
 	payee   string
 	account uuid.UUID
-	note    string
-	paid    int64
+	// category is the one that spent most, uuid.Nil for none (shown only).
+	category uuid.UUID
+	note     string
+	paid     int64
 	// numbers are the invoices it carries (ADR-217).
 	numbers []string
 	// left is what its invoices do not explain of what it paid.

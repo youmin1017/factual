@@ -2,6 +2,7 @@ import { formatAmount } from './money.ts'
 import { findCategory } from './register.ts'
 import type { Schemas } from './api'
 import type { Option } from './form'
+import type { InvoiceFacts } from './query.ts'
 import type { Context } from './register.ts'
 
 // The 發票 page (ADR-212): one period of the caller's e-invoices, fetched
@@ -232,19 +233,12 @@ export function mergeSaved(
 
 export type InvoiceShow = 'todo' | 'all' | 'done' | 'ignored'
 
-export const showLabels: Record<InvoiceShow, string> = {
-  todo: '待處理',
-  all: '全部',
-  done: '已記錄',
-  ignored: '已忽略',
-}
-
-/** Whether the line is shown: what `:show` asks for, and anything changed. */
+/** Whether the phone lists the line: what its buttons ask for, and anything changed. */
 export function isShown(line: InvoiceLine, show: InvoiceShow): boolean {
   return isChanged(line) || inShow(line.base, show)
 }
 
-/** Whether a saved invoice is among those `:show` lists (its count). */
+/** Whether a saved invoice is among those the phone's buttons list (its count). */
 export function inShow(inv: Invoice, show: InvoiceShow): boolean {
   const s = inv.status
   switch (show) {
@@ -257,14 +251,6 @@ export function inShow(inv: Invoice, show: InvoiceShow): boolean {
     case 'ignored':
       return s === 'dismissed'
   }
-}
-
-export function parseShow(text: string): InvoiceShow | null {
-  const t = text.trim()
-  if (t === '' || t === 'todo' || t === '待處理') return 'todo'
-  for (const [k, label] of Object.entries(showLabels))
-    if (t === k || t === label) return k as InvoiceShow
-  return null
 }
 
 /** What the line's 狀態 says: what is saved, or what :w will do. */
@@ -475,15 +461,55 @@ export function invoiceCellText(
     case 'itemsNote':
       return takesItemsNote(line) && itemsNoteOf(line) ? '✓' : ''
     case 'account':
-      return showsParts(line) || confirmsPayment(line)
-        ? (ctx.accounts.get(line.accountId ?? '')?.name ?? '')
-        : ''
+      return ctx.accounts.get(shownAccountId(line) ?? '')?.name ?? ''
     case 'category':
-      return showsParts(line)
-        ? (ctx.categories.get(line.categoryId ?? '')?.path ?? '')
-        : ''
+      return ctx.categories.get(shownCategoryId(line) ?? '')?.path ?? ''
     case 'split':
       return line.on === NEW && line.split ? line.split.name : ''
+  }
+}
+
+/**
+ * The transaction whose account and category the line shows, read-only
+ * (ADR-230): the one it is recorded on or was put on, so a recorded line
+ * does not go blank there.
+ */
+export function shownTransaction(line: InvoiceLine): InvoiceTransaction | null {
+  if (showsParts(line)) return null
+  return transactionOf(line, line.on)
+}
+
+/** The account the 帳戶 cell shows: typed or guessed, else the transaction's. */
+export function shownAccountId(line: InvoiceLine): string | null {
+  if (showsParts(line) || confirmsPayment(line)) return line.accountId
+  return shownTransaction(line)?.accountId ?? null
+}
+
+/** The category the 類別 cell shows: typed or guessed, else the transaction's. */
+export function shownCategoryId(line: InvoiceLine): string | null {
+  if (showsParts(line)) return line.categoryId
+  return shownTransaction(line)?.categoryId ?? null
+}
+
+/** What the filter (`/`, ADR-230) finds a line by. */
+export function invoiceFacts(
+  line: InvoiceLine,
+  ctx: InvoiceContext,
+): InvoiceFacts {
+  const inv = line.base
+  const payee = transactionOf(line, line.on ?? inv.suggestion)?.payee
+  return {
+    number: inv.number,
+    date: inv.date,
+    amount: inv.amount,
+    brands: [line.brand, inv.brand, ...(payee ? [payee] : [])],
+    sellerName: inv.sellerName,
+    sellerTaxId: inv.sellerTaxId,
+    items: itemsText(inv),
+    carrier: invoiceCellText(line, 'carrier', ctx),
+    status: inv.status,
+    accountId: shownAccountId(line),
+    categoryId: shownCategoryId(line),
   }
 }
 

@@ -149,8 +149,8 @@ func (s *Service) loadMatchInput(ctx context.Context, budgetID, user uuid.UUID, 
 	in.recorded = make(map[string]matchTx, len(recorded))
 	for _, r := range recorded {
 		in.recorded[r.Number] = matchTx{
-			id: r.ID, day: r.Date, payeeID: r.PayeeID, payee: r.Payee, account: r.AccountID, note: r.Note, paid: r.Paid, numbers: r.Numbers,
-			unconfirmed: r.Unconfirmed,
+			id: r.ID, day: r.Date, payeeID: r.PayeeID, payee: r.Payee, account: r.AccountID, category: r.CategoryID, note: r.Note,
+			paid: r.Paid, numbers: r.Numbers, unconfirmed: r.Unconfirmed,
 		}
 	}
 	elsewhere, err := s.q.ListInvoiceHoldersElsewhere(ctx, db.ListInvoiceHoldersElsewhereParams{UserID: user, BudgetID: budgetID, Numbers: numbers})
@@ -221,7 +221,7 @@ func (s *Service) loadMatchInput(ctx context.Context, budgetID, user uuid.UUID, 
 			continue
 		}
 		in.purchases = append(in.purchases, matchTx{
-			id: r.ID, day: r.Date, payeeID: r.PayeeID, payee: r.Payee, account: r.AccountID, note: r.Note,
+			id: r.ID, day: r.Date, payeeID: r.PayeeID, payee: r.Payee, account: r.AccountID, category: r.CategoryID, note: r.Note,
 			paid: r.Paid, numbers: r.Numbers, left: left, unconfirmed: r.Unconfirmed,
 		})
 	}
@@ -237,10 +237,14 @@ func (s *Service) loadMatchInput(ctx context.Context, budgetID, user uuid.UUID, 
 }
 
 func invoiceTxOut(t matchTx, score int) api.InvoiceTransaction {
-	return api.InvoiceTransaction{
+	out := api.InvoiceTransaction{
 		Id: t.id, Date: openapi_types.Date{Time: t.day}, Payee: t.payee, AccountId: t.account, Note: t.note, Paid: t.paid,
 		Numbers: orEmpty(t.numbers), Score: int32(score), Unconfirmed: t.unconfirmed,
 	}
+	if t.category != uuid.Nil {
+		out.CategoryId = &t.category
+	}
+	return out
 }
 
 func minTime(a, b time.Time) time.Time {

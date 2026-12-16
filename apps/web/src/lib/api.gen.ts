@@ -3294,6 +3294,11 @@ export interface components {
        * @description The account it paid from.
        */
       accountId: string
+      /**
+       * Format: uuid
+       * @description The category of its entry that spent most; null without one. Shown on the 發票 page beside the account.
+       */
+      categoryId?: string | null
       note: string
       /**
        * Format: int64
