@@ -156,6 +156,7 @@ function invoice(over: Partial<Invoice>): Invoice {
     suggestion: null,
     together: [],
     candidates: [],
+    others: [],
     brand: '大大',
     brands: [],
     guess: {
@@ -351,6 +352,40 @@ assert.deepEqual(
   ],
 )
 assert.equal(transactionOptions(recorded, ctx).at(-1)?.label, '拿掉號碼')
+
+// Purchases of another amount, last, to pick by hand (ADR-232): an Uber
+// order paid less than the restaurant's invoice after a coupon.
+const [coupon] = invoiceLines([
+  invoice({
+    id: 'inv-7',
+    others: [
+      { ...tx('tx-uber', '2026-11-05', 'Uber Eats'), paid: 280 },
+      {
+        ...tx('tx-more', '2026-11-06', ''),
+        paid: 1_250,
+        numbers: ['ZZ00000001'],
+      },
+    ],
+  }),
+])
+assert.deepEqual(
+  transactionOptions(coupon, ctx).map((o) => [o.value, o.hint]),
+  [
+    [NEW, '用帳戶、類別兩欄'],
+    ['none', '忽略'],
+    ['tx-uber', '金額不同 · 付 280'],
+    ['tx-more', '金額不同 · 付 1,250，已有 1 張'],
+  ],
+)
+const onUber = pickTransaction(coupon, 'tx-uber') as InvoiceLine
+assert.equal(onUber.on, 'tx-uber')
+assert.equal(statusText(onUber), '將記到交易')
+assert.equal(cell(onUber, 'transaction'), '11/05 Uber Eats · 玉山卡')
+assert.deepEqual(
+  [actionOf(onUber)?.action, actionOf(onUber)?.transactionId],
+  ['link', 'tx-uber'],
+  'linked as any candidate is',
+)
 assert.equal((pickTransaction(suggested, 'tx-2') as InvoiceLine).on, 'tx-2')
 assert.equal(
   (pickTransaction(suggested, 'none') as InvoiceLine).dismissed,

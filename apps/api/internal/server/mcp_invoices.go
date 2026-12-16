@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -67,6 +68,7 @@ type invoiceOut struct {
 	Suggestion *invoiceTxOut    `json:"suggestion,omitempty"`
 	Together   []string         `json:"suggestedWith,omitempty"`
 	Candidates []invoiceTxOut   `json:"otherCandidates,omitempty"`
+	Others     []invoiceTxOut   `json:"otherAmounts,omitempty"`
 	Guess      *invoiceGuessOut `json:"newTransaction,omitempty"`
 }
 
@@ -97,7 +99,9 @@ func addInvoiceTools(srv *mcp.Server, m *mcpCaller, tool func(name, title, descr
 			"suggestedWith names other invoices issued within the hour that add up to it together) "+
 			"or unrecorded (newTransaction: what a new transaction would be, payee, account, category and note guessed from what the budget learned). "+
 			"Record them with record_invoices, asking first about anything guessed. "+
-			"otherCandidates are other transactions that fit the amount within three days; carriers says which account each carrier pays from. "+
+			"otherCandidates are other transactions that fit the amount within three days; "+
+			"otherAmounts are transactions within three days whose amount is not the invoice's (a coupon the seller's invoice does not show, a delivery fee billed on its own invoice), never suggested: link one only when the user says the invoice belongs to it; "+
+			"carriers says which account each carrier pays from. "+
 			"A transaction marked unconfirmed is a shared expense someone else recorded that the caller paid, still paid from 待確認付款: linking the invoice to it may say which account paid (account). Amounts are TWD."),
 		answer(m.invoices))
 	if !write {
@@ -210,6 +214,9 @@ func (m *mcpCaller) invoices(ctx context.Context, in invoicesIn) (any, error) {
 			}
 			o.Candidates = append(o.Candidates, tx(c))
 		}
+		for _, c := range inv.Others {
+			o.Others = append(o.Others, tx(c))
+		}
 		if inv.Status == api.InvoiceStatusUnrecorded || inv.Status == api.InvoiceStatusDismissed {
 			g := &invoiceGuessOut{Payee: inv.Guess.Payee, Category: n.path(inv.Guess.CategoryId), Note: inv.Guess.Note}
 			if inv.Guess.AccountId != nil {
@@ -254,7 +261,7 @@ func carrierWord(c api.InvoiceCarrier) string {
 type invoiceRecordIn struct {
 	Number        string   `json:"number" jsonschema:"the invoice's number, e.g. XY12345678"`
 	Action        string   `json:"action" jsonschema:"link, create, split, dismiss, restore or unlink"`
-	TransactionID string   `json:"transactionId,omitempty" jsonschema:"link: the transaction's id (list_invoices' suggestion or otherCandidates, or get_register)"`
+	TransactionID string   `json:"transactionId,omitempty" jsonschema:"link: the transaction's id (list_invoices' suggestion, otherCandidates or otherAmounts, or get_register)"`
 	Brand         string   `json:"brand,omitempty" jsonschema:"create and split: the payee (the invoice's brand when left out); link: the transaction's payee from now on (left out, it keeps its own)"`
 	Account       string   `json:"account,omitempty" jsonschema:"create and split: the account it was paid from, by name (newTransaction's guess when left out); link to an unconfirmed transaction: the account that paid (left out, it stays 待確認付款)"`
 	Category      string   `json:"category,omitempty" jsonschema:"create: the category, by path or name (newTransaction's guess when left out), needed on an on-budget account; split: the category of the caller's share"`
@@ -350,7 +357,7 @@ func (m *mcpCaller) recordInvoices(ctx context.Context, in recordInvoicesIn) (an
 			}
 			// By default the items go into a note that is empty, and the
 			// brand onto a transaction without a payee.
-			for _, c := range append(inv.Candidates, derefTx(inv.Transaction)...) {
+			for _, c := range slices.Concat(inv.Candidates, inv.Others, derefTx(inv.Transaction)) {
 				if c.Id != id {
 					continue
 				}

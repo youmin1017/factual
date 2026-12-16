@@ -308,7 +308,11 @@ export function transactionOf(
   if (!id || id === NEW) return null
   const inv = line.base
   if (inv.transaction?.id === id) return inv.transaction
-  return inv.candidates.find((c) => c.id === id) ?? null
+  return (
+    inv.candidates.find((c) => c.id === id) ??
+    inv.others.find((c) => c.id === id) ??
+    null
+  )
 }
 
 /** A transaction as a cell shows it: 11/05 大大超市 · 玉山卡. */
@@ -608,6 +612,14 @@ export function transactionOptions(
       ? { value: 'none', label: '拿掉號碼' }
       : { value: 'none', label: '不記錄', hint: '忽略' },
   )
+  // Of another amount, last (ADR-232): a coupon the seller's invoice does
+  // not show, a fee billed apart from what the payment already carries.
+  for (const c of inv.others)
+    out.push({
+      value: c.id,
+      label: describeTransaction(c, ctx),
+      hint: `金額不同 · 付 ${formatAmount(c.paid, ctx.minorUnits)}${c.numbers.length > 0 ? `，已有 ${c.numbers.length} 張` : ''}`,
+    })
   return out
 }
 

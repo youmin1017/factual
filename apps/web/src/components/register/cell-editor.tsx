@@ -37,6 +37,7 @@ export function CellEditor({
   enterHint,
   secret,
   caretPoint,
+  minListWidth = 240,
 }: {
   inputRef: React.RefObject<HTMLElement | null>
   value: string
@@ -67,10 +68,12 @@ export function CellEditor({
   secret?: boolean
   /** Where the cell was clicked: the caret goes there (standard mode). */
   caretPoint?: { x: number; y: number } | null
+  /** How wide the list is at least, for options with long hints. */
+  minListWidth?: number
 }) {
   const day = calendar ? fromIso(calendar.value) : undefined
   const thisYear = new Date().getFullYear()
-  const listWidth = Math.max(width, 240)
+  const listWidth = Math.max(width, minListWidth)
   // An option's room beside its padding and the gap before the hint.
   const optionRoom = listWidth - 30
   // A hint takes what its label leaves, at most half when the label needs

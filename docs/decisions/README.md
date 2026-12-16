@@ -264,5 +264,6 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 229 | A payee not split with is guessed a business; the kinds read 使用者 and 店家 | [editor](editor.md) | current |
 | 230 | The 發票 page lists every invoice and is filtered as the other lists are; a recorded line shows its transaction's account and category | [invoices](invoices.md) | current |
 | 231 | The register's text columns narrow before it scrolls sideways; the other invoice numbers show on hover and K shows a cell in full | [editor](editor.md) | current |
+| 232 | An invoice can be put on a nearby purchase of another amount, picked by hand | [invoices](invoices.md) | current |
 
 <!-- index:end -->

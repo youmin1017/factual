@@ -108,6 +108,7 @@ func (s *Service) InvoicePage(ctx context.Context, budgetID, user uuid.UUID, per
 			CarrierId: idPtr(r.CarrierID), Items: make([]api.InvoiceItem, 0, len(items[i])),
 			Status: api.InvoiceStatus(res.status), Suggestion: idPtr(res.suggestion), Together: orEmpty(res.together),
 			Candidates: make([]api.InvoiceTransaction, 0, len(res.candidates)),
+			Others:     make([]api.InvoiceTransaction, 0, len(res.others)),
 			Brand:      res.brand, Brands: orEmpty(res.brands),
 			Guess: api.InvoiceGuess{
 				Payee: res.guess.payee, AccountId: idPtr(res.guess.account), CategoryId: idPtr(res.guess.category), Note: res.guess.note,
@@ -125,6 +126,9 @@ func (s *Service) InvoicePage(ctx context.Context, budgetID, user uuid.UUID, per
 		}
 		for _, c := range res.candidates {
 			inv.Candidates = append(inv.Candidates, invoiceTxOut(c.matchTx, c.score))
+		}
+		for _, c := range res.others {
+			inv.Others = append(inv.Others, invoiceTxOut(c.matchTx, c.score))
 		}
 		out.Invoices = append(out.Invoices, inv)
 	}
@@ -217,13 +221,15 @@ func (s *Service) loadMatchInput(ctx context.Context, budgetID, user uuid.UUID, 
 			known = known && ok
 			left -= a
 		}
+		tx := matchTx{
+			id: r.ID, day: r.Date, payeeID: r.PayeeID, payee: r.Payee, account: r.AccountID, category: r.CategoryID, note: r.Note,
+			paid: r.Paid, numbers: r.Numbers, left: left, unconfirmed: r.Unconfirmed,
+		}
+		in.nearby = append(in.nearby, tx)
 		if !known || left <= 0 {
 			continue
 		}
-		in.purchases = append(in.purchases, matchTx{
-			id: r.ID, day: r.Date, payeeID: r.PayeeID, payee: r.Payee, account: r.AccountID, category: r.CategoryID, note: r.Note,
-			paid: r.Paid, numbers: r.Numbers, left: left, unconfirmed: r.Unconfirmed,
-		})
+		in.purchases = append(in.purchases, tx)
 	}
 	last, err := s.q.ListPayeeLastAccounts(ctx, budgetID)
 	if err != nil {

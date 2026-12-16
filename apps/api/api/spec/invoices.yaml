@@ -272,7 +272,7 @@ schemas:
     type: object
     required:
       [id, number, issuedAt, date, amount, currency, prize, sellerTaxId, sellerName, sellerBrand, carrierId, items,
-       status, transaction, elsewhere, suggestion, together, candidates, brand, brands, guess]
+       status, transaction, elsewhere, suggestion, together, candidates, others, brand, brands, guess]
     properties:
       id:
         type: string
@@ -346,6 +346,15 @@ schemas:
         items:
           $ref: '#/schemas/InvoiceTransaction'
         description: Purchases it may be, best first.
+      others:
+        type: array
+        items:
+          $ref: '#/schemas/InvoiceTransaction'
+        description: |
+          Purchases within three days of it that are not candidates, as their
+          amount is not its own (a coupon, a fee billed on its own invoice),
+          to pick by hand; never suggested. Best fitting by name first, then
+          nearest in amount; at most eight (ADR-232).
       guess:
         $ref: '#/schemas/InvoiceGuess'
 

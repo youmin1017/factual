@@ -3378,6 +3378,13 @@ export interface components {
       brands: string[]
       /** @description Purchases it may be, best first. */
       candidates: components['schemas']['InvoiceTransaction'][]
+      /**
+       * @description Purchases within three days of it that are not candidates, as their
+       *     amount is not its own (a coupon, a fee billed on its own invoice),
+       *     to pick by hand; never suggested. Best fitting by name first, then
+       *     nearest in amount; at most eight (ADR-232).
+       */
+      others: components['schemas']['InvoiceTransaction'][]
       guess: components['schemas']['InvoiceGuess']
     }
     InvoiceCarrier: {

@@ -24,6 +24,10 @@ const matchWindow = 3
 // day apart with the payee's name, or anything with the learned payee.
 const suggestAt = 2
 
+// othersMax is how many purchases of another amount an invoice lists to
+// pick from by hand (ADR-232).
+const othersMax = 8
+
 // comboSpan is how close in time invoices suggested together on one
 // payment were issued (ADR-217: a delivery app's food and fee).
 const comboSpan = 60 * time.Minute
@@ -86,6 +90,10 @@ type matchInput struct {
 	// purchases are the budget's purchases around the period with something
 	// left to explain (left > 0).
 	purchases []matchTx
+	// nearby are all of the budget's purchases around the period, whatever
+	// their invoices explain of them: those an invoice lists by hand when
+	// its amount is not what they paid (ADR-232).
+	nearby []matchTx
 	// sellerPayees are the payees learned for a seller's tax ID, the latest
 	// first (ADR-215).
 	sellerPayees map[string][]uuid.UUID
@@ -114,6 +122,9 @@ type matchResult struct {
 	// together are the other invoices suggested on the same transaction.
 	together   []string
 	candidates []scoredTx
+	// others are purchases within the window that are not candidates (a
+	// coupon, a fee billed apart), never suggested (ADR-232).
+	others []scoredTx
 	// brand is what the budget calls the seller, brands what it was recorded as.
 	brand  string
 	brands []string
@@ -183,6 +194,9 @@ func matchInvoices(in matchInput) []matchResult {
 	matchCombos(in, out, invoiceTaken, txTaken)
 	for i, inv := range in.invoices {
 		r := &out[i]
+		if r.status != invoiceRecorded && r.status != invoiceElsewhere {
+			r.others = otherPurchases(in, inv, r.candidates)
+		}
 		r.guess = guessTransaction(in, inv)
 		r.brand = r.guess.payee
 		if r.transaction != nil && r.transaction.payee != "" {
@@ -277,6 +291,38 @@ func matchCombos(in matchInput, out []matchResult, invoiceTaken, txTaken map[int
 			}
 		}
 	}
+}
+
+// otherPurchases are the purchases within the window an invoice may still
+// be on though their amount is not its own (ADR-232): a coupon took off
+// what the seller billed, or another invoice of the same payment already
+// explains it. Best fitting by name first, then nearest in amount, then
+// in days; at most othersMax.
+func otherPurchases(in matchInput, inv matchInvoice, candidates []scoredTx) []scoredTx {
+	var out []scoredTx
+	for _, tx := range in.nearby {
+		days := daysApart(inv.day, tx.day)
+		if days > matchWindow || slices.ContainsFunc(candidates, func(c scoredTx) bool { return c.id == tx.id }) {
+			continue
+		}
+		out = append(out, scoredTx{matchTx: tx, score: scoreMatch(in, inv, tx, days)})
+	}
+	off := func(t scoredTx) int64 {
+		d := t.left - inv.amount
+		if d < 0 {
+			return -d
+		}
+		return d
+	}
+	slices.SortStableFunc(out, func(a, b scoredTx) int {
+		return cmp.Or(b.score-a.score, cmp.Compare(off(a), off(b)),
+			daysApart(inv.day, a.day)-daysApart(inv.day, b.day), a.day.Compare(b.day),
+			strings.Compare(a.id.String(), b.id.String()))
+	})
+	if len(out) > othersMax {
+		out = out[:othersMax]
+	}
+	return out
 }
 
 // scoreMatch is how well a purchase days apart fits an invoice.

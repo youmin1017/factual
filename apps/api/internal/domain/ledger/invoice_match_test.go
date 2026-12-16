@@ -255,3 +255,59 @@ func TestNormalizeInvoiceNumbers(t *testing.T) {
 		t.Error("a short number")
 	}
 }
+
+// A delivery paid less than its invoices say (a coupon), and its fee's
+// invoice after the food's is on it (ADR-232): neither is a candidate, both
+// list it among the others, the one with the payee's name first.
+func TestMatchOtherAmounts(t *testing.T) {
+	uber, card := uuid.New(), uuid.New()
+	inv := func(number string, d int, amount int64, name, brand string) matchInvoice {
+		return matchInvoice{id: uuid.New(), number: number, day: nov(d), issuedAt: nov(d).Add(12 * time.Hour),
+			amount: amount, name: name, brand: brand}
+	}
+	food := inv("BB00000001", 5, 300, "某餐廳有限公司", "")
+	fee := inv("BB00000002", 5, 30, "台灣優步國際股份有限公司", "Uber Eats")
+	recorded := inv("BB00000003", 5, 90, "", "")
+
+	// The order: 300 + 30 less a coupon of 50; the food's invoice is on it.
+	order := matchTx{id: uuid.New(), day: nov(5), paid: 280, left: -20, payee: "Uber Eats",
+		payeeID: uuid.NullUUID{UUID: uber, Valid: true}, account: card, numbers: []string{"BB00000009"}}
+	near := matchTx{id: uuid.New(), day: nov(4), paid: 290, left: 290, account: card}
+	exact := matchTx{id: uuid.New(), day: nov(6), paid: 30, left: 30, account: card}
+	far := matchTx{id: uuid.New(), day: nov(12), paid: 300, left: 300, account: card}
+
+	out := matchInvoices(matchInput{
+		invoices:  []matchInvoice{food, fee, recorded},
+		recorded:  map[string]matchTx{"BB00000003": near},
+		purchases: []matchTx{near, exact, far},
+		nearby:    []matchTx{order, near, exact, far},
+		payees:    map[uuid.UUID]string{uber: "Uber Eats"},
+		payeeByID: map[string]uuid.UUID{"Uber Eats": uber},
+	})
+	ids := func(xs []scoredTx) []uuid.UUID {
+		var out []uuid.UUID
+		for _, x := range xs {
+			out = append(out, x.id)
+		}
+		return out
+	}
+	// The food: nothing paid 300 within three days. The order, the same
+	// day, first; then, a day apart each, the nearer amount.
+	if got := ids(out[0].others); len(got) != 3 || got[0] != order.id || got[1] != near.id || got[2] != exact.id {
+		t.Errorf("food's others: %v (near %v, order %v, exact %v)", got, near.id, order.id, exact.id)
+	}
+	if len(out[0].candidates) != 0 || out[0].suggestion.Valid {
+		t.Errorf("another amount is never suggested: %+v", out[0])
+	}
+	// The fee: the 30 is a candidate, so not among the others; the order,
+	// by Uber Eats, comes before the nearer amount.
+	if got := ids(out[1].others); len(got) != 2 || got[0] != order.id || got[1] != near.id {
+		t.Errorf("fee's others: %v", got)
+	}
+	if len(out[1].candidates) != 1 || out[1].candidates[0].id != exact.id {
+		t.Errorf("fee's candidates: %+v", out[1].candidates)
+	}
+	if out[2].others != nil {
+		t.Errorf("a recorded invoice lists no others: %+v", out[2].others)
+	}
+}

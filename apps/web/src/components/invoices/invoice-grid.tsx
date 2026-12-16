@@ -1800,6 +1800,8 @@ export function InvoiceGrid({
                         value={edit}
                         label={invoiceLabels[column]}
                         width={layout.widths[column]}
+                        // Transactions with what they paid beside them.
+                        minListWidth={column === 'transaction' ? 380 : 240}
                         options={feed.waiting ? [] : options}
                         pick={takenIndex(options)}
                         caretPoint={caretPoint}
