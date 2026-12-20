@@ -125,6 +125,8 @@ func addWriteTools(srv *mcp.Server, m *mcpCaller) {
 		answer(m.addSharedExpense))
 
 	addScheduleTools(srv, m)
+	addAccountTools(srv, m)
+	addBudgetTools(srv, m)
 }
 
 // ---------- finding things by name
@@ -674,81 +676,103 @@ func (m *mcpCaller) addSharedExpense(ctx context.Context, in sharedExpenseIn) (a
 	if payee := strings.TrimSpace(in.Payee); payee != "" {
 		input.Payee = &payee
 	}
-	mine := false
-	switch {
-	case len(in.Shares) > 0 && len(in.Among) > 0:
-		return nil, toolError{"give among or shares, not both"}
-	case len(in.Shares) > 0:
-		input.SplitMethod = api.Exact
-		var sum int64
-		for _, s := range in.Shares {
-			id, err := p.find(s.Name)
-			if err != nil {
-				return nil, err
-			}
-			amount := s.Amount
-			sum += amount
-			mine = mine || (id == p.me.Id && amount != 0)
-			input.Shares = append(input.Shares, api.SharedShareInput{UserId: id, Amount: &amount})
-		}
-		if sum != in.Total {
-			return nil, toolError{fmt.Sprintf("the shares come to %d, not the total %d", sum, in.Total)}
-		}
-	case len(in.Among) > 0:
-		for _, name := range in.Among {
-			id, err := p.find(name)
-			if err != nil {
-				return nil, err
-			}
-			mine = mine || id == p.me.Id
-			input.Shares = append(input.Shares, api.SharedShareInput{UserId: id})
-		}
-	default:
-		mine = true
-		input.Shares = append(input.Shares, api.SharedShareInput{UserId: p.me.Id})
-		ids := make([]uuid.UUID, 0, len(p.members))
-		for id := range p.members {
-			ids = append(ids, id)
-		}
-		slices.SortFunc(ids, func(a, b uuid.UUID) int { return strings.Compare(p.members[a], p.members[b]) })
-		for _, id := range ids {
-			input.Shares = append(input.Shares, api.SharedShareInput{UserId: id})
-		}
+	mine, err := p.divide(&input, in.Among, in.Shares)
+	if err != nil {
+		return nil, err
 	}
-
-	// The caller's side: the account paid from and the share's category,
-	// in the budget this friend or group is recorded in.
-	if payer == p.me.Id || mine {
-		if p.budget == nil {
-			return nil, toolError{"you have no budget to record your side in yet"}
-		}
-		n, err := m.names(ctx, *p.budget)
-		if err != nil {
-			return nil, err
-		}
-		if payer == p.me.Id {
-			if strings.TrimSpace(in.Account) == "" {
-				return nil, toolError{"you paid: say from which account (account)"}
-			}
-			a, err := n.findAccount(in.Account)
-			if err != nil {
-				return nil, err
-			}
-			input.AccountId = &a.Id
-		}
-		if mine {
-			c, err := findCategory(n, in.Category)
-			if err != nil {
-				return nil, toolError{"your share needs a category: " + err.Error()}
-			}
-			input.CategoryId = &c
-		}
+	if err := m.mySide(ctx, p, &input, payer == p.me.Id, mine, in.Account, in.Category); err != nil {
+		return nil, err
 	}
 	batch := api.SharedExpenseBatch{Upserts: []api.SharedExpenseInput{input}, Deletes: []uuid.UUID{}}
 	if err := m.call(ctx, "POST", p.path+"/expenses/batch", nil, batch, nil); err != nil {
 		return nil, err
 	}
 	return map[string]any{"saved": true, "id": input.Id, "note": "see list_shared_expenses for how it was divided"}, nil
+}
+
+// divide sets how a shared expense is divided: among some equally, in
+// exact shares, or equally among everyone; it says whether the caller has
+// a share.
+func (p party) divide(in *api.SharedExpenseInput, among []string, shares []shareIn) (bool, error) {
+	in.Shares = nil
+	in.SplitMethod = api.Equal
+	mine := false
+	switch {
+	case len(shares) > 0 && len(among) > 0:
+		return false, toolError{"give among or shares, not both"}
+	case len(shares) > 0:
+		in.SplitMethod = api.Exact
+		var sum int64
+		for _, s := range shares {
+			id, err := p.find(s.Name)
+			if err != nil {
+				return false, err
+			}
+			amount := s.Amount
+			sum += amount
+			mine = mine || (id == p.me.Id && amount != 0)
+			in.Shares = append(in.Shares, api.SharedShareInput{UserId: id, Amount: &amount})
+		}
+		if sum != in.Total {
+			return false, toolError{fmt.Sprintf("the shares come to %d, not the total %d", sum, in.Total)}
+		}
+	case len(among) > 0:
+		for _, name := range among {
+			id, err := p.find(name)
+			if err != nil {
+				return false, err
+			}
+			mine = mine || id == p.me.Id
+			in.Shares = append(in.Shares, api.SharedShareInput{UserId: id})
+		}
+	default:
+		mine = true
+		in.Shares = append(in.Shares, api.SharedShareInput{UserId: p.me.Id})
+		ids := make([]uuid.UUID, 0, len(p.members))
+		for id := range p.members {
+			ids = append(ids, id)
+		}
+		slices.SortFunc(ids, func(a, b uuid.UUID) int { return strings.Compare(p.members[a], p.members[b]) })
+		for _, id := range ids {
+			in.Shares = append(in.Shares, api.SharedShareInput{UserId: id})
+		}
+	}
+	return mine, nil
+}
+
+// mySide sets the caller's side of a shared expense: the account paid from
+// when they paid, the category of their share when they have one, in the
+// budget the friend or group is recorded in.
+func (m *mcpCaller) mySide(ctx context.Context, p party, input *api.SharedExpenseInput, paid, mine bool, account, category string) error {
+	input.AccountId, input.CategoryId = nil, nil
+	if !paid && !mine {
+		return nil
+	}
+	if p.budget == nil {
+		return toolError{"you have no budget to record your side in yet"}
+	}
+	n, err := m.names(ctx, *p.budget)
+	if err != nil {
+		return err
+	}
+	if paid {
+		if strings.TrimSpace(account) == "" {
+			return toolError{"you paid: say from which account (account)"}
+		}
+		a, err := n.findAccount(account)
+		if err != nil {
+			return err
+		}
+		input.AccountId = &a.Id
+	}
+	if mine {
+		c, err := findCategory(n, category)
+		if err != nil {
+			return toolError{"your share needs a category: " + err.Error()}
+		}
+		input.CategoryId = &c
+	}
+	return nil
 }
 
 // tidyNumbers are invoice numbers as the server keeps them.

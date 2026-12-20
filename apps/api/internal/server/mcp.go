@@ -37,13 +37,13 @@ import (
 )
 
 // mcpVersion is the connector's version as MCP clients see it.
-const mcpVersion = "1.2.0"
+const mcpVersion = "1.3.0"
 
-const mcpInstructions = `Factual is a self-hosted envelope budget: income goes to a pool (資金池), allocations move it into envelopes (預算, one per expense category or pooled parent), and an envelope's balance carries over from month to month. 可動用 (available) is an envelope's balance less what its schedules and goals hold. Amounts are integers in the budget's minor units (minorUnits from list_budgets; TWD has 0, so 1200 is NT$1,200); negative activity is spending. Every budget tool takes budgetId and defaults to the caller's default budget.`
+const mcpInstructions = `Factual is a self-hosted envelope budget: income goes to a pool (資金池), allocations move it into envelopes (預算, one per expense category or pooled parent), and an envelope's balance carries over from month to month. 可動用 (available) is an envelope's balance less what its schedules and goals hold. Amounts are integers in the budget's minor units (minorUnits from list_budgets; TWD has 0, so 1200 is NT$1,200); negative activity is spending. Every budget tool takes budgetId and defaults to the caller's default budget. get_summary gives where the budget stands today and get_months how income and spending went month by month.`
 
 const mcpReadOnly = ` This token only reads; nothing can be changed through it (its owner can allow writing on the MCP settings page).`
 
-const mcpWriting = ` Writing tools change the budget at once, as the pages' own save does, and cannot be undone from here: before recording, allocating or deleting, say what will be done and, when anything was guessed (an account, a category, an amount), ask first. Names of accounts, categories (paths as 飲食/外食), payees, friends and groups are matched as list_accounts, list_categories and get_splitting give them. A schedule's rule is an RRULE; a new schedule whose start is in the past posts what is due at once.`
+const mcpWriting = ` Writing tools change the budget at once, as the pages' own save does, and cannot be undone from here: before recording, allocating or deleting, say what will be done and, when anything was guessed (an account, a category, an amount), ask first. Names of accounts, categories (paths as 飲食/外食), payees, friends and groups are matched as list_accounts, list_categories and get_splitting give them. A schedule's rule is an RRULE; a new schedule whose start is in the past posts what is due at once. For a payee already used, list_payees gives the category it was last recorded in. Accounts and categories are changed only by the budget's owner.`
 
 type writeKey struct{}
 
@@ -156,7 +156,7 @@ func (m *mcpCaller) call(ctx context.Context, method, path string, query url.Val
 	switch rec.Code {
 	case http.StatusNoContent:
 		return nil
-	case http.StatusOK:
+	case http.StatusOK, http.StatusCreated:
 		if out == nil {
 			return nil
 		}
@@ -266,6 +266,8 @@ type registerIn struct {
 	Category string `json:"category,omitempty" jsonschema:"only transactions with an entry in this category or under it, by path (飲食/外食) or name"`
 	Payee    string `json:"payee,omitempty" jsonschema:"only transactions whose payee or note contains this text"`
 	Limit    int    `json:"limit,omitempty" jsonschema:"the most transactions to return, newest first (default 100, at most 1000)"`
+	// ADR-233.
+	NeedsReview bool `json:"needsReview,omitempty" jsonschema:"only transactions waiting for review (待確認), to confirm with review_transactions"`
 }
 
 type accountIn struct {
@@ -308,7 +310,7 @@ func newMCPServer(m *mcpCaller, cache *mcp.SchemaCache, write bool) *mcp.Server 
 		}))
 
 	mcp.AddTool(srv, tool("get_month", "A month of the budget",
-		"One month of a budget: the pool (money not given to any envelope), the month's income per income category, and every envelope with what it carried in, was allocated, spent (activity, negative) and holds at the end (balance), its target, and 可動用 (available: the balance less what its schedules and goals hold). An envelope with nothing carried, allocated or spent is left out: it holds 0. Use it for how much is left."),
+		"One month of a budget: the pool (money not given to any envelope), the month's income per income category, and every envelope with what it carried in, was allocated, spent (activity, negative) and holds at the end (balance), its target and what the target still asks this month (toTarget: allocate it to fill the target, as :fill does, base and schedules first, then goals in their priority while the pool lasts), and 可動用 (available: the balance less what its schedules and goals hold). An envelope with nothing carried, allocated or spent is left out: it holds 0. Use it for how much is left."),
 		answer(m.month))
 
 	mcp.AddTool(srv, tool("list_accounts", "Accounts",
@@ -327,7 +329,7 @@ func newMCPServer(m *mcpCaller, cache *mcp.SchemaCache, write bool) *mcp.Server 
 		answer(m.categories))
 
 	mcp.AddTool(srv, tool("get_register", "Transactions",
-		"Transactions of one account or of all, newest first, each with its date, payee, note, e-invoice numbers (invoiceNumbers, when it has any) and entries (account, category path, amount, cleared state). Filter by dates, category and payee to see what was spent where."),
+		"Transactions of one account or of all, newest first, each with its date, payee, note, e-invoice numbers (invoiceNumbers, when it has any) and entries (account, category path, amount, cleared state). Filter by dates, category and payee to see what was spent where, or by needsReview for what waits to be confirmed."),
 		answer(m.register))
 
 	mcp.AddTool(srv, tool("list_schedules", "Schedules",
@@ -388,6 +390,10 @@ func newMCPServer(m *mcpCaller, cache *mcp.SchemaCache, write bool) *mcp.Server 
 		"The shared expenses with one friend or in one group, newest first: who paid, how it was divided and the caller's side."),
 		answer(m.expenses))
 
+	addFinanceTools(srv, m, tool)
+	addLoanTools(srv, m, tool, write)
+	addSplittingTools(srv, m, tool, write)
+	addMiscTools(srv, m, tool, write)
 	addInvoiceTools(srv, m, tool, write)
 	addVimTools(srv, m, write)
 	if write {
@@ -424,9 +430,12 @@ type envelopeOut struct {
 	Activity   int64     `json:"activity"`
 	Balance    int64     `json:"balance"`
 	Target     *int64    `json:"target,omitempty"`
-	Schedules  int64     `json:"heldForSchedules,omitempty"`
-	Goals      int64     `json:"heldForGoals,omitempty"`
-	Available  int64     `json:"available"`
+	// What the target still asks this month, target less allocated
+	// (negative: allocated past it), what :fill would give (ADR-233).
+	ToTarget  *int64 `json:"toTarget,omitempty"`
+	Schedules int64  `json:"heldForSchedules,omitempty"`
+	Goals     int64  `json:"heldForGoals,omitempty"`
+	Available int64  `json:"available"`
 }
 
 type incomeOut struct {
@@ -476,6 +485,9 @@ func (m *mcpCaller) month(ctx context.Context, in monthIn) (any, error) {
 		}
 		if t, ok := targets[id]; ok {
 			out.Target = &t
+			if rest := t - e.Allocated; rest != 0 {
+				out.ToTarget = &rest
+			}
 		}
 		// 可動用 (ADR-095), as `available` in the web app's budget-month.ts.
 		out.Available = out.Balance - out.Schedules - out.Goals
@@ -639,6 +651,9 @@ func (m *mcpCaller) register(ctx context.Context, in registerIn) (any, error) {
 	for _, t := range txs {
 		date := t.Date.String()
 		if (in.From != "" && date < in.From) || (in.To != "" && date > in.To) {
+			continue
+		}
+		if in.NeedsReview && !t.NeedsReview {
 			continue
 		}
 		tx := transactionOut{ID: t.Id, Date: date, Note: t.Note, NeedsReview: t.NeedsReview, Opening: t.IsOpening}

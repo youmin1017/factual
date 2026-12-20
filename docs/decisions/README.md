@@ -217,13 +217,13 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 182 | No status line on the phone | [phone](phone.md) | current |
 | 183 | Slash blocks are dropped | [editor](editor.md) | current |
 | 184 | A read-only Claude connector: personal access tokens and an MCP server at /api/mcp | [connector](connector.md) | partly superseded by [ADR-190](connector.md) |
-| 185 | The Claude connector writes | [connector](connector.md) | partly superseded by [ADR-190](connector.md); partly superseded by [ADR-191](connector.md) |
+| 185 | The Claude connector writes | [connector](connector.md) | partly superseded by [ADR-190](connector.md); partly superseded by [ADR-191](connector.md); partly superseded by [ADR-233](connector.md) |
 | 186 | OAuth 2.1 for the Claude connector | [connector](connector.md) | partly superseded by [ADR-187](connector.md); partly superseded by [ADR-188](connector.md); partly superseded by [ADR-190](connector.md) |
 | 187 | OAuth clients known by their client ID metadata document | [connector](connector.md) | partly superseded by [ADR-188](connector.md) |
 | 188 | No dynamic client registration | [connector](connector.md) | partly superseded by [ADR-192](connector.md) |
 | 189 | The pages outside the app are centred on ledger paper | [design](design.md) | current |
 | 190 | The MCP connector has its own settings page | [connector](connector.md) | current |
-| 191 | The Claude connector writes schedules | [connector](connector.md) | current |
+| 191 | The Claude connector writes schedules | [connector](connector.md) | partly superseded by [ADR-233](connector.md) |
 | 192 | OAuth clients may prove themselves with a signed JWT | [connector](connector.md) | current |
 | 193 | People start in groups; a friend is someone the caller also splits with directly, the same person | [splitting](splitting.md) | current |
 | 194 | The register is filtered by a query written after hledger's, and the budget page opens a line's transactions with it | [editor](editor.md) | current |
@@ -265,5 +265,6 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 230 | The 發票 page lists every invoice and is filtered as the other lists are; a recorded line shows its transaction's account and category | [invoices](invoices.md) | current |
 | 231 | The register's text columns narrow before it scrolls sideways; the other invoice numbers show on hover and K shows a cell in full | [editor](editor.md) | current |
 | 232 | An invoice can be put on a nearby purchase of another amount, picked by hand | [invoices](invoices.md) | current |
+| 233 | The connector covers what the pages do, for recording and for understanding the budget | [connector](connector.md) | current |
 
 <!-- index:end -->
