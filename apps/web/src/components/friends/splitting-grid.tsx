@@ -40,6 +40,7 @@ import {
   applyMemberPick,
   askedUsername,
   balanceOf,
+  batchSize,
   becomesChoices,
   becomesHint,
   becomesOf,
@@ -249,24 +250,6 @@ const PLAIN_HERE: Array<[RegExp, string]> = [
   [/按 i 從清單改/g, '點這一格從清單改'],
   [/；i (取消|讓)/g, '；點這一格$1'],
 ]
-
-/** The number of changes a batch carries. */
-function batchSize(body: ReturnType<typeof toBatch>): number {
-  return (
-    body.requests.length +
-    body.acceptRequests.length +
-    body.declineRequests.length +
-    body.friends.length +
-    body.groups.length +
-    body.deleteFriends.length +
-    body.deleteGroups.length +
-    body.invites.length +
-    body.revokeInvites.length +
-    body.shares.length +
-    body.revokeShares.length +
-    body.merges.length
-  )
-}
 
 const DRAFT_KEY = 'factual:splitting'
 // 2: people who are only group members are rows of their own (ADR-193); a
@@ -1775,10 +1758,18 @@ export function SplittingGrid({
             ? `，設定 ${body.merges.length} 位朋友是誰`
             : '') +
           (data.merged ? `，${data.merged} 部分分帳移給了本人` : '')
+        // Lines added or changed: a line whose 帳本 or 可修改 alone changed
+        // is not an upsert on the server, but still one changed here.
+        const changed = new Set([
+          ...body.friends.map((f) => f.id),
+          ...body.groups.map((g) => g.id),
+          ...body.budgets.map((b) => b.partyId),
+          ...body.editRules.map((r) => r.partyId),
+        ]).size
         // Standard mode says only what is more than the change itself.
         const summary = standard
           ? `已儲存${links}`
-          : `已儲存：${data.upserted} 個新增或修改，${data.deleted} 個刪除${links}`
+          : `已儲存：${changed} 個新增或修改，${data.deleted} 個刪除${links}`
         // The first new link goes to the clipboard at once.
         const first = data.invites.at(0)
         const firstShare = data.shares.at(0)

@@ -650,6 +650,30 @@ export function toBatch(rows: Array<PartyRow>, me: string): SplittingBatch {
   }
 }
 
+/**
+ * The number of changes a batch carries; 0 is nothing to save. Every part
+ * counts: a friend whose 帳本 or 可修改 alone changed is in `budgets` or
+ * `editRules` only.
+ */
+export function batchSize(body: SplittingBatch): number {
+  return (
+    body.requests.length +
+    body.acceptRequests.length +
+    body.declineRequests.length +
+    body.friends.length +
+    body.groups.length +
+    body.deleteFriends.length +
+    body.deleteGroups.length +
+    body.invites.length +
+    body.revokeInvites.length +
+    body.shares.length +
+    body.revokeShares.length +
+    body.budgets.length +
+    body.editRules.length +
+    body.merges.length
+  )
+}
+
 // ---------- who a placeholder really is (ADR-153)
 
 function sameBecomes(a: Becomes | null, b: Becomes | null): boolean {

@@ -4,6 +4,7 @@ import {
   acceptLine,
   applyMemberPick,
   askedUsername,
+  batchSize,
   becomesBlocked,
   becomesChoices,
   becomesHint,
@@ -636,6 +637,10 @@ assert.deepEqual(
   ],
 )
 assert.deepEqual(toBatch([letJoe], 'me').friends, [])
+// A friend's 可修改 or 帳本 alone is something to save.
+assert.equal(batchSize(toBatch([letJoe], 'me')), 1)
+assert.equal(batchSize(toBatch([{ ...joeRow, budgetId: 'trip-b' }], 'me')), 1)
+assert.equal(batchSize(toBatch([joeRow], 'me')), 0)
 
 // Who a placeholder really is (M16, ADR-153): `@username` or another
 // placeholder of the caller's in the 設定為 cell; :w asks first.
