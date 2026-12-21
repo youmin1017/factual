@@ -1,8 +1,9 @@
 # TanStack Start web tasks. Run from the repo root as `mise run //apps/web:<task>`,
 # or from this directory as `mise run <task>`.
 [tasks.dev]
-description = "Run the Vite dev server on :3000 (proxies /api to the Go API)"
-run = "pnpm dev"
+description = "Run the Vite dev server (proxies /api to the Go API; ports from the root mise.toml)"
+env = { FACTUAL_API_PROXY_TARGET = "http://localhost:{{env.FACTUAL_API_PORT}}" }
+run = "pnpm dev --port {{env.FACTUAL_WEB_PORT}}"
 
 [tasks.build]
 description = "Production build (static SPA in dist/client)"

@@ -12,19 +12,23 @@ tasks:
     autostart: true
 
   # Applies pending migrations on startup, then serves with hot reload (air).
-  # The API reference is at http://localhost:8080/api/docs (FACTUAL_API_DOCS).
+  # The API reference is at http://localhost:8280/api/docs (FACTUAL_API_DOCS).
+  # Ports come from the root mise.toml's [env], which dekit inherits from
+  # `mise run dev`.
   api:
     cmd: mise run //apps/api:dev
     deps: [db]
     ready:
-      http: http://localhost:8080/api/healthz
+      cmd: ["bash", "-c", "curl -fsS -o /dev/null --max-time 1 http://localhost:${FACTUAL_API_PORT:?}/api/healthz"]
+      interval: 2s
       timeout: 2m
     autostart: true
 
-  # Independent of the API: Vite proxies /api to :8080.
+  # Independent of the API: Vite proxies /api to the API's port.
   web:
     cmd: mise run //apps/web:dev
     ready:
-      http: http://localhost:3000/
+      cmd: ["bash", "-c", "curl -fsS -o /dev/null --max-time 1 http://localhost:${FACTUAL_WEB_PORT:?}/"]
+      interval: 2s
       timeout: 2m
     autostart: true

@@ -79,10 +79,12 @@ docker compose -f deploy/docker-compose.yml up -d
 ```sh
 mise trust          # 第一次才需要
 mise run setup      # 安裝工具與依賴、啟用 git hooks
-mise run dev        # 在 dekit 主控台啟動 DB、API :8080、web :3000(q q 停止,d 分離)
+mise run dev        # 在 dekit 主控台啟動 DB、API :8280、web :3200(q q 停止,d 分離)
 ```
 
-API 啟動時會自動套用尚未執行的 migration。第一次啟動會建立管理員帳號,帳號密碼是 `apps/api/mise.toml` 裡的 `FACTUAL_BOOTSTRAP_ADMIN_*`(僅供本機開發)。開發時 API 文件在 <http://localhost:8080/api/docs>。
+API 啟動時會自動套用尚未執行的 migration。第一次啟動會建立管理員帳號,帳號密碼是 `apps/api/mise.toml` 裡的 `FACTUAL_BOOTSTRAP_ADMIN_*`(僅供本機開發)。開發時 API 文件在 <http://localhost:8280/api/docs>。
+
+本機 port 只寫在根目錄 `mise.toml` 的 `[env]`(`FACTUAL_API_PORT` 8280、`FACTUAL_WEB_PORT` 3200、`FACTUAL_DB_PORT` 5432),API、Vite、`docker-compose.yml` 與 `dekit.yaml` 都從這裡讀,所以能和 go-admin(8080/3000)、pylon(8180/3100)同時執行。要改就在 shell 設定同名環境變數,或寫在不進 git 的 `mise.local.toml`;改完 `mise run dev:down` 再 `mise run dev`。第三方登入的回呼網址是 `http://localhost:<FACTUAL_WEB_PORT>/api/auth/oidc/callback`。
 
 ### 常用指令
 

@@ -15,6 +15,15 @@ go_set_goroot = false
 [monorepo]
 config_roots = ["apps/api", "apps/web"]
 
+# Local ports: one block per project, so go-admin (8080/3000/3306/1433), pylon
+# (8180/3100/3316/1434) and factual (8280/3200/5432) run side by side. The API,
+# web and database settings, docker-compose.yml and dekit.yaml all read these.
+# Override one in the shell or in a git-ignored mise.local.toml.
+[env]
+FACTUAL_API_PORT = "{{ get_env(name='FACTUAL_API_PORT', default='8280') }}"
+FACTUAL_WEB_PORT = "{{ get_env(name='FACTUAL_WEB_PORT', default='3200') }}"
+FACTUAL_DB_PORT = "{{ get_env(name='FACTUAL_DB_PORT', default='5432') }}"
+
 [tools]
 node = "24"
 pnpm = "12.15.0"
