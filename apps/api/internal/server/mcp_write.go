@@ -610,6 +610,17 @@ func (p party) find(name string) (uuid.UUID, error) {
 	return uuid.Nil, toolError{fmt.Sprintf("%d members are called %q: give the id", len(found), name)}
 }
 
+// name is how a member is called in a tool's answer.
+func (p party) name(id uuid.UUID) string {
+	if id == p.me.Id {
+		return p.me.DisplayName
+	}
+	if n, ok := p.members[id]; ok {
+		return n
+	}
+	return id.String()
+}
+
 func (m *mcpCaller) party(ctx context.Context, friend, group string) (party, error) {
 	var p party
 	if err := m.get(ctx, "/me", nil, &p.me); err != nil {

@@ -22,13 +22,13 @@ import (
 type settleIn struct {
 	Friend      string `json:"friend,omitempty" jsonschema:"the friend's id or name (give this or group)"`
 	Group       string `json:"group,omitempty" jsonschema:"the group's id or name (give this or friend)"`
-	Amount      int64  `json:"amount" jsonschema:"the amount paid back, positive, minor units"`
+	Amount      int64  `json:"amount,omitempty" jsonschema:"the amount paid back, positive, minor units; with settles it may be left out for all that is still owed on the expense"`
 	PaidBy      string `json:"paidBy,omitempty" jsonschema:"who paid it back: me (the default) or a member's name"`
-	To          string `json:"to,omitempty" jsonschema:"who received it: a member's name, or me; with a friend it is the other one and may be left out"`
-	Account     string `json:"account,omitempty" jsonschema:"the caller's account the money left or came into, by id or name; needed when the caller pays or receives"`
+	To          string `json:"to,omitempty" jsonschema:"who received it: a member's name, or me; with a friend it is the other one, with settles the one who paid the expense, and may be left out"`
+	Account     string `json:"account,omitempty" jsonschema:"the caller's account the money left or came into, by id or name; needed when the caller pays or receives, except that a repayment to the caller on an expense goes into the account they paid it from"`
 	Date        string `json:"date,omitempty" jsonschema:"YYYY-MM-DD; today when left out"`
-	Description string `json:"description,omitempty" jsonschema:"what it was; 還款 when left out"`
-	Settles     string `json:"settles,omitempty" jsonschema:"the id of the expense it repays (list_shared_expenses), when it repays one"`
+	Description string `json:"description,omitempty" jsonschema:"what it was; 還款, or 還款：<the expense> with settles, when left out"`
+	Settles     string `json:"settles,omitempty" jsonschema:"the id of the expense it repays (list_shared_expenses), as 已還 on the expense's member line: a member pays back the one who paid it"`
 }
 
 type updateSharedIn struct {
@@ -72,6 +72,14 @@ type saveGroupIn struct {
 	Name     string   `json:"name,omitempty" jsonschema:"its name (needed for a new one)"`
 	Members  []string `json:"members,omitempty" jsonschema:"everyone besides the caller, by name: friends, or new names, which become people without an account; a registered friend is invited. Left out, the members stay"`
 	Archived *bool    `json:"archived,omitempty" jsonschema:"archive or unarchive it"`
+}
+
+type splitSettingsIn struct {
+	Friend     string `json:"friend,omitempty" jsonschema:"the friend's id or name (give this or group)"`
+	Group      string `json:"group,omitempty" jsonschema:"the group's id or name (give this or friend)"`
+	AllowEdits *bool  `json:"allowEdits,omitempty" jsonschema:"for a friend with an account (可修改): whether they may change and delete the expenses the caller recorded; they say the same for theirs"`
+	EditPolicy string `json:"editPolicy,omitempty" jsonschema:"for a group, set by its admin (可修改): who may change and delete its expenses, recorder (記錄者), recorder_admin (記錄者和管理者) or members (所有成員)"`
+	Budget     string `json:"budget,omitempty" jsonschema:"the caller's budget it is recorded in (帳本), by id or name (list_budgets); its account moves there with an opening balance"`
 }
 
 type groupIn struct {
@@ -120,9 +128,56 @@ func addSplittingTools(srv *mcp.Server, m *mcpCaller, tool func(name, title, des
 	mcp.AddTool(srv, writes("delete_group", "Delete a group",
 		"Delete a group that has no shared expenses (archive it otherwise).", true),
 		answer(m.deleteGroup))
+	mcp.AddTool(srv, writes("set_split_settings", "Set who may change expenses and where they are recorded",
+		"Set a friend's or group's settings, as the 分帳 page's 可修改 and 帳本 columns do: whether a friend may change the expenses the caller recorded, a group's rule for who may change its expenses (its admin only), and which of the caller's budgets the friend's or group's account is in. What is left out stays.", false),
+		answer(m.splitSettings))
 	mcp.AddTool(srv, writes("answer_invitation", "Answer a friend request or group invite",
 		"Accept or decline a friend request or a group invite (list_invitations), or withdraw a request the caller sent. Accepting an invite writes the group's expenses that name the caller into their budget.", false),
 		answer(m.answerInvitation))
+}
+
+func (m *mcpCaller) splitSettings(ctx context.Context, in splitSettingsIn) (any, error) {
+	p, err := m.party(ctx, in.Friend, in.Group)
+	if err != nil {
+		return nil, err
+	}
+	id := p.friend
+	if id == nil {
+		id = p.group
+	}
+	batch := emptySplittingBatch()
+	switch {
+	case p.friend != nil && strings.TrimSpace(in.EditPolicy) != "":
+		return nil, toolError{"editPolicy is a group's; for a friend give allowEdits"}
+	case p.group != nil && in.AllowEdits != nil:
+		return nil, toolError{"allowEdits is a friend's; for a group give editPolicy"}
+	case in.AllowEdits != nil:
+		batch.EditRules = append(batch.EditRules, api.EditRule{PartyId: *id, Allow: in.AllowEdits})
+	case strings.TrimSpace(in.EditPolicy) != "":
+		policy := api.EditPolicy(strings.TrimSpace(in.EditPolicy))
+		if !policy.Valid() {
+			return nil, toolError{"editPolicy is recorder, recorder_admin or members"}
+		}
+		batch.EditRules = append(batch.EditRules, api.EditRule{PartyId: *id, Policy: &policy})
+	}
+	if t := strings.TrimSpace(in.Budget); t != "" {
+		var budgets []api.Budget
+		if err := m.get(ctx, "/budgets", nil, &budgets); err != nil {
+			return nil, err
+		}
+		i := slices.IndexFunc(budgets, func(b api.Budget) bool { return b.Id.String() == t || strings.EqualFold(b.Name, t) })
+		if i < 0 {
+			return nil, toolError{"no such budget: call list_budgets for the names"}
+		}
+		batch.Budgets = append(batch.Budgets, api.PartyBudget{PartyId: *id, BudgetId: &budgets[i].Id})
+	}
+	if len(batch.EditRules) == 0 && len(batch.Budgets) == 0 {
+		return nil, toolError{"give allowEdits (a friend), editPolicy (a group) or budget"}
+	}
+	if _, err := m.splitting(ctx, batch); err != nil {
+		return nil, err
+	}
+	return map[string]any{"saved": true}, nil
 }
 
 func emptySplittingBatch() api.SplittingBatch {
@@ -163,7 +218,8 @@ func (m *mcpCaller) saveExpenses(ctx context.Context, p party, batch api.SharedE
 }
 
 func (m *mcpCaller) settleUp(ctx context.Context, in settleIn) (any, error) {
-	if in.Amount <= 0 {
+	settles := strings.TrimSpace(in.Settles)
+	if in.Amount < 0 || (in.Amount == 0 && settles == "") {
 		return nil, toolError{"amount is what was paid back, more than 0"}
 	}
 	p, err := m.party(ctx, in.Friend, in.Group)
@@ -181,40 +237,80 @@ func (m *mcpCaller) settleUp(ctx context.Context, in settleIn) (any, error) {
 		}
 	}
 	var receiver uuid.UUID
-	switch {
-	case strings.TrimSpace(in.To) != "":
+	if strings.TrimSpace(in.To) != "" {
 		if receiver, err = p.find(in.To); err != nil {
 			return nil, err
 		}
-	case p.friend != nil && payer == p.me.Id:
-		receiver = *p.friend
-	case p.friend != nil:
-		receiver = p.me.Id
-	default:
-		return nil, toolError{"say who received it (to)"}
+	}
+	amount, description, account := in.Amount, strings.TrimSpace(in.Description), strings.TrimSpace(in.Account)
+	var settled *uuid.UUID
+	if settles != "" {
+		// Paid back on one expense (ADR-158), as the page's 已還 does
+		// (repaidTo and repaidPatch in split-lines.ts): to whoever paid it,
+		// all that is still owed unless an amount is given, into the
+		// account the caller paid it from when it comes back to them.
+		list, err := m.partyExpenses(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		i := slices.IndexFunc(list, func(e api.SharedExpense) bool { return e.Id.String() == settles })
+		if i < 0 {
+			return nil, toolError{"no such expense: call list_shared_expenses for the ids"}
+		}
+		e := list[i]
+		to, err := repaidTo(p, e, payer)
+		if err != nil {
+			return nil, err
+		}
+		if receiver != uuid.Nil && receiver != to {
+			return nil, toolError{fmt.Sprintf("a repayment on an expense goes to who paid it, %s", p.name(to))}
+		}
+		receiver = to
+		if amount == 0 {
+			if amount = owingOn(list)[e.Id][payer].Left; amount == 0 {
+				return nil, toolError{fmt.Sprintf("%s owes nothing more on this expense", p.name(payer))}
+			}
+		}
+		if description == "" {
+			what := strings.TrimSpace(e.Description)
+			if what == "" {
+				what = strings.TrimSpace(e.Payee)
+			}
+			description = "還款"
+			if what != "" {
+				// A description is at most 200 characters.
+				description = string([]rune("還款：" + what)[:min(200, 3+len([]rune(what)))])
+			}
+		}
+		if account == "" && receiver == p.me.Id && e.Mine.AccountId != nil {
+			account = e.Mine.AccountId.String()
+		}
+		settled = &e.Id
+	}
+	if receiver == uuid.Nil {
+		switch {
+		case p.friend != nil && payer == p.me.Id:
+			receiver = *p.friend
+		case p.friend != nil:
+			receiver = p.me.Id
+		default:
+			return nil, toolError{"say who received it (to)"}
+		}
 	}
 	if receiver == payer {
 		return nil, toolError{"a settlement is paid to someone else"}
 	}
-	description := strings.TrimSpace(in.Description)
 	if description == "" {
 		description = "還款"
 	}
 	input := api.SharedExpenseInput{
-		Id: uuid.New(), Kind: api.SharedKindSettlement, Date: date, Description: description, Total: in.Amount,
-		SplitMethod: api.Exact, Payers: []api.SharedPayer{{UserId: payer, Amount: in.Amount}},
-		Shares: []api.SharedShareInput{{UserId: receiver}},
-	}
-	if t := strings.TrimSpace(in.Settles); t != "" {
-		id, err := parseID(t, "expense")
-		if err != nil {
-			return nil, err
-		}
-		input.Settles = &id
+		Id: uuid.New(), Kind: api.SharedKindSettlement, Date: date, Description: description, Total: amount,
+		SplitMethod: api.Exact, Payers: []api.SharedPayer{{UserId: payer, Amount: amount}},
+		Shares: []api.SharedShareInput{{UserId: receiver}}, Settles: settled,
 	}
 	if payer == p.me.Id || receiver == p.me.Id {
-		if err := m.mySide(ctx, p, &input, true, false, in.Account, ""); err != nil {
-			if strings.TrimSpace(in.Account) == "" {
+		if err := m.mySide(ctx, p, &input, true, false, account, ""); err != nil {
+			if account == "" {
 				return nil, toolError{"say which of your accounts the money left or came into (account)"}
 			}
 			return nil, err
@@ -223,7 +319,85 @@ func (m *mcpCaller) settleUp(ctx context.Context, in settleIn) (any, error) {
 	if err := m.saveExpenses(ctx, p, api.SharedExpenseBatch{Upserts: []api.SharedExpenseInput{input}}); err != nil {
 		return nil, err
 	}
-	return map[string]any{"saved": true, "id": input.Id, "note": "get_splitting shows the balances now"}, nil
+	return map[string]any{"saved": true, "id": input.Id, "amount": amount, "note": "get_splitting shows the balances now"}, nil
+}
+
+// repaidTo is whom `member` pays back on an expense: the one who paid it
+// (with a friend, the other one), as repaidTo in split-lines.ts.
+func repaidTo(p party, e api.SharedExpense, member uuid.UUID) (uuid.UUID, error) {
+	if e.Kind == api.SharedKindSettlement {
+		return uuid.Nil, toolError{"settles names an expense, not a settlement"}
+	}
+	paidAll := len(e.Payers) == 1 && e.Payers[0].UserId == member
+	if p.friend != nil {
+		if paidAll {
+			return uuid.Nil, toolError{fmt.Sprintf("%s paid all of it: it is the other one who pays back", p.name(member))}
+		}
+		if member == p.me.Id {
+			return *p.friend, nil
+		}
+		return p.me.Id, nil
+	}
+	if len(e.Payers) != 1 {
+		return uuid.Nil, toolError{"several paid this expense: record who paid whom without settles"}
+	}
+	if paidAll {
+		return uuid.Nil, toolError{fmt.Sprintf("%s paid it: it is the others who pay back", p.name(member))}
+	}
+	return e.Payers[0].UserId, nil
+}
+
+// owing is what a member still owes on an expense (ADR-163).
+type owing struct {
+	Owed   int64 `json:"owed"`
+	Repaid int64 `json:"repaid"`
+	Left   int64 `json:"left"`
+}
+
+// owingOn is what each member still owes on each expense, by expense and
+// member: their share less what they paid, less what was paid back on that
+// expense (settlements naming it). Repayments naming no expense only move
+// the balance. Kept in step with owingOn in the web app's split-lines.ts.
+func owingOn(list []api.SharedExpense) map[uuid.UUID]map[uuid.UUID]owing {
+	type key struct{ expense, member uuid.UUID }
+	repaid := map[key]int64{}
+	for _, e := range list {
+		if e.Kind == api.SharedKindSettlement && e.Settles != nil && len(e.Payers) == 1 {
+			repaid[key{*e.Settles, e.Payers[0].UserId}] += e.Total
+		}
+	}
+	out := map[uuid.UUID]map[uuid.UUID]owing{}
+	for _, e := range list {
+		if e.Kind == api.SharedKindSettlement {
+			continue
+		}
+		net := map[uuid.UUID]int64{}
+		for _, s := range e.Shares {
+			net[s.UserId] += s.Amount
+		}
+		for _, x := range e.Payers {
+			net[x.UserId] -= x.Amount
+		}
+		for member, owed := range net {
+			if owed <= 0 {
+				continue
+			}
+			r := repaid[key{e.Id, member}]
+			if out[e.Id] == nil {
+				out[e.Id] = map[uuid.UUID]owing{}
+			}
+			out[e.Id][member] = owing{Owed: owed, Repaid: r, Left: max(0, owed-r)}
+		}
+	}
+	return out
+}
+
+// partyExpenses is every expense and settlement with a friend or in a group.
+func (m *mcpCaller) partyExpenses(ctx context.Context, p party) ([]api.SharedExpense, error) {
+	var list struct {
+		Expenses []api.SharedExpense `json:"expenses"`
+	}
+	return list.Expenses, m.get(ctx, p.path+"/expenses", nil, &list)
 }
 
 // sharedExpense finds one expense of a friend or group.
@@ -232,13 +406,11 @@ func (m *mcpCaller) sharedExpense(ctx context.Context, p party, text string) (ap
 	if err != nil {
 		return api.SharedExpense{}, err
 	}
-	var list struct {
-		Expenses []api.SharedExpense `json:"expenses"`
-	}
-	if err := m.get(ctx, p.path+"/expenses", nil, &list); err != nil {
+	list, err := m.partyExpenses(ctx, p)
+	if err != nil {
 		return api.SharedExpense{}, err
 	}
-	for _, e := range list.Expenses {
+	for _, e := range list {
 		if e.Id == id {
 			return e, nil
 		}

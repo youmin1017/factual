@@ -387,7 +387,7 @@ func newMCPServer(m *mcpCaller, cache *mcp.SchemaCache, write bool) *mcp.Server 
 		}))
 
 	mcp.AddTool(srv, tool("list_shared_expenses", "Shared expenses",
-		"The shared expenses with one friend or in one group, newest first: who paid, how it was divided and the caller's side."),
+		"The shared expenses with one friend or in one group, newest first: who paid, how it was divided and the caller's side; owing says what each member still owes on each expense (還欠: their share less what they paid, less what was paid back on it with settle_up's settles)."),
 		answer(m.expenses))
 
 	addFinanceTools(srv, m, tool)
@@ -746,53 +746,57 @@ func (m *mcpCaller) expenses(ctx context.Context, in expensesIn) (any, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	cut := func(list []api.SharedExpense) []api.SharedExpense {
+	p, err := m.party(ctx, in.Friend, in.Group)
+	if err != nil {
+		return nil, err
+	}
+	// What is still owed on each expense (還欠) counts every repayment, so
+	// it is worked out before the list is cut.
+	cut := func(list []api.SharedExpense) ([]api.SharedExpense, []owingLine) {
+		owed := owingOn(list)
 		slices.SortStableFunc(list, func(a, b api.SharedExpense) int { return b.Date.Compare(a.Date.Time) })
-		return list[:min(len(list), limit)]
+		list = list[:min(len(list), limit)]
+		var lines []owingLine
+		for _, e := range list {
+			from := len(lines)
+			for member, o := range owed[e.Id] {
+				lines = append(lines, owingLine{Expense: e.Id, Member: p.name(member), MemberID: member, owing: o})
+			}
+			slices.SortFunc(lines[from:], func(a, b owingLine) int { return strings.Compare(a.Member, b.Member) })
+		}
+		return list, lines
 	}
-	switch {
-	case in.Friend != "" && in.Group == "":
-		var friends []api.Friend
-		if err := m.get(ctx, "/friends", nil, &friends); err != nil {
+	if p.friend != nil {
+		var out struct {
+			api.FriendExpenses
+			Owing []owingLine `json:"owing"`
+		}
+		if err := m.get(ctx, p.path+"/expenses", nil, &out.FriendExpenses); err != nil {
 			return nil, err
 		}
-		var id string
-		for _, f := range friends {
-			if f.Id.String() == in.Friend || strings.EqualFold(f.DisplayName, strings.TrimSpace(in.Friend)) {
-				id = f.Id.String()
-				break
-			}
-		}
-		if id == "" {
-			return nil, toolError{"no such friend: call get_splitting for their names"}
-		}
-		var out api.FriendExpenses
-		if err := m.get(ctx, "/friends/"+id+"/expenses", nil, &out); err != nil {
-			return nil, err
-		}
-		out.Expenses = cut(out.Expenses)
-		return out, nil
-	case in.Group != "" && in.Friend == "":
-		var groups []api.Group
-		if err := m.get(ctx, "/groups", nil, &groups); err != nil {
-			return nil, err
-		}
-		var id string
-		for _, g := range groups {
-			if g.Id.String() == in.Group || strings.EqualFold(g.Name, strings.TrimSpace(in.Group)) {
-				id = g.Id.String()
-				break
-			}
-		}
-		if id == "" {
-			return nil, toolError{"no such group: call get_splitting for their names"}
-		}
-		var out api.GroupExpenses
-		if err := m.get(ctx, "/groups/"+id+"/expenses", nil, &out); err != nil {
-			return nil, err
-		}
-		out.Expenses = cut(out.Expenses)
+		out.Expenses, out.Owing = cut(out.Expenses)
 		return out, nil
 	}
-	return nil, toolError{"give either friend or group"}
+	var out struct {
+		api.GroupExpenses
+		Owing []owingLine `json:"owing"`
+	}
+	if err := m.get(ctx, p.path+"/expenses", nil, &out.GroupExpenses); err != nil {
+		return nil, err
+	}
+	for _, mem := range out.Group.Members {
+		if _, ok := p.members[mem.UserId]; !ok && mem.UserId != p.me.Id {
+			p.members[mem.UserId] = mem.DisplayName
+		}
+	}
+	out.Expenses, out.Owing = cut(out.Expenses)
+	return out, nil
+}
+
+// owingLine is what one member still owes on one expense (還欠).
+type owingLine struct {
+	Expense  uuid.UUID `json:"expense"`
+	Member   string    `json:"member"`
+	MemberID uuid.UUID `json:"memberId"`
+	owing
 }
