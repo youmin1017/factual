@@ -63,7 +63,10 @@ export function PhoneTabBar({
     <>
       <nav
         aria-label="主選單"
-        className="flex h-[calc(3.5rem+env(safe-area-inset-bottom))] shrink-0 items-stretch border-t border-rule bg-background pb-[env(safe-area-inset-bottom)] select-none"
+        // Over the lists' sticky headings (z-10), which would otherwise pass
+        // over the part of ＋ that stands out above the bar; under the
+        // register's bar for ticked lines (z-40).
+        className="relative z-30 flex h-[calc(3.5rem+env(safe-area-inset-bottom))] shrink-0 items-stretch border-t border-rule bg-background pb-[env(safe-area-inset-bottom)] select-none"
       >
         {budget ? (
           <>

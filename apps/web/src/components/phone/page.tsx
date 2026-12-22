@@ -145,7 +145,11 @@ export function BarButton({
   )
 }
 
-/** The name of a part of a list; it stays in view while the part scrolls. */
+/**
+ * The name of a part of a list; it stays in view while the part scrolls. Its
+ * ground is solid: a blurred one is drawn again at every step of a scroll,
+ * which flickers on a phone.
+ */
 export function ListHeading({
   children,
   end,
@@ -159,7 +163,7 @@ export function ListHeading({
   return (
     <h2
       className={cn(
-        'sticky top-0 z-10 flex items-baseline justify-between gap-3 bg-background/95 px-4 pt-4 pb-1.5 text-xs font-medium text-muted-foreground backdrop-blur-sm',
+        'sticky top-0 z-10 flex items-baseline justify-between gap-3 bg-background px-4 pt-4 pb-1.5 text-xs font-medium text-muted-foreground',
         className,
       )}
     >

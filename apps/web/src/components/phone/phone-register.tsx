@@ -379,9 +379,7 @@ function AccountSwitcher({
       </ul>
       {parts.map((p) => (
         <section key={p.title}>
-          <ListHeading className="static bg-transparent backdrop-blur-none">
-            {p.title}
-          </ListHeading>
+          <ListHeading className="static bg-transparent">{p.title}</ListHeading>
           <ul>
             {p.key &&
               p.list.length > 1 &&

@@ -170,7 +170,7 @@ export function PickerSheet({
       {groupsOf(list).map((g, i) => (
         <section key={`${g.name}:${i}`}>
           {g.name && (
-            <ListHeading className="static bg-transparent backdrop-blur-none">
+            <ListHeading className="static bg-transparent">
               {g.name}
             </ListHeading>
           )}
