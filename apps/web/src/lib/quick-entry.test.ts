@@ -4,9 +4,11 @@ import {
   canAdjust,
   cardDays,
   cardRows,
+  categoryCells,
   categoryChoices,
   chooseAccount,
   choosePayee,
+  chooseSide,
   chooseTransfer,
   defaultAccount,
   entryDraft,
@@ -14,17 +16,20 @@ import {
   entryInput,
   entryProblem,
   entryRow,
+  frequentCategories,
   isBlankEntry,
   isExpression,
   needsCategory,
   newEntry,
   padValue,
   payeeChoices,
+  payeeSuggestions,
   phoneLocked,
   pressPad,
   readEntryDraft,
   showExpression,
   toggleCleared,
+  transferSides,
 } from './quick-entry.ts'
 import { rowFromTransaction, rowsFromTransactions } from './register.ts'
 import type { PadKey, QuickEntry } from './quick-entry.ts'
@@ -445,6 +450,81 @@ assert.equal(readEntryDraft(JSON.stringify({ version: 1, entry: {} })), null)
       ['2026-12-01', 1, -500],
     ],
   )
+}
+
+// ---------- one tap away (ADR-234)
+{
+  const more: Context = {
+    ...ctx,
+    categories: new Map([
+      cat('dine', '餐飲', 'expense'),
+      cat('lunch', '餐飲/午餐', 'expense'),
+      cat('bus', '交通', 'expense'),
+      cat('gone', '舊的', 'expense', { archived: true }),
+      cat('pay', '薪水', 'income'),
+      cat('fix', '餘額調整', 'expense', { isSystem: true }),
+    ]),
+  }
+  const known = [
+    { name: '便當', lastCategoryId: 'lunch', transactionCount: 9 },
+    { name: '捷運', lastCategoryId: 'bus', transactionCount: 12 },
+    { name: '公司', lastCategoryId: 'pay', transactionCount: 20 },
+    { name: '麵店', lastCategoryId: 'lunch', transactionCount: 4 },
+    { name: '舊店', lastCategoryId: 'gone', transactionCount: 30 },
+    { name: '沒用過', lastCategoryId: 'bus', transactionCount: 0 },
+    { name: '沒類別', lastCategoryId: null, transactionCount: 30 },
+  ]
+  const fresh = newEntry('s', '2026-12-01', bank)
+  const names = (x: QuickEntry, n = 5) =>
+    payeeSuggestions(x, known, more, n).map((p) => p.name)
+  assert.deepEqual(names(fresh), ['捷運', '便當', '麵店'])
+  assert.deepEqual(names(fresh, 2), ['捷運', '便當'])
+  assert.deepEqual(names({ ...fresh, direction: 'in' }), ['公司'])
+  assert.deepEqual(names({ ...fresh, payee: '便當' }), [], 'one is picked')
+  assert.deepEqual(names({ ...fresh, transferTo: cash }), [])
+
+  assert.deepEqual(frequentCategories(known, more, 'out', 1), ['lunch'])
+  assert.deepEqual(
+    frequentCategories(known, more, 'out', 2),
+    [],
+    'no shortcut to everything',
+  )
+
+  assert.deepEqual(
+    categoryCells([...more.categories.values()]).map((c) => [c.group, c.name]),
+    [
+      ['餐飲', '餐飲'],
+      ['餐飲', '午餐'],
+      ['支出', '交通'],
+      ['支出', '舊的'],
+      ['收入', '薪水'],
+      ['調整餘額', '餘額調整'],
+    ],
+  )
+}
+
+// ---------- a transfer's two sides
+{
+  const out = newEntry('t', '2026-12-01', bank)
+  const paid = chooseSide(out, 'to', cash, ctx)
+  assert.deepEqual(transferSides(paid), { from: bank, to: cash })
+  assert.equal(paid.accountId, bank)
+  assert.deepEqual(
+    transferSides(chooseSide(paid, 'from', cash, ctx)),
+    { from: cash, to: bank },
+    'the account of the other side changes places',
+  )
+  assert.deepEqual(
+    transferSides(chooseSide(out, 'to', bank, ctx)),
+    { from: null, to: bank },
+    'an empty side stays empty',
+  )
+  const got: QuickEntry = { ...paid, direction: 'in' }
+  assert.deepEqual(transferSides(got), { from: cash, to: bank })
+  assert.deepEqual(transferSides(chooseSide(got, 'from', loan, ctx)), {
+    from: loan,
+    to: bank,
+  })
 }
 
 console.log('quick-entry: ok')

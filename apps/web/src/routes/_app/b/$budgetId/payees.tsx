@@ -3,7 +3,9 @@ import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useRef } from 'react'
 import { PageTitle } from '#/components/page-title'
 import { PayeeGrid } from '#/components/payees/payee-grid'
+import { PhonePayees } from '#/components/phone/phone-payees'
 import { FilterBar } from '#/components/register/filter-bar'
+import { useIsMobile } from '#/hooks/use-mobile'
 import { apiErrorMessage } from '#/lib/apiError'
 import { categoriesQuery, payeesQuery } from '#/lib/budget'
 import { useKeymap } from '#/lib/preferences'
@@ -15,7 +17,7 @@ interface PayeesSearch {
 }
 
 export const Route = createFileRoute('/_app/b/$budgetId/payees')({
-  staticData: { crumb: '收付款對象', wide: true },
+  staticData: { crumb: '收付款對象', wide: true, phone: true },
   validateSearch: (search: Record<string, unknown>): PayeesSearch => ({
     q:
       typeof search.q === 'string' && search.q.trim() !== ''
@@ -25,12 +27,29 @@ export const Route = createFileRoute('/_app/b/$budgetId/payees')({
   component: PayeesPage,
 })
 
+/** Below 768px a page of its own (ADR-234). */
+function PayeesPage() {
+  const { budget } = Route.useRouteContext()
+  const { q = '' } = Route.useSearch()
+  const navigate = useNavigate({ from: Route.fullPath })
+  if (!useIsMobile()) return <DesktopPayees />
+  return (
+    <PhonePayees
+      budget={budget}
+      q={q}
+      onFilter={(text) =>
+        void navigate({ search: text ? { q: text } : {}, replace: true })
+      }
+    />
+  )
+}
+
 // Payees are created by typing a new name in the register (ADR-065); here
 // they are tidied up in a grid (ADR-225): renamed, merged when one shop has
 // several spellings, deleted when nothing uses them (ADR-069), and the
 // companies whose invoices suggest each are forgotten (ADR-215). `/`
 // filters them with the register's queries, kept in the address as `?q=`.
-function PayeesPage() {
+function DesktopPayees() {
   const { budget } = Route.useRouteContext()
   const { q = '' } = Route.useSearch()
   const navigate = useNavigate()

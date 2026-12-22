@@ -41,7 +41,11 @@ export function InfoHint({
   )
 }
 
-/** A page's title, with how it works in an ⓘ beside it. */
+/**
+ * A page's title, with how it works in an ⓘ beside it. A page the phone
+ * shows as it is (ADR-234) has its title in the bar above, and says how it
+ * works in full: a touch opens no tooltip.
+ */
 export function PageTitle({
   title,
   hint,
@@ -50,9 +54,16 @@ export function PageTitle({
   hint?: React.ReactNode
 }) {
   return (
-    <div className="flex items-center gap-2">
-      <h1 className="text-2xl font-semibold">{title}</h1>
-      {hint && <InfoHint label="這一頁怎麼用">{hint}</InfoHint>}
-    </div>
+    <>
+      <div className="hidden items-center gap-2 md:flex">
+        <h1 className="text-2xl font-semibold">{title}</h1>
+        {hint && <InfoHint label="這一頁怎麼用">{hint}</InfoHint>}
+      </div>
+      {hint && (
+        <p className="text-sm leading-relaxed text-muted-foreground md:hidden">
+          {hint}
+        </p>
+      )}
+    </>
   )
 }

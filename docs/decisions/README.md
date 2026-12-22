@@ -188,7 +188,7 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 153 | A placeholder is set to the person it really is; what moves needs only the consents splitting already asks | [splitting](splitting.md) | partly superseded by [ADR-221](splitting.md) |
 | 154 | An editing mode per user on a desktop: Vim, standard, or by device | [editor](editor.md) | current |
 | 155 | Standard mode is its own way of editing the grids, over the operations the Vim keys use, and saves each change as it is made | [editor](editor.md) | current |
-| 156 | The phone has its own pages | [phone](phone.md) | current |
+| 156 | The phone has its own pages | [phone](phone.md) | partly superseded by [ADR-234](phone.md) |
 | 157 | A schedule's rule is edited as lines under its line, not in a rule editor over it | [schedules-cards-loans](schedules-cards-loans.md) | current |
 | 158 | What a member paid back of an expense is typed on the expense, as a settlement linked to it | [splitting](splitting.md) | superseded by [ADR-160](splitting.md) |
 | 159 | The friend's and group's pages show what is still owed on each expense (還欠), not a running balance (往來) | [splitting](splitting.md) | partly superseded by [ADR-163](splitting.md) |
@@ -212,9 +212,9 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 177 | An instalment plan waits in the register's buffer and is saved by :w | [schedules-cards-loans](schedules-cards-loans.md) | current |
 | 178 | Transactions of one day are put in order in the register with Alt-j/Alt-k | [editor](editor.md) | current |
 | 179 | In the register, p after dd puts the same transaction back, so ddp and ddkP move it | [editor](editor.md) | current |
-| 180 | The phone's frame and quick entry | [phone](phone.md) | partly superseded by [ADR-182](phone.md) |
-| 181 | The phone's registers, budget and splitting pages, and 和朋友分 | [phone](phone.md) | partly superseded by [ADR-182](phone.md) |
-| 182 | No status line on the phone | [phone](phone.md) | current |
+| 180 | The phone's frame and quick entry | [phone](phone.md) | partly superseded by [ADR-182](phone.md); partly superseded by [ADR-234](phone.md) |
+| 181 | The phone's registers, budget and splitting pages, and 和朋友分 | [phone](phone.md) | partly superseded by [ADR-182](phone.md); partly superseded by [ADR-234](phone.md) |
+| 182 | No status line on the phone | [phone](phone.md) | partly superseded by [ADR-234](phone.md) |
 | 183 | Slash blocks are dropped | [editor](editor.md) | current |
 | 184 | A read-only Claude connector: personal access tokens and an MCP server at /api/mcp | [connector](connector.md) | partly superseded by [ADR-190](connector.md) |
 | 185 | The Claude connector writes | [connector](connector.md) | partly superseded by [ADR-190](connector.md); partly superseded by [ADR-191](connector.md); partly superseded by [ADR-233](connector.md) |
@@ -266,5 +266,6 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 231 | The register's text columns narrow before it scrolls sideways; the other invoice numbers show on hover and K shows a cell in full | [editor](editor.md) | current |
 | 232 | An invoice can be put on a nearby purchase of another amount, picked by hand | [invoices](invoices.md) | current |
 | 233 | The connector covers what the pages do, for recording and for understanding the budget | [connector](connector.md) | current |
+| 234 | Every page has a phone page, in a frame made for the thumb | [phone](phone.md) | current |
 
 <!-- index:end -->

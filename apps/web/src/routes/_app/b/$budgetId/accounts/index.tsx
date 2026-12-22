@@ -5,6 +5,8 @@ import { AccountGrid } from '#/components/accounts/account-grid'
 import { Amount } from '#/components/amount'
 import { AlignStep } from '#/components/loans/loan-dialog'
 import { PageTitle } from '#/components/page-title'
+import { PhoneAccounts } from '#/components/phone/phone-accounts'
+import { useIsMobile } from '#/hooks/use-mobile'
 import { apiErrorMessage } from '#/lib/apiError'
 import {
   accountsQuery,
@@ -19,14 +21,20 @@ import type { Account, Budget } from '#/lib/budget'
 import type { LoanDetails } from '#/lib/loan'
 
 export const Route = createFileRoute('/_app/b/$budgetId/accounts/')({
-  staticData: { crumb: '帳戶', wide: true },
+  staticData: { crumb: '帳戶', wide: true, phone: true },
   component: AccountsPage,
 })
+
+/** Below 768px the accounts are a page of its own (ADR-234). */
+function AccountsPage() {
+  const { budget } = Route.useRouteContext()
+  return useIsMobile() ? <PhoneAccounts budget={budget} /> : <DesktopAccounts />
+}
 
 // The accounts (ADR-108): a grid edited from the keyboard like the budget,
 // schedules and goals pages, saved with :w. Friend accounts come and go
 // with their friends (ADR-106) and are left out.
-function AccountsPage() {
+function DesktopAccounts() {
   const { budget } = Route.useRouteContext()
   const accounts = useQuery(accountsQuery(budget.id))
   const summary = useQuery(summaryQuery(budget.id))

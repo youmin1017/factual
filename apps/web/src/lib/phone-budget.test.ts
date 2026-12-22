@@ -1,6 +1,12 @@
 // Run with `pnpm test`; dependency-free like budget-month.test.ts.
 import assert from 'node:assert/strict'
-import { coverAllocation, phoneBudgetItems } from './phone-budget.ts'
+import {
+  coverAllocation,
+  itemsShown,
+  leftByCategory,
+  moveAllocations,
+  phoneBudgetItems,
+} from './phone-budget.ts'
 import type { BudgetLine } from './budget-month.ts'
 
 const line = (over: Partial<BudgetLine>): BudgetLine => ({
@@ -77,5 +83,42 @@ assert.equal(items[0].left, 300, 'a group shows its balance')
 
 assert.equal(coverAllocation(lines[4]), 800, 'enough to bring it back to 0')
 assert.equal(coverAllocation(lines[2]), null)
+
+// ---------- what asks for something
+assert.deepEqual(
+  itemsShown(items, 'overspent').map((i) => i.line.id),
+  ['car'],
+  'a group with nothing left under it goes',
+)
+{
+  const within = phoneBudgetItems([
+    line({ id: 'food', kind: 'group', hasChildren: true }),
+    line({ id: 'eat', depth: 2, allocated: 10, activity: -30, balance: -20 }),
+    line({ id: 'home', kind: 'group', hasChildren: true }),
+    line({ id: 'rent', depth: 2, allocated: 10, balance: 10 }),
+  ])
+  assert.deepEqual(
+    itemsShown(within, 'overspent').map((i) => i.line.id),
+    ['food', 'eat'],
+    'and one with a budget kept stays over it',
+  )
+  assert.equal(itemsShown(within, 'all').length, 4)
+}
+
+// ---------- moving money, and what a category has left
+{
+  const eat = lines[2]
+  const car = lines[4]
+  assert.deepEqual(moveAllocations(eat, car, 300), [
+    { categoryId: 'eat', amount: 700 },
+    { categoryId: 'car', amount: 800 },
+  ])
+  const left = leftByCategory(lines)
+  assert.equal(left.get('eat'), 200, 'less what its schedules hold')
+  assert.equal(left.get('snack'), 200, "a member has its budget's")
+  assert.equal(left.get('car'), -300)
+  assert.equal(left.has('food'), false, 'a group has none of its own')
+  assert.equal(left.has('pay'), false)
+}
 
 console.log('phone-budget: ok')

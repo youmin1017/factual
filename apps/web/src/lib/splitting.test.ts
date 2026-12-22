@@ -53,6 +53,7 @@ import {
   partyStatus,
   pendingMerges,
   placeByKind,
+  requestDetail,
   requestHint,
   requestText,
   rowFromFriend,
@@ -584,6 +585,9 @@ const kenting = partyRows(
 assert.equal(kenting.kind, 'request')
 assert.equal(requestText(kenting), '邀請你加入')
 assert.match(requestHint(kenting), /阿明 邀請你加入「墾丁」；/)
+// The phone says the same without the grid's keys (ADR-234).
+assert.equal(requestDetail(kenting), '阿明 邀請你加入「墾丁」')
+assert.doesNotMatch(requestDetail(amy), /:accept|dd/)
 // Expenses recorded before answering (ADR-220): counted and said.
 const named: PartyRow = {
   ...kenting,

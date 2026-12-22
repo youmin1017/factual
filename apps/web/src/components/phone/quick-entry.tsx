@@ -1,9 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  ArrowLeftRightIcon,
+  ArrowDownIcon,
   CalendarIcon,
-  ChevronRightIcon,
-  HandCoinsIcon,
   LandmarkIcon,
   ReceiptTextIcon,
   StickyNoteIcon,
@@ -14,52 +12,62 @@ import {
   XIcon,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { zhTW } from 'react-day-picker/locale'
+import { BottomSheet } from '#/components/phone/bottom-sheet'
+import { Segmented } from '#/components/phone/fields'
 import { NumberPad } from '#/components/phone/number-pad'
-import { PickerSheet } from '#/components/phone/picker-sheet'
-import { Button } from '#/components/ui/button'
-import { Calendar } from '#/components/ui/calendar'
+import { BarButton } from '#/components/phone/page'
+import { CategorySheet, PickerSheet } from '#/components/phone/picker-sheet'
 import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from '#/components/ui/sheet'
-import { api } from '#/lib/api'
-import { apiErrorMessage, errorCodeMessage } from '#/lib/apiError'
+  OFFLINE,
+  afterSave,
+  dayName,
+  expenseBatch,
+  plainDay,
+  transactionBatch,
+} from '#/components/phone/saving'
+import {
+  AmountSheet,
+  DateSheet,
+  PadAmount,
+  TextSheet,
+} from '#/components/phone/sheets'
+import { Button } from '#/components/ui/button'
+import { apiErrorMessage } from '#/lib/apiError'
 import { meQueryOptions } from '#/lib/auth'
 import {
   accountRefs,
   accountsQuery,
+  budgetMonthQuery,
   categoriesQuery,
   friendsQuery,
   groupsQuery,
-  ledgerChanged,
   payeesQuery,
-  splittingChanged,
 } from '#/lib/budget'
+import { budgetLines } from '#/lib/budget-month'
 import { formatAmount } from '#/lib/money'
+import { leftByCategory } from '#/lib/phone-budget'
 import {
+  categoryCells,
   categoryChoices,
   chooseAccount,
   choosePayee,
-  chooseTransfer,
+  chooseSide,
   defaultAccount,
   entryAccounts,
   entryDraft,
   entryFromRow,
   entryInput,
   entryProblem,
+  frequentCategories,
   isBlankEntry,
-  isExpression,
   needsCategory,
   newEntry,
   padValue,
   payeeChoices,
+  payeeSuggestions,
   pressPad,
   readEntryDraft,
-  showExpression,
+  transferSides,
 } from '#/lib/quick-entry'
 import {
   chooseWay,
@@ -73,23 +81,15 @@ import {
   sharedProblem,
   unshare,
 } from '#/lib/quick-split'
-import {
-  categoryRefs,
-  formatDate,
-  isoDate,
-  normalizeInvoice,
-  problemMessages,
-  rank,
-} from '#/lib/register'
-import { friendPeople, groupPeople, splitProblemMessages } from '#/lib/split'
+import { categoryRefs, isoDate, normalizeInvoice, rank } from '#/lib/register'
+import { friendPeople, groupPeople } from '#/lib/split'
 import { cn } from '#/lib/utils'
-import type { QueryClient } from '@tanstack/react-query'
 import type { PickerOption } from '#/components/phone/picker-sheet'
 import type { Account, Budget } from '#/lib/budget'
-import type { EntryField, PadKey, QuickEntry } from '#/lib/quick-entry'
+import type { EntryField, PayeeChoice, QuickEntry } from '#/lib/quick-entry'
 import type { ShareScope } from '#/lib/quick-split'
 import type { Context, Row } from '#/lib/register'
-import type { People, SharedExpenseInput, SplitRow } from '#/lib/split'
+import type { People, SplitRow } from '#/lib/split'
 import type { SplitLineField } from '#/lib/split-lines'
 
 const draftKey = (budgetId: string) => `factual:quick-entry:${budgetId}`
@@ -126,7 +126,13 @@ export interface ScopeInfo {
  * friend's or group's page (new, saved, or a settlement prefilled).
  */
 export type EntryMode =
-  | { kind: 'new' }
+  | {
+      kind: 'new'
+      /** What it starts with, from the page that opened it: no draft then. */
+      start?: Partial<QuickEntry>
+      /** The account it starts in, from that account's page. */
+      accountId?: string
+    }
   | { kind: 'transaction'; row: Row }
   | {
       kind: 'expense'
@@ -137,10 +143,11 @@ export type EntryMode =
 
 /**
  * The phone's form for one transaction or shared expense (ADR-156, ADR-180,
- * ADR-181), in a full-screen sheet: the amount typed first on the number
- * pad, the rest picked from lists in sheets, saved through the register's
- * or the splitting pages' batch endpoint when 儲存 is tapped. A new entry
- * half filled is kept as a draft per budget.
+ * ADR-181, ADR-234), in a full-screen sheet: the amount typed first on the
+ * number pad, the payees used most a tap away above it, the rest picked
+ * from lists in sheets, and 儲存 under the thumb. Saved through the
+ * register's or the splitting pages' batch endpoint. A new entry half
+ * filled is kept as a draft per budget.
  */
 export function EntrySheet({
   budget,
@@ -159,6 +166,12 @@ export function EntrySheet({
   const accounts = useQuery({ ...accountsQuery(budget.id), enabled: open })
   const categories = useQuery({ ...categoriesQuery(budget.id), enabled: open })
   const payees = useQuery({ ...payeesQuery(budget.id), enabled: open })
+  // What each category's budget has left, beside it when it is picked: a
+  // help the form does not wait for.
+  const month = useQuery({
+    ...budgetMonthQuery(budget.id, isoDate(new Date()).slice(0, 7)),
+    enabled: open,
+  })
   const offersSharing = mode.kind === 'new'
   const me = useQuery(meQueryOptions).data
   const friends = useQuery({ ...friendsQuery, enabled: open && offersSharing })
@@ -204,64 +217,74 @@ export function EntrySheet({
           : '新增分帳'
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent
-        side="bottom"
-        showCloseButton={false}
-        onOpenAutoFocus={(e) => e.preventDefault()}
-        className="h-dvh gap-0 p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
-      >
-        <SheetHeader className="sr-only">
-          <SheetTitle>{title}</SheetTitle>
-          <SheetDescription>
-            先輸入金額，再選收付款對象、類別、帳戶和日期
-          </SheetDescription>
-        </SheetHeader>
-        {failed ? (
-          <Centered onClose={() => onOpenChange(false)}>
-            <p className="text-sm text-destructive" role="alert">
-              {apiErrorMessage(failed.error)}
-            </p>
-          </Centered>
-        ) : ready ? (
-          <EntryForm
-            budget={budget}
-            mode={mode}
-            accounts={accounts.data}
-            ctx={{
-              accounts: accountRefs(accounts.data),
-              categories: categoryRefs(categories.data),
-              minorUnits: budget.minorUnits,
-            }}
-            payees={payees.data}
-            scopes={scopes}
-            onClose={() => onOpenChange(false)}
-            onSaved={(message) => {
-              onOpenChange(false)
-              onSaved(message)
-            }}
-          />
-        ) : (
-          <Centered onClose={() => onOpenChange(false)}>
-            <p className="text-sm text-muted-foreground">載入中…</p>
-          </Centered>
-        )}
-      </SheetContent>
-    </Sheet>
+    <BottomSheet
+      open={open}
+      onOpenChange={onOpenChange}
+      title={title}
+      titleHidden
+      size="full"
+      bodyClassName="flex flex-col overflow-hidden pb-0"
+    >
+      {failed ? (
+        <Waiting onClose={() => onOpenChange(false)}>
+          <p className="px-6 text-sm text-destructive" role="alert">
+            {apiErrorMessage(failed.error)}
+          </p>
+        </Waiting>
+      ) : ready ? (
+        <EntryForm
+          budget={budget}
+          mode={mode}
+          title={title}
+          accounts={accounts.data}
+          ctx={{
+            accounts: accountRefs(accounts.data),
+            categories: categoryRefs(categories.data),
+            minorUnits: budget.minorUnits,
+          }}
+          payees={payees.data}
+          left={
+            month.data
+              ? leftByCategory(
+                  budgetLines(categories.data, month.data.envelopes, {
+                    all: true,
+                    targets: month.data.targets,
+                    spokenFor: month.data.spokenFor,
+                  }),
+                )
+              : new Map()
+          }
+          scopes={scopes}
+          onClose={() => onOpenChange(false)}
+          onSaved={(message) => {
+            onOpenChange(false)
+            onSaved(message)
+          }}
+        />
+      ) : (
+        <Waiting onClose={() => onOpenChange(false)}>
+          <p className="text-sm text-muted-foreground">載入中…</p>
+        </Waiting>
+      )}
+    </BottomSheet>
   )
 }
 
 /** The tab bar's ＋: a new entry in the budget. */
-export function QuickEntrySheet(props: {
+export function QuickEntrySheet({
+  accountId,
+  ...props
+}: {
   budget: Budget
+  accountId?: string
   open: boolean
   onOpenChange: (open: boolean) => void
   onSaved: (message: string) => void
 }) {
-  return <EntrySheet {...props} mode={{ kind: 'new' }} />
+  return <EntrySheet {...props} mode={{ kind: 'new', accountId }} />
 }
 
-function Centered({
+function Waiting({
   onClose,
   children,
 }: {
@@ -269,14 +292,14 @@ function Centered({
   children: React.ReactNode
 }) {
   return (
-    <div className="flex flex-1 flex-col">
-      <div className="flex h-14 items-center px-2">
-        <Button variant="ghost" size="icon" onClick={onClose} aria-label="關閉">
+    <>
+      <div className="flex h-12 shrink-0 items-center px-1">
+        <BarButton label="關閉" onClick={onClose}>
           <XIcon />
-        </Button>
+        </BarButton>
       </div>
       <div className="flex flex-1 items-center justify-center">{children}</div>
-    </div>
+    </>
   )
 }
 
@@ -286,6 +309,8 @@ type Picker =
   | 'payee'
   | 'category'
   | 'account'
+  | 'from'
+  | 'to'
   | 'date'
   | 'note'
   | 'invoice'
@@ -298,31 +323,37 @@ function isLinePick(p: Picker): p is LinePick {
   return typeof p === 'object' && p !== null
 }
 
+/** What the form's tabs choose between. */
+type Tab = 'out' | 'in' | 'transfer'
+
 function EntryForm({
   budget,
   mode,
+  title,
   accounts,
   ctx,
   payees,
+  left,
   scopes,
   onClose,
   onSaved,
 }: {
   budget: Budget
   mode: EntryMode
+  title: string
   accounts: Array<Account>
   ctx: Context
-  payees: Array<{
-    name: string
-    lastCategoryId: string | null
-    transactionCount: number
-  }>
+  payees: Array<PayeeChoice>
+  /** What each category's budget has free this month. */
+  left: Map<string, number>
   scopes: Array<ScopeInfo>
   onClose: () => void
   onSaved: (message: string) => void
 }) {
   const queryClient = useQueryClient()
   const today = isoDate(new Date())
+  /** A new entry of the tab bar's, whose half-filled state is kept. */
+  const drafted = mode.kind === 'new' && !mode.start
   const [entry, setEntry] = useState<QuickEntry>(() => {
     if (mode.kind === 'transaction')
       return entryFromRow(mode.row, ctx.minorUnits)
@@ -333,7 +364,9 @@ function EntryForm({
       const onBudget = last ? ctx.accounts.get(last)?.onBudget : false
       return { ...mode.initial, accountId: onBudget ? last : null }
     }
-    const draft = readEntryDraft(readStored(draftKey(budget.id)))
+    const draft = drafted
+      ? readEntryDraft(readStored(draftKey(budget.id)))
+      : null
     if (draft && !isBlankEntry(draft)) {
       // A draft shared with someone no longer offered is kept as the user's own.
       const known = scopes.some(
@@ -343,12 +376,18 @@ function EntryForm({
       )
       return draft.shared && !known ? unshare(draft) : draft
     }
-    return newEntry(
+    const here = mode.accountId ? ctx.accounts.get(mode.accountId) : undefined
+    const start = newEntry(
       crypto.randomUUID(),
       today,
-      defaultAccount(ctx, readStored(lastAccountKey(budget.id))),
+      here && !here.closed
+        ? here.id
+        : defaultAccount(ctx, readStored(lastAccountKey(budget.id))),
     )
+    return { ...start, ...mode.start }
   })
+  /** 轉帳 chosen before its other account is. */
+  const [moving, setMoving] = useState(entry.transferTo !== null)
   const [picker, setPicker] = useState<Picker>(null)
   /** Shown once 儲存 was tapped with something missing, or the server said no. */
   const [shown, setShown] = useState<{
@@ -359,12 +398,12 @@ function EntryForm({
 
   // The draft of a new entry follows every change (ADR-043).
   useEffect(() => {
-    if (mode.kind !== 'new') return
+    if (!drafted) return
     writeStored(
       draftKey(budget.id),
       isBlankEntry(entry) ? null : entryDraft(entry),
     )
-  }, [budget.id, entry, mode.kind])
+  }, [budget.id, entry, drafted])
 
   function change(next: QuickEntry | string) {
     if (typeof next === 'string') {
@@ -399,15 +438,57 @@ function EntryForm({
   const choice = shared ? sharedChoice(entry, shared, ctx) : null
   const lines = shared ? sharedLines(entry, shared, ctx) : []
   const money = (v: number) => formatAmount(v, ctx.minorUnits)
+  const tab: Tab = moving && !shared ? 'transfer' : entry.direction
+  const sides = transferSides(entry)
+
+  function chooseTab(next: Tab) {
+    setMoving(next === 'transfer')
+    if (next === 'transfer') {
+      // From the account it is in, unless it already moved money in.
+      return change({
+        ...entry,
+        direction: entry.transferTo ? entry.direction : 'out',
+        payee: '',
+        categoryId: null,
+      })
+    }
+    const kind = next === 'out' ? 'expense' : 'income'
+    change({
+      ...entry,
+      direction: next,
+      transferTo: null,
+      // A category of the other kind was meant for the other tab.
+      categoryId: category?.kind === kind ? entry.categoryId : null,
+    })
+  }
+
+  function problem() {
+    if (shared) return sharedProblem(entry, shared, ctx, expenseBase)
+    const amount = entryProblem(entry, ctx, base)
+    if (tab === 'transfer' && amount?.field !== 'amount') {
+      if (!sides.from)
+        return {
+          field: 'account' as const,
+          side: 'from' as const,
+          message: '請選從哪個帳戶轉出',
+        }
+      if (!sides.to)
+        return {
+          field: 'account' as const,
+          side: 'to' as const,
+          message: '請選轉到哪個帳戶',
+        }
+    }
+    return amount
+  }
 
   async function save() {
-    const found = shared
-      ? sharedProblem(entry, shared, ctx, expenseBase)
-      : entryProblem(entry, ctx, base)
+    const found = problem()
     if (found) {
       setShown(found)
       // What is missing is picked next.
-      if (
+      if ('side' in found) setPicker(found.side)
+      else if (
         found.field === 'payee' ||
         found.field === 'category' ||
         found.field === 'account' ||
@@ -425,7 +506,7 @@ function EntryForm({
         return
       }
       if (mode.kind === 'new') {
-        writeStored(draftKey(budget.id), null)
+        if (drafted) writeStored(draftKey(budget.id), null)
         if (entry.accountId)
           writeStored(lastAccountKey(budget.id), entry.accountId)
       }
@@ -443,10 +524,7 @@ function EntryForm({
     } catch {
       setShown({
         field: null,
-        message:
-          mode.kind === 'new'
-            ? '無法連線至伺服器；這筆仍保留在草稿裡'
-            : '無法連線至伺服器，請稍後再試',
+        message: drafted ? '無法連線至伺服器；這筆仍保留在草稿裡' : OFFLINE,
       })
     } finally {
       setSaving(false)
@@ -456,19 +534,9 @@ function EntryForm({
   /** Saves through the register's batch; an error message, or null. */
   async function saveTransaction(): Promise<string | null> {
     const input = entryInput(entry, ctx, base)
-    if (!input) return '無法儲存'
-    const { data, error, response } = await api.POST(
-      '/budgets/{budgetId}/transactions/batch',
-      {
-        params: { path: { budgetId: budget.id } },
-        body: { upserts: [input], deletes: [] },
-      },
-    )
-    if (response.status === 422 && error && 'errors' in error) {
-      const p = error.errors.at(0)
-      return p ? (problemMessages[p.code] ?? p.message) : '無法儲存'
-    }
-    return data ? null : apiErrorMessage(error)
+    return input
+      ? transactionBatch(budget.id, { upserts: [input], deletes: [] })
+      : '無法儲存'
   }
 
   /** Saves through the friend's or group's expenses batch. */
@@ -488,7 +556,10 @@ function EntryForm({
               upserts: [],
               deletes: [mode.row.id],
             })
-          : await deleteTransaction(budget.id, entry.id)
+          : await transactionBatch(budget.id, {
+              upserts: [],
+              deletes: [entry.id],
+            })
       if (error) {
         setShown({ field: null, message: error })
         return
@@ -496,7 +567,7 @@ function EntryForm({
       await afterSave(queryClient, budget.id, mode.kind === 'expense')
       onSaved('已刪除')
     } catch {
-      setShown({ field: null, message: '無法連線至伺服器，請稍後再試' })
+      setShown({ field: null, message: OFFLINE })
     } finally {
       setSaving(false)
     }
@@ -505,52 +576,31 @@ function EntryForm({
   // ---------- the pickers' options
 
   function payeeOptions(query: string): Array<PickerOption> {
-    const named = payeeChoices(payees, query).list.map((p) => ({
-      id: `p:${p.name}`,
+    return payeeChoices(payees, query).list.map((p) => ({
+      id: p.name,
       label: p.name,
       hint: p.lastCategoryId
         ? ctx.categories.get(p.lastCategoryId)?.path
         : undefined,
-      group: query || shared ? undefined : '收付款對象',
     }))
-    if (shared) return named
-    const transfers = rank(
-      entryAccounts(ctx).filter((a) => a.id !== entry.accountId),
-      query,
-      (a) => a.name,
-    ).map((a) => ({
-      id: `a:${a.id}`,
-      label: a.name,
-      hint: '轉帳',
-      group: query ? undefined : '轉帳',
-    }))
-    return [...named, ...transfers]
   }
 
-  function categoryOptions(query: string): Array<PickerOption> {
-    // 餘額調整 makes it a balance adjustment (ADR-204), not a shared expense.
-    return categoryChoices(
-      ctx,
-      entry.direction,
-      query,
-      shared ? null : entry,
+  // 餘額調整 makes it a balance adjustment (ADR-204), not a shared expense.
+  const cells = (query: string) =>
+    categoryCells(
+      categoryChoices(ctx, entry.direction, query, shared ? null : entry),
     ).map((c) => {
-      const adjustment = c.systemKey === 'balance_adjustment'
+      const free = left.get(c.id)
       return {
-        id: c.id,
-        label: c.path,
-        hint: adjustment ? '固定這天結束時的餘額' : undefined,
-        group: query
-          ? undefined
-          : adjustment
-            ? '調整餘額'
-            : c.kind === 'income'
-              ? '收入'
-              : '支出',
+        ...c,
+        left:
+          free === undefined || entry.direction === 'in'
+            ? undefined
+            : { text: money(free), short: free < 0 },
       }
     })
-  }
 
+  /** The accounts to pick; `side` those a transfer moves money between. */
   function accountOptions(query: string): Array<PickerOption> {
     const balances = new Map(accounts.map((a) => [a.id, a.balance]))
     // A shared expense is paid from the budget's own money.
@@ -598,116 +648,181 @@ function EntryForm({
   const canDelete =
     (mode.kind === 'transaction' && mode.row.base !== null) ||
     (mode.kind === 'expense' && mode.row !== null)
+  const suggested =
+    shared || tab === 'transfer' ? [] : payeeSuggestions(entry, payees, ctx, 8)
+  const near = dayName(entry.date, today)
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      {/* Close, the direction (or 分帳), save. */}
-      <div className="flex h-14 shrink-0 items-center gap-2 px-2">
-        <Button variant="ghost" size="icon" onClick={onClose} aria-label="關閉">
+    <>
+      {/* Close, what it is, delete. */}
+      <div className="flex h-12 shrink-0 items-center px-1">
+        <BarButton label="關閉" onClick={onClose}>
           <XIcon />
-        </Button>
+        </BarButton>
         {shared ? (
-          <span className="mx-auto text-sm font-medium">
+          <span className="min-w-0 flex-1 truncate text-center font-medium">
             {settlement ? '還款' : `和${scope?.name ?? ''}分帳`}
           </span>
         ) : (
-          <div
-            role="radiogroup"
-            aria-label="收支"
-            className="mx-auto flex rounded-lg bg-muted p-0.5 text-sm"
+          <Segmented<Tab>
+            label={title}
+            value={tab}
+            options={[
+              { value: 'out', label: '支出' },
+              { value: 'in', label: '收入' },
+              { value: 'transfer', label: '轉帳' },
+            ]}
+            onChange={chooseTab}
+            className="mx-auto w-56"
+          />
+        )}
+        {canDelete ? (
+          <BarButton
+            label={mode.kind === 'expense' ? '刪除這筆分帳' : '刪除這筆交易'}
+            disabled={saving}
+            onClick={() => void remove()}
+            className="text-destructive"
           >
-            {(['out', 'in'] as const).map((d) => (
-              <button
-                key={d}
-                type="button"
-                role="radio"
-                aria-checked={entry.direction === d}
-                onClick={() => change({ ...entry, direction: d })}
-                className={cn(
-                  'rounded-md px-5 py-1.5 text-muted-foreground',
-                  entry.direction === d &&
-                    'bg-background font-medium text-foreground shadow-sm',
-                )}
-              >
-                {directionLabel(d, Boolean(other))}
-              </button>
-            ))}
+            <Trash2Icon />
+          </BarButton>
+        ) : drafted && !isBlankEntry(entry) ? (
+          <button
+            type="button"
+            className="h-11 w-11 text-sm text-muted-foreground"
+            onClick={() => {
+              setMoving(false)
+              change(newEntry(crypto.randomUUID(), today, entry.accountId))
+            }}
+          >
+            重填
+          </button>
+        ) : (
+          <span className="w-11" />
+        )}
+      </div>
+
+      <PadAmount
+        text={entry.amount}
+        shown={
+          value === null
+            ? null
+            : `${tab === 'in' && !shared ? '+' : ''}${money(value)}`
+        }
+        problem={shown?.message}
+        className="shrink-0 px-4"
+        amountClassName={cn(
+          'text-5xl [@media(max-height:700px)]:text-4xl',
+          !shared && tab === 'in' && value !== null && 'text-positive',
+          flagged('amount') && 'text-destructive',
+        )}
+      />
+
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
+        {tab === 'transfer' ? (
+          <div className="border-t border-rule">
+            <Line
+              icon={<LandmarkIcon />}
+              label="從"
+              value={sides.from ? ctx.accounts.get(sides.from)?.name : ''}
+              flagged={flagged('account') && !sides.from}
+              onClick={() => setPicker('from')}
+            />
+            <Line
+              icon={<ArrowDownIcon />}
+              label="到"
+              value={sides.to ? ctx.accounts.get(sides.to)?.name : ''}
+              flagged={flagged('account') && !sides.to}
+              onClick={() => setPicker('to')}
+            />
           </div>
-        )}
-        <Button onClick={save} disabled={saving} className="min-w-16">
-          {saving ? '儲存中' : '儲存'}
-        </Button>
-      </div>
-
-      {/* The amount, large; a sum shows what was typed above it. */}
-      <div className="flex h-28 shrink-0 flex-col items-end justify-center px-5">
-        <div className="h-5 font-mono text-sm text-muted-foreground">
-          {isExpression(entry.amount) && showExpression(entry.amount)}
-        </div>
-        <div
-          aria-live="polite"
-          className={cn(
-            'amount max-w-full truncate text-5xl leading-tight',
-            value === null && 'text-muted-foreground/50',
-            !shared &&
-              entry.direction === 'in' &&
-              value !== null &&
-              'text-positive',
-            flagged('amount') && 'text-destructive',
-          )}
-        >
-          {value === null
-            ? '0'
-            : `${!shared && entry.direction === 'in' ? '+' : ''}${money(value)}`}
-        </div>
-        <div className="mt-1 min-h-5 text-right text-sm">
-          {shown ? (
-            <span className="text-destructive" role="alert">
-              {shown.message}
-            </span>
-          ) : (
-            mode.kind === 'new' &&
-            !isBlankEntry(entry) && (
-              <button
-                type="button"
-                className="text-muted-foreground underline-offset-4 active:underline"
-                onClick={() =>
-                  change(newEntry(crypto.randomUUID(), today, entry.accountId))
+        ) : (
+          !settlement && (
+            <div className="border-t border-rule">
+              <Line
+                icon={<StoreIcon />}
+                label="收付款對象"
+                value={entry.payee}
+                placeholder={
+                  !shared
+                    ? '選擇或輸入'
+                    : entry.note.trim()
+                      ? '可留空'
+                      : '選擇，或填說明'
                 }
-              >
-                重填
-              </button>
-            )
-          )}
-        </div>
-      </div>
-
-      <ul className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-t border-rule">
-        {scopes.length > 0 && (
-          <FieldRow
-            icon={<UsersIcon />}
-            label="和朋友分"
-            disabled={mode.kind !== 'new'}
-            onClick={() => setPicker('scope')}
-          >
-            {scope ? scope.name : <Placeholder>不分帳</Placeholder>}
-          </FieldRow>
+                flagged={flagged('payee')}
+                onClick={() => setPicker('payee')}
+              />
+              {suggested.length > 0 && (
+                <div
+                  role="group"
+                  aria-label="常用的收付款對象"
+                  className="no-scrollbar flex gap-2 overflow-x-auto border-b border-rule px-4 py-2"
+                >
+                  {suggested.map((p) => (
+                    <button
+                      key={p.name}
+                      type="button"
+                      onClick={() =>
+                        change(choosePayee(entry, p.name, payees, ctx))
+                      }
+                      className="h-9 max-w-40 shrink-0 truncate rounded-full border border-rule bg-background px-3.5 text-sm active:bg-accent"
+                    >
+                      {p.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )
         )}
+        {need.category && (tab !== 'transfer' || other) && (
+          <Line
+            icon={<TagIcon />}
+            label={shared ? '我的份類別' : '類別'}
+            value={category?.path}
+            flagged={flagged('category')}
+            onClick={() => setPicker('category')}
+          />
+        )}
+        <div className="flex border-b border-rule">
+          {need.account && tab !== 'transfer' && (
+            <Line
+              icon={<LandmarkIcon />}
+              name="帳戶"
+              value={account?.name}
+              placeholder="選擇帳戶"
+              flagged={flagged('account')}
+              onClick={() => setPicker('account')}
+              className="w-1/2 border-r border-b-0"
+            />
+          )}
+          <Line
+            icon={<CalendarIcon />}
+            name="日期"
+            value={
+              near
+                ? `${near} ${plainDay(entry.date, today).slice(0, 5)}`
+                : plainDay(entry.date, today)
+            }
+            flagged={flagged('date')}
+            onClick={() => setPicker('date')}
+            className="w-auto min-w-0 flex-1 border-b-0"
+          />
+        </div>
         {shared && choice && (
-          <FieldRow
-            icon={<HandCoinsIcon />}
-            label="誰付・怎麼分"
+          <Line
+            icon={<UsersIcon />}
+            label="誰付、怎麼分"
+            value={choice.text}
             flagged={flagged('split')}
             onClick={() => setPicker('split')}
-          >
-            {choice.text}
-          </FieldRow>
+          />
         )}
         {shared &&
           lines.map((l) => (
-            <li
+            <div
               key={l.member}
-              className="flex h-11 items-center gap-2 border-b border-rule pr-4 pl-11 text-sm"
+              className="flex h-12 shrink-0 items-center gap-2 border-b border-rule pr-4 pl-12 text-sm"
             >
               <span className="min-w-0 flex-1 truncate">{l.name}</span>
               {l.showPaid && (
@@ -734,98 +849,51 @@ function EntryForm({
                   {l.share}
                 </span>
               )}
-            </li>
+            </div>
           ))}
-        {!settlement && (
-          <FieldRow
-            icon={other ? <ArrowLeftRightIcon /> : <StoreIcon />}
-            label={other ? '轉帳' : '收付款對象'}
-            flagged={flagged('payee')}
-            onClick={() => setPicker('payee')}
-          >
-            {other ? (
-              `${entry.direction === 'out' ? '到' : '從'} ${other.name}`
-            ) : entry.payee ? (
-              entry.payee
-            ) : (
-              <Placeholder>
-                {shared ? '選擇或輸入（可留空）' : '選擇或輸入'}
-              </Placeholder>
-            )}
-          </FieldRow>
+        {entry.note && (
+          <Line
+            icon={<StickyNoteIcon />}
+            label={shared ? '說明' : '備註'}
+            value={entry.note}
+            onClick={() => setPicker('note')}
+          />
         )}
-        {(need.category || !shared) && (
-          <FieldRow
-            icon={<TagIcon />}
-            label={shared ? '我的份類別' : '類別'}
-            flagged={flagged('category')}
-            disabled={!need.category}
-            onClick={() => setPicker('category')}
-          >
-            {!need.category ? (
-              <Placeholder>不需要</Placeholder>
-            ) : category ? (
-              category.path
-            ) : (
-              <Placeholder>選擇</Placeholder>
-            )}
-          </FieldRow>
-        )}
-        {need.account && (
-          <FieldRow
-            icon={<LandmarkIcon />}
-            label="帳戶"
-            flagged={flagged('account')}
-            onClick={() => setPicker('account')}
-          >
-            {account ? account.name : <Placeholder>選擇</Placeholder>}
-          </FieldRow>
-        )}
-        <FieldRow
-          icon={<CalendarIcon />}
-          label="日期"
-          flagged={flagged('date')}
-          onClick={() => setPicker('date')}
-        >
-          {dayLabel(entry.date, today)}
-        </FieldRow>
-        <FieldRow
-          icon={<StickyNoteIcon />}
-          label={shared ? '說明' : '備註'}
-          onClick={() => setPicker('note')}
-        >
-          {entry.note || (
-            <Placeholder>{shared ? '例如：晚餐' : '可留空'}</Placeholder>
-          )}
-        </FieldRow>
-        {!shared && (
-          <FieldRow
+        {!shared && entry.invoice && (
+          <Line
             icon={<ReceiptTextIcon />}
             label="發票"
+            value={<span className="font-mono text-sm">{entry.invoice}</span>}
             flagged={flagged('invoice')}
             onClick={() => setPicker('invoice')}
-          >
-            {entry.invoice ? (
-              <span className="font-mono text-sm">{entry.invoice}</span>
-            ) : (
-              <Placeholder>可留空</Placeholder>
-            )}
-          </FieldRow>
+          />
         )}
-        {canDelete && (
-          <li className="p-4">
-            <Button
-              variant="ghost"
-              className="w-full text-destructive"
-              disabled={saving}
-              onClick={remove}
+        {/* What most entries leave empty: small, until it is wanted. */}
+        <div className="flex flex-wrap gap-2 px-4 py-2.5">
+          {!entry.note && (
+            <Extra icon={<StickyNoteIcon />} onClick={() => setPicker('note')}>
+              {shared ? '說明' : '備註'}
+            </Extra>
+          )}
+          {!shared && !entry.invoice && (
+            <Extra
+              icon={<ReceiptTextIcon />}
+              onClick={() => setPicker('invoice')}
             >
-              <Trash2Icon />
-              {mode.kind === 'expense' ? '刪除這筆分帳' : '刪除這筆交易'}
-            </Button>
-          </li>
-        )}
-      </ul>
+              發票
+            </Extra>
+          )}
+          {mode.kind === 'new' && scopes.length > 0 && tab !== 'transfer' && (
+            <Extra
+              icon={<UsersIcon />}
+              on={Boolean(shared)}
+              onClick={() => setPicker('scope')}
+            >
+              {scope ? `和${scope.name}分` : '和朋友分'}
+            </Extra>
+          )}
+        </div>
+      </div>
 
       <NumberPad
         minorUnits={ctx.minorUnits}
@@ -837,6 +905,15 @@ function EntryForm({
           })
         }
       />
+      <div className="shrink-0 px-4 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))]">
+        <Button
+          onClick={() => void save()}
+          disabled={saving}
+          className="h-12 w-full text-base"
+        >
+          {saving ? '儲存中…' : '儲存'}
+        </Button>
+      </div>
 
       <PickerSheet
         open={picker === 'scope'}
@@ -863,9 +940,7 @@ function EntryForm({
         />
       )}
       {shared && (
-        <PadSheet
-          // Opened afresh for each member and value.
-          key={linePick ? `pad:${linePick.member}:${linePick.field}` : 'pad'}
+        <AmountSheet
           open={linePick !== null}
           onOpenChange={(o) => {
             if (!o) setPicker(null)
@@ -886,18 +961,19 @@ function EntryForm({
           }
           minorUnits={lineWeights ? 2 : ctx.minorUnits}
           operators={!lineWeights}
+          unit={lineWeights ? lineView?.partHint : undefined}
           onDone={(text) => {
-            if (linePick)
-              change(
-                setLine(
-                  entry,
-                  shared,
-                  ctx,
-                  linePick.member,
-                  linePick.field,
-                  text,
-                ),
-              )
+            if (!linePick) return
+            const next = setLine(
+              entry,
+              shared,
+              ctx,
+              linePick.member,
+              linePick.field,
+              text,
+            )
+            if (typeof next === 'string') return next
+            change(next)
           }}
         />
       )}
@@ -905,32 +981,22 @@ function EntryForm({
         open={picker === 'payee'}
         onOpenChange={(o) => setPicker(o ? 'payee' : null)}
         title="收付款對象"
-        selected={
-          entry.transferTo
-            ? `a:${entry.transferTo}`
-            : entry.payee
-              ? `p:${entry.payee}`
-              : null
-        }
+        selected={entry.payee || null}
         options={payeeOptions}
         autoFocus
-        searchPlaceholder={shared ? '輸入名稱' : '輸入名稱或轉帳的帳戶'}
-        onPick={(id) =>
-          change(
-            id.startsWith('a:')
-              ? chooseTransfer(entry, id.slice(2), ctx)
-              : choosePayee(entry, id.slice(2), payees, ctx),
-          )
-        }
+        searchPlaceholder="輸入名稱"
+        onPick={(name) => change(choosePayee(entry, name, payees, ctx))}
         fresh={(q) => payeeChoices(payees, q).fresh}
         onFresh={(name) => change(choosePayee(entry, name, payees, ctx))}
       />
-      <PickerSheet
+      <CategorySheet
         open={picker === 'category'}
         onOpenChange={(o) => setPicker(o ? 'category' : null)}
-        title="類別"
+        title={shared ? '我的份類別' : '類別'}
         selected={entry.categoryId}
-        options={categoryOptions}
+        frequent={frequentCategories(payees, ctx, entry.direction, 6)}
+        options={cells('')}
+        search={cells}
         onPick={(id) => change({ ...entry, categoryId: id })}
       />
       <PickerSheet
@@ -941,6 +1007,17 @@ function EntryForm({
         options={accountOptions}
         onPick={(id) => change(chooseAccount(entry, id, ctx))}
       />
+      {(['from', 'to'] as const).map((side) => (
+        <PickerSheet
+          key={side}
+          open={picker === side}
+          onOpenChange={(o) => setPicker(o ? side : null)}
+          title={side === 'from' ? '從哪個帳戶' : '到哪個帳戶'}
+          selected={sides[side]}
+          options={accountOptions}
+          onPick={(id) => change(chooseSide(entry, side, id, ctx))}
+        />
+      ))}
       <DateSheet
         open={picker === 'date'}
         onOpenChange={(o) => setPicker(o ? 'date' : null)}
@@ -948,161 +1025,111 @@ function EntryForm({
         today={today}
         onPick={(date) => change({ ...entry, date })}
       />
-      <NoteSheet
-        // Opened afresh each time, from the note as it is.
-        key={picker === 'note' ? 'note:open' : 'note'}
+      <TextSheet
         open={picker === 'note'}
         title={shared ? '說明' : '備註'}
+        placeholder={shared ? '例如：晚餐' : '例如：和同事午餐'}
         onOpenChange={(o) => setPicker(o ? 'note' : null)}
-        value={entry.note}
+        initial={entry.note}
         onDone={(note) => change({ ...entry, note })}
       />
-      <NoteSheet
-        key={picker === 'invoice' ? 'invoice:open' : 'invoice'}
+      <TextSheet
         open={picker === 'invoice'}
         title="發票號碼"
         placeholder="例如：XY12345678"
         onOpenChange={(o) => setPicker(o ? 'invoice' : null)}
-        value={entry.invoice ?? ''}
+        initial={entry.invoice ?? ''}
         onDone={(text) =>
           change({ ...entry, invoice: normalizeInvoice(text) ?? text })
         }
       />
-    </div>
+    </>
   )
-}
-
-/** Sends one change to a friend's or group's expenses batch; an error message, or null. */
-export async function expenseBatch(
-  scope: ShareScope,
-  body: { upserts: Array<SharedExpenseInput>; deletes: Array<string> },
-): Promise<string | null> {
-  const { data, error, response } =
-    scope.kind === 'friend'
-      ? await api.POST('/friends/{friendId}/expenses/batch', {
-          params: { path: { friendId: scope.id } },
-          body,
-        })
-      : await api.POST('/groups/{groupId}/expenses/batch', {
-          params: { path: { groupId: scope.id } },
-          body,
-        })
-  if (response.status === 422 && error && 'errors' in error) {
-    const p = error.errors.at(0)
-    if (!p) return '無法儲存'
-    return splitProblemMessages[p.code] ?? knownOr(p.code, p.message)
-  }
-  return data ? null : apiErrorMessage(error)
-}
-
-function knownOr(code: string, fallback: string): string {
-  const known = errorCodeMessage(code)
-  return known === '發生未知錯誤' ? fallback : known
-}
-
-/** Deletes one transaction through the register's batch; an error message, or null. */
-export async function deleteTransaction(
-  budgetId: string,
-  id: string,
-): Promise<string | null> {
-  const { data, error, response } = await api.POST(
-    '/budgets/{budgetId}/transactions/batch',
-    {
-      params: { path: { budgetId } },
-      body: { upserts: [], deletes: [id] },
-    },
-  )
-  if (response.status === 422 && error && 'errors' in error) {
-    const p = error.errors.at(0)
-    return p ? (problemMessages[p.code] ?? p.message) : '無法刪除'
-  }
-  return data ? null : apiErrorMessage(error)
 }
 
 /**
- * What a save changes is reloaded: the budget's ledger, and with a shared
- * expense the friends', groups' and their expenses' pages.
+ * One value of the form, the whole line to tap. A line that shares its
+ * width with another says what it is only to screen readers (`name`).
  */
-export async function afterSave(
-  queryClient: QueryClient,
-  budgetId: string,
-  shared: boolean,
-): Promise<void> {
-  await Promise.all([
-    ledgerChanged(queryClient, budgetId),
-    ...(shared ? [splittingChanged(queryClient)] : []),
-  ])
-}
-
-function directionLabel(d: 'out' | 'in', transfer: boolean): string {
-  if (transfer) return d === 'out' ? '轉出' : '轉入'
-  return d === 'out' ? '支出' : '收入'
-}
-
-/** `今天`, `昨天`, `前天`, else the date as every date reads, with its weekday. */
-export function dayLabel(date: string, today: string): string {
-  const day = (iso: string) => {
-    const [y, m, d] = iso.split('-').map(Number)
-    return new Date(y, m - 1, d)
-  }
-  const diff = Math.round(
-    (day(today).getTime() - day(date).getTime()) / 86_400_000,
-  )
-  const weekday = '日一二三四五六'[day(date).getDay()]
-  const named = ['今天', '昨天', '前天'][diff]
-  const shown =
-    date.slice(0, 4) === today.slice(0, 4)
-      ? formatDate(date)
-      : date.replaceAll('-', '/')
-  return named ? `${named}　${shown}（${weekday}）` : `${shown}（${weekday}）`
-}
-
-function Placeholder({ children }: { children: React.ReactNode }) {
-  return <span className="text-muted-foreground">{children}</span>
-}
-
-function FieldRow({
+function Line({
   icon,
   label,
+  name,
+  value,
+  placeholder = '選擇',
   flagged,
-  disabled,
+  onClick,
+  className,
+}: {
+  icon: React.ReactNode
+  label?: string
+  name?: string
+  value: React.ReactNode
+  placeholder?: string
+  flagged?: boolean
+  onClick: () => void
+  className?: string
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-invalid={flagged || undefined}
+      className={cn(
+        'flex h-13 w-full shrink-0 items-center gap-3 border-b border-rule px-4 text-left active:bg-accent [@media(max-height:700px)]:h-11',
+        flagged && 'bg-destructive/10',
+        className,
+      )}
+    >
+      <span
+        className={cn(
+          'shrink-0 text-muted-foreground [&>svg]:size-4.5',
+          flagged && 'text-destructive',
+        )}
+      >
+        {icon}
+      </span>
+      {label && (
+        <span className="shrink-0 text-sm text-muted-foreground">{label}</span>
+      )}
+      {name && <span className="sr-only">{name}</span>}
+      <span
+        className={cn(
+          'min-w-0 flex-1 truncate',
+          label && 'text-right',
+          !value && 'text-muted-foreground/70',
+        )}
+      >
+        {value || placeholder}
+      </span>
+    </button>
+  )
+}
+
+/** Something most entries do without, added with a tap. */
+function Extra({
+  icon,
+  on = false,
   onClick,
   children,
 }: {
   icon: React.ReactNode
-  label: string
-  flagged?: boolean
-  disabled?: boolean
+  on?: boolean
   onClick: () => void
   children: React.ReactNode
 }) {
   return (
-    <li>
-      <button
-        type="button"
-        onClick={onClick}
-        disabled={disabled}
-        aria-invalid={flagged || undefined}
-        className={cn(
-          'flex h-12 w-full items-center gap-3 border-b border-rule px-4 text-left active:bg-accent disabled:opacity-60',
-          flagged && 'bg-destructive/10',
-        )}
-      >
-        <span
-          className={cn(
-            'shrink-0 text-muted-foreground [&>svg]:size-4',
-            flagged && 'text-destructive',
-          )}
-        >
-          {icon}
-        </span>
-        <span className="w-24 shrink-0 text-sm text-muted-foreground">
-          {label}
-        </span>
-        <span className="min-w-0 flex-1 truncate text-right">{children}</span>
-        <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" />
-      </button>
-    </li>
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        'flex h-9 max-w-full items-center gap-1.5 rounded-full border border-dashed border-input px-3.5 text-sm text-muted-foreground active:bg-accent [&>svg]:size-4 [&>svg]:shrink-0',
+        on && 'border-solid border-kraft/60 bg-kraft/15 text-foreground',
+      )}
+    >
+      {icon}
+      <span className="truncate">{children}</span>
+    </button>
   )
 }
 
@@ -1125,7 +1152,7 @@ function LineCell({
       type="button"
       onClick={onClick}
       className={cn(
-        'flex h-8 min-w-16 items-center justify-end gap-1 rounded-md border border-input px-2 active:bg-accent',
+        'flex h-9 min-w-16 items-center justify-end gap-1 rounded-md border border-input px-2 active:bg-accent',
         strong && 'border-kraft bg-kraft/15',
       )}
     >
@@ -1138,188 +1165,5 @@ function LineCell({
         <span className="text-muted-foreground">{hint || '—'}</span>
       )}
     </button>
-  )
-}
-
-/** A member's part or payment, typed on a number pad of its own. */
-function PadSheet({
-  open,
-  onOpenChange,
-  title,
-  initial,
-  minorUnits,
-  operators,
-  onDone,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  title: string
-  initial: string
-  minorUnits: number
-  operators: boolean
-  onDone: (text: string) => void
-}) {
-  const [text, setText] = useState(initial)
-  function press(key: PadKey) {
-    if (!operators && ['+', '-', '*', '/'].includes(key)) return
-    setText((t) => pressPad(t, key, minorUnits))
-  }
-  return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent
-        side="bottom"
-        showCloseButton={false}
-        onOpenAutoFocus={(e) => e.preventDefault()}
-        className="gap-0 rounded-t-xl p-0 pb-[env(safe-area-inset-bottom)]"
-      >
-        <SheetHeader className="flex-row items-center justify-between">
-          <SheetTitle>{title}</SheetTitle>
-          <SheetDescription className="sr-only">
-            用數字鍵盤輸入
-          </SheetDescription>
-          <Button
-            size="sm"
-            onClick={() => {
-              onDone(text)
-              onOpenChange(false)
-            }}
-          >
-            完成
-          </Button>
-        </SheetHeader>
-        <div className="amount px-5 pb-3 text-right text-4xl">
-          {text ? (
-            showExpression(text)
-          ) : (
-            <span className="text-muted-foreground/50">0</span>
-          )}
-        </div>
-        <NumberPad
-          minorUnits={minorUnits}
-          className="border-t border-rule"
-          onKey={press}
-        />
-      </SheetContent>
-    </Sheet>
-  )
-}
-
-/** The date, from a calendar (ADR-100), with today and the two days before a tap away. */
-function DateSheet({
-  open,
-  onOpenChange,
-  value,
-  today,
-  onPick,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  value: string
-  today: string
-  onPick: (date: string) => void
-}) {
-  const [y, m, d] = value.split('-').map(Number)
-  const selected = new Date(y, m - 1, d)
-  const [ty, tm, td] = today.split('-').map(Number)
-  const recent = [0, 1, 2].map((n) => ({
-    label: ['今天', '昨天', '前天'][n],
-    date: isoDate(new Date(ty, tm - 1, td - n)),
-  }))
-  function pick(date: string) {
-    onPick(date)
-    onOpenChange(false)
-  }
-  return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent
-        side="bottom"
-        className="items-center gap-3 rounded-t-xl pb-[calc(1rem+env(safe-area-inset-bottom))]"
-      >
-        <SheetHeader className="w-full pb-0">
-          <SheetTitle>日期</SheetTitle>
-          <SheetDescription className="sr-only">選擇日期</SheetDescription>
-        </SheetHeader>
-        <div className="flex gap-2">
-          {recent.map((r) => (
-            <Button
-              key={r.label}
-              variant={r.date === value ? 'default' : 'outline'}
-              onClick={() => pick(r.date)}
-            >
-              {r.label}
-            </Button>
-          ))}
-        </div>
-        <Calendar
-          mode="single"
-          locale={zhTW}
-          weekStartsOn={0}
-          selected={selected}
-          defaultMonth={selected}
-          onSelect={(date) => {
-            if (date) pick(isoDate(date))
-          }}
-          className="[--cell-size:--spacing(11)]"
-        />
-      </SheetContent>
-    </Sheet>
-  )
-}
-
-function NoteSheet({
-  open,
-  onOpenChange,
-  title,
-  placeholder,
-  value,
-  onDone,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  title: string
-  placeholder?: string
-  value: string
-  onDone: (note: string) => void
-}) {
-  const [text, setText] = useState(value)
-  function done() {
-    onDone(text.trim())
-    onOpenChange(false)
-  }
-  return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent
-        side="bottom"
-        showCloseButton={false}
-        className="gap-3 rounded-t-xl pb-[calc(1rem+env(safe-area-inset-bottom))]"
-      >
-        <SheetHeader className="flex-row items-center justify-between pb-0">
-          <SheetTitle>{title}</SheetTitle>
-          <SheetDescription className="sr-only">{title}</SheetDescription>
-          <Button size="sm" onClick={done}>
-            完成
-          </Button>
-        </SheetHeader>
-        <div className="px-4">
-          <input
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault()
-                done()
-              }
-            }}
-            autoFocus
-            enterKeyHint="done"
-            placeholder={
-              placeholder ??
-              (title === '說明' ? '例如：晚餐' : '例如：和同事午餐')
-            }
-            className="h-11 w-full rounded-md border border-input bg-background px-3 text-base outline-none focus-visible:border-ring"
-          />
-        </div>
-      </SheetContent>
-    </Sheet>
   )
 }

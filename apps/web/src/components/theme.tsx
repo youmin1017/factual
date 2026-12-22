@@ -10,7 +10,8 @@ import {
   DropdownMenuTrigger,
 } from '#/components/ui/dropdown-menu'
 
-const themes = [
+/** The appearances to choose from. */
+export const themes = [
   { value: 'dark', label: '深色', icon: MoonIcon },
   { value: 'light', label: '淺色', icon: SunIcon },
   { value: 'system', label: '跟隨系統', icon: MonitorIcon },

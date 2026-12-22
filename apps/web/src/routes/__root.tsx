@@ -23,7 +23,10 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
       },
       {
         name: 'viewport',
-        content: 'width=device-width, initial-scale=1',
+        // Under the phone's rounded corners and home bar too (the pages
+        // keep clear of them), and smaller while its keyboard is up.
+        content:
+          'width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content',
       },
       {
         title: 'Factual',

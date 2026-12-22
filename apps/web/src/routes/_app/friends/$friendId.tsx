@@ -3,7 +3,7 @@ import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { ArrowLeftIcon } from 'lucide-react'
 import { ExpenseGrid } from '#/components/friends/expense-grid'
 import { PageTitle } from '#/components/page-title'
-import { PhoneExpenses } from '#/components/phone/phone-splitting'
+import { PhoneFriend } from '#/components/phone/phone-expenses'
 import { useIsMobile } from '#/hooks/use-mobile'
 import { apiErrorMessage } from '#/lib/apiError'
 import {
@@ -19,14 +19,24 @@ import { friendPeople } from '#/lib/split'
 import type { AccountRef, Context } from '#/lib/register'
 
 export const Route = createFileRoute('/_app/friends/$friendId')({
-  staticData: { crumb: '分帳', wide: true },
+  staticData: { crumb: '分帳', wide: true, phone: true },
   component: FriendPage,
 })
+
+/** Below 768px a page of its own (ADR-156, ADR-181, ADR-234). */
+function FriendPage() {
+  const { friendId } = Route.useParams()
+  return useIsMobile() ? (
+    <PhoneFriend friendId={friendId} />
+  ) : (
+    <DesktopFriendPage />
+  )
+}
 
 // The shared expenses with one friend (M12, ADR-106), edited as a grid and
 // saved with :w; saving also writes the user's side into their default
 // budget, so its months and the friend account are reloaded after.
-function FriendPage() {
+function DesktopFriendPage() {
   const { user, budgets } = Route.useRouteContext()
   const { friendId } = Route.useParams()
   const navigate = useNavigate()
@@ -34,8 +44,6 @@ function FriendPage() {
   const keymap = useKeymap()
   // Standard mode opens the lines with a click, not with za (ADR-155).
   const standard = useStandardMode()
-  // Below 768px the expenses are cards (ADR-156, ADR-181).
-  const phone = useIsMobile()
 
   const expenses = useQuery({
     ...friendExpensesQuery(friendId),
@@ -78,24 +86,6 @@ function FriendPage() {
 
   const { friend } = expenses.data
   const people = friendPeople(user.id, friend)
-  if (phone) {
-    return (
-      <PhoneExpenses
-        budget={budget}
-        scope={{
-          scope: { kind: 'friend', id: friendId },
-          name: friend.displayName,
-          people,
-        }}
-        expenses={expenses.data.expenses}
-        note={
-          friend.placeholder
-            ? `${friend.displayName} 還沒有帳號，只有你看得到這些分帳`
-            : undefined
-        }
-      />
-    )
-  }
   // The accounts the user pays from or into: the budget's, not friend
   // accounts (those move only through shared expenses).
   const refs = new Map<string, AccountRef>(

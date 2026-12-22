@@ -326,6 +326,121 @@ export function chooseAccount(
   return keepCategory({ ...e, accountId, transferTo }, ctx)
 }
 
+/**
+ * The payees offered above the pad, a tap each (ADR-234): those used most
+ * whose last category is of the direction's kind, so one tap fills in the
+ * payee and its category. None once a payee or a transfer is picked.
+ */
+export function payeeSuggestions(
+  e: QuickEntry,
+  payees: Array<PayeeChoice>,
+  ctx: Context,
+  count: number,
+): Array<PayeeChoice> {
+  if (e.payee.trim() || e.transferTo) return []
+  const kind = e.direction === 'out' ? 'expense' : 'income'
+  return payeeChoices(
+    payees.filter((p) => {
+      if (p.transactionCount === 0 || !p.lastCategoryId) return false
+      const c = ctx.categories.get(p.lastCategoryId)
+      return c !== undefined && !c.archived && !c.isSystem && c.kind === kind
+    }),
+    '',
+  ).list.slice(0, count)
+}
+
+/**
+ * The categories used most, best first: each as often as the payees last
+ * recorded in it. None while too few are used for a shortcut to help.
+ */
+export function frequentCategories(
+  payees: Array<PayeeChoice>,
+  ctx: Context,
+  direction: Direction,
+  count: number,
+): Array<string> {
+  const kind = direction === 'out' ? 'expense' : 'income'
+  const uses = new Map<string, number>()
+  for (const p of payees) {
+    const c = p.lastCategoryId ? ctx.categories.get(p.lastCategoryId) : null
+    if (!c || c.archived || c.isSystem || c.kind !== kind) continue
+    if (p.transactionCount > 0)
+      uses.set(c.id, (uses.get(c.id) ?? 0) + p.transactionCount)
+  }
+  if (uses.size <= count) return []
+  return [...uses]
+    .toSorted((a, b) => b[1] - a[1])
+    .slice(0, count)
+    .map(([id]) => id)
+}
+
+/**
+ * Where a category is on the board it is picked from (ADR-234): under its
+ * top-level parent by the rest of its path, one without subcategories under
+ * its kind. The boards keep the order of `choices`, each group's together.
+ */
+export function categoryCells(
+  choices: Array<CategoryRef>,
+): Array<{ id: string; name: string; path: string; group: string }> {
+  const top = (path: string) => path.split('/', 1)[0]
+  const parents = new Set(
+    choices.filter((c) => c.path.includes('/')).map((c) => top(c.path)),
+  )
+  const groups = new Map<string, Array<CategoryRef>>()
+  for (const c of choices) {
+    const group = c.isSystem
+      ? '調整餘額'
+      : parents.has(top(c.path))
+        ? top(c.path)
+        : c.kind === 'expense'
+          ? '支出'
+          : '收入'
+    groups.set(group, [...(groups.get(group) ?? []), c])
+  }
+  return [...groups].flatMap(([group, list]) =>
+    list.map((c) => ({
+      id: c.id,
+      name:
+        parents.has(group) && c.path.includes('/')
+          ? c.path.slice(c.path.indexOf('/') + 1)
+          : c.name,
+      path: c.path,
+      group,
+    })),
+  )
+}
+
+/** A transfer's accounts as money moves, whichever of them the entry is in. */
+export function transferSides(e: QuickEntry): {
+  from: string | null
+  to: string | null
+} {
+  return e.direction === 'out'
+    ? { from: e.accountId, to: e.transferTo }
+    : { from: e.transferTo, to: e.accountId }
+}
+
+/**
+ * Pick one side of a transfer. The account already on the other side
+ * changes places with it, so tapping them in any order works.
+ */
+export function chooseSide(
+  e: QuickEntry,
+  side: 'from' | 'to',
+  accountId: string,
+  ctx: Context,
+): QuickEntry {
+  const now = transferSides(e)
+  const next = { ...now, [side]: accountId }
+  if (next.from === next.to) {
+    const other = side === 'from' ? 'to' : 'from'
+    next[other] = now[side] === accountId ? null : now[side]
+  }
+  const [own, transferTo] =
+    e.direction === 'out' ? [next.from, next.to] : [next.to, next.from]
+  return keepCategory({ ...e, payee: '', accountId: own, transferTo }, ctx)
+}
+
 // ---------- saving
 
 /**

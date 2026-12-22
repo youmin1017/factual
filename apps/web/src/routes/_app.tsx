@@ -4,7 +4,6 @@ import {
   Outlet,
   createFileRoute,
   redirect,
-  useLocation,
   useMatches,
   useParams,
   useRouter,
@@ -21,10 +20,12 @@ import {
   UserIcon,
   UsersIcon,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
+import { toast } from 'sonner'
 import { Logo } from '#/components/logo'
 import { NotificationBell } from '#/components/notifications'
-import { PhoneTabBar } from '#/components/phone/tab-bar'
+import { PhoneFrame } from '#/components/phone/frame'
+import { sayNews } from '#/components/phone/toast'
 import { Statusline } from '#/components/statusline'
 import { ThemeMenuItems } from '#/components/theme'
 import {
@@ -50,7 +51,6 @@ import {
   SidebarProvider,
   SidebarRail,
   SidebarTrigger,
-  useSidebar,
 } from '#/components/ui/sidebar'
 import { Wordmark } from '#/components/wordmark'
 import { useIsMobile } from '#/hooks/use-mobile'
@@ -89,13 +89,15 @@ export const Route = createFileRoute('/_app')({
   component: AppLayout,
 })
 
-// The frame of an editor (ADR-130): shadcn's sidebar on the left (a sheet
-// on narrow screens), the page beside it, the status line along the whole
-// bottom, where the sidebar is opened and closed.
+// The frame of an editor (ADR-130): shadcn's sidebar on the left, the page
+// beside it, the status line along the whole bottom, where the sidebar is
+// opened and closed. The phone has a frame of its own (ADR-234).
 function AppLayout() {
   const { user } = Route.useRouteContext()
+  // Below 768px the app has the phone's frame and pages (ADR-156, ADR-234).
+  const phone = useIsMobile()
   // What others do that concerns the user, while the app is open (M15).
-  useSplittingEvents()
+  useSplittingEvents((text) => (phone ? sayNews(text) : toast(text)))
   const budgets = useQuery(budgetsQueryOptions).data ?? []
   // The budget in the URL, or the one the wordmark leads to.
   const { budgetId } = useParams({ strict: false })
@@ -112,15 +114,16 @@ function AppLayout() {
   const onSidebarKeyDown = useListKeys(keymap, 'sidebar')
   // Settings have their own sidebar, apart from the ledger's.
   const inSettings = matches.some((m) => m.staticData.section === '設定')
-  // Below 768px the phone's tab bar takes the status line's place under the
-  // page (ADR-156, ADR-180, ADR-182); its 更多 opens the sidebar.
-  const phone = useIsMobile()
+
+  if (phone) {
+    // Keyed by the grouping too, so every amount is drawn again.
+    return <PhoneFrame key={grouping} user={user} budgets={budgets} />
+  }
 
   return (
     // Keyed by the grouping so every amount, the sidebar's too, is drawn
     // again when it changes.
     <SidebarProvider key={grouping} className="h-dvh min-h-0 flex-col">
-      <CloseSheetOnNavigate />
       <TopBar
         user={user}
         budgets={budgets}
@@ -216,20 +219,9 @@ function AppLayout() {
         </SidebarInset>
       </div>
 
-      {!phone && <Statusline username={user.username} />}
-      {phone && <PhoneTabBar budget={budget} />}
+      <Statusline username={user.username} />
     </SidebarProvider>
   )
-}
-
-/** On narrow screens the sidebar is a sheet; going to a page closes it. */
-function CloseSheetOnNavigate() {
-  const { setOpenMobile } = useSidebar()
-  const path = useLocation({ select: (l) => l.pathname })
-  useEffect(() => {
-    setOpenMobile(false)
-  }, [path, setOpenMobile])
-  return null
 }
 
 // The kraft bar marks the current place, like a cursor in the margin; the
@@ -615,10 +607,9 @@ function TopBar({
 }) {
   return (
     <header className="flex h-12 shrink-0 items-center gap-1 border-b border-rule bg-background px-2 md:px-3">
-      {/* On the phone the tab bar's 更多 opens it. */}
       <SidebarTrigger
         title="開關側欄"
-        className="hidden text-muted-foreground hover:text-foreground md:inline-flex"
+        className="text-muted-foreground hover:text-foreground"
       />
       <Link
         to="/"

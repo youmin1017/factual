@@ -7,49 +7,72 @@ import {
   UsersIcon,
 } from 'lucide-react'
 import { useState } from 'react'
+import { usePhoneFrame } from '#/components/phone/context'
+import { PAGE_SCROLLER } from '#/components/phone/page'
 import { QuickEntrySheet } from '#/components/phone/quick-entry'
-import { usePhoneToast } from '#/components/phone/toast'
-import { useSidebar } from '#/components/ui/sidebar'
+import { say } from '#/components/phone/toast'
+import { $api } from '#/lib/api'
 import { cn } from '#/lib/utils'
-import type { Budget } from '#/lib/budget'
 
 /**
- * The phone's tab bar (ADR-156, ADR-180): 預算, 明細, a large ＋ for quick
- * entry in the middle, 分帳, and 更多, which opens the sidebar (the
- * accounts one by one, schedules, goals, payees, settings).
+ * The phone's tab bar (ADR-156, ADR-234): 預算, 明細, a large ＋ for quick
+ * entry in the middle, 分帳, and 更多 (the other pages and the settings). A
+ * tap on the tab already open takes its page to the top.
  */
-export function PhoneTabBar({ budget }: { budget: Budget | undefined }) {
+export function PhoneTabBar({
+  pageAdd,
+}: {
+  /** What ＋ adds on the page open, when it is not just a transaction. */
+  pageAdd: (() => void) | null
+}) {
+  const { budget } = usePhoneFrame()
   const path = useLocation({ select: (l) => l.pathname })
-  const { setOpenMobile } = useSidebar()
   const [entering, setEntering] = useState(false)
-  const [toast, say] = usePhoneToast()
+  const unread =
+    $api.useQuery('get', '/notifications', {}, { refetchOnWindowFocus: true })
+      .data?.unread ?? 0
 
   const base = budget ? `/b/${budget.id}` : null
   const at = {
     budget: base !== null && path === base,
-    register:
-      base !== null &&
-      path.startsWith(`${base}/accounts/`) &&
-      path !== `${base}/accounts/`,
+    register: base !== null && path.startsWith(`${base}/accounts/`),
     splitting: path.startsWith('/friends') || path.startsWith('/groups'),
   }
-  const tab =
-    'flex flex-1 flex-col items-center justify-center gap-0.5 text-[0.7rem] text-muted-foreground'
-  const active = 'text-foreground'
+  const more = path !== '/setup' && !Object.values(at).some(Boolean)
+
+  const tab = (on: boolean) =>
+    cn(
+      'relative flex flex-1 flex-col items-center justify-center gap-0.5 text-[0.7rem] text-muted-foreground active:bg-accent/50',
+      // The kraft edge marks the page open, as the sidebar's does.
+      on &&
+        'font-medium text-foreground before:absolute before:inset-x-5 before:-top-px before:h-0.5 before:rounded-full before:bg-kraft',
+    )
+  /** The tab of the page already open: to its top, not to itself again. */
+  const again = (on: boolean) => (e: React.MouseEvent) => {
+    if (!on) return
+    const scroller = document.querySelector(
+      `[data-scroll-restoration-id="${PAGE_SCROLLER}"]`,
+    )
+    if (scroller && scroller.scrollTop > 0) {
+      e.preventDefault()
+      scroller.scrollTo({ top: 0, behavior: 'smooth' })
+    }
+  }
 
   return (
     <>
-      {toast}
       <nav
         aria-label="主選單"
-        className="flex h-[calc(3.5rem+env(safe-area-inset-bottom))] shrink-0 items-stretch border-t border-rule bg-background pb-[env(safe-area-inset-bottom)]"
+        className="flex h-[calc(3.5rem+env(safe-area-inset-bottom))] shrink-0 items-stretch border-t border-rule bg-background pb-[env(safe-area-inset-bottom)] select-none"
       >
         {budget ? (
           <>
             <Link
               to="/b/$budgetId"
               params={{ budgetId: budget.id }}
-              className={cn(tab, at.budget && active)}
+              onClick={again(at.budget)}
+              aria-current={at.budget ? 'page' : undefined}
+              className={tab(at.budget)}
             >
               <PiggyBankIcon className="size-5" />
               預算
@@ -57,7 +80,9 @@ export function PhoneTabBar({ budget }: { budget: Budget | undefined }) {
             <Link
               to="/b/$budgetId/accounts/$accountId"
               params={{ budgetId: budget.id, accountId: 'all' }}
-              className={cn(tab, at.register && active)}
+              onClick={again(at.register)}
+              aria-current={at.register ? 'page' : undefined}
+              className={tab(at.register)}
             >
               <ListIcon className="size-5" />
               明細
@@ -66,13 +91,18 @@ export function PhoneTabBar({ budget }: { budget: Budget | undefined }) {
               <button
                 type="button"
                 aria-label="記一筆"
-                onClick={() => setEntering(true)}
-                className="flex size-12 -translate-y-2 items-center justify-center rounded-full bg-kraft text-primary-foreground shadow-md active:scale-95"
+                onClick={() => (pageAdd ? pageAdd() : setEntering(true))}
+                className="flex size-13 -translate-y-2.5 items-center justify-center rounded-full bg-kraft text-primary-foreground shadow-lg ring-4 ring-background transition-transform active:scale-95"
               >
                 <PlusIcon className="size-7" />
               </button>
             </div>
-            <Link to="/friends" className={cn(tab, at.splitting && active)}>
+            <Link
+              to="/friends"
+              onClick={again(at.splitting)}
+              aria-current={at.splitting ? 'page' : undefined}
+              className={tab(at.splitting)}
+            >
               <UsersIcon className="size-5" />
               分帳
             </Link>
@@ -80,14 +110,24 @@ export function PhoneTabBar({ budget }: { budget: Budget | undefined }) {
         ) : (
           <div className="flex-[4]" />
         )}
-        <button
-          type="button"
-          className={tab}
-          onClick={() => setOpenMobile(true)}
+        <Link
+          to="/more"
+          onClick={again(more)}
+          aria-current={more ? 'page' : undefined}
+          className={tab(more)}
         >
-          <MenuIcon className="size-5" />
+          <span className="relative">
+            <MenuIcon className="size-5" />
+            {unread > 0 && (
+              <span
+                role="img"
+                aria-label={`${unread} 則未讀通知`}
+                className="absolute -top-0.5 -right-1 size-2 rounded-full bg-kraft ring-2 ring-background"
+              />
+            )}
+          </span>
           更多
-        </button>
+        </Link>
       </nav>
       {budget && (
         <QuickEntrySheet

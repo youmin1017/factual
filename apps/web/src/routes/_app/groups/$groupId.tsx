@@ -3,7 +3,7 @@ import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { ArrowLeftIcon } from 'lucide-react'
 import { ExpenseGrid } from '#/components/friends/expense-grid'
 import { PageTitle } from '#/components/page-title'
-import { PhoneExpenses } from '#/components/phone/phone-splitting'
+import { PhoneGroup } from '#/components/phone/phone-expenses'
 import { useIsMobile } from '#/hooks/use-mobile'
 import { apiErrorMessage } from '#/lib/apiError'
 import {
@@ -20,14 +20,20 @@ import { groupPeople } from '#/lib/split'
 import type { AccountRef, Context } from '#/lib/register'
 
 export const Route = createFileRoute('/_app/groups/$groupId')({
-  staticData: { crumb: '分帳', wide: true },
+  staticData: { crumb: '分帳', wide: true, phone: true },
   component: GroupPage,
 })
+
+/** Below 768px a page of its own (ADR-156, ADR-181, ADR-234). */
+function GroupPage() {
+  const { groupId } = Route.useParams()
+  return useIsMobile() ? <PhoneGroup groupId={groupId} /> : <DesktopGroupPage />
+}
 
 // A group's shared expenses (M13, ADR-115), edited as a grid and saved with
 // :w like a friend's; saving writes the user's side into the group account
 // of their default budget, so its months and accounts are reloaded after.
-function GroupPage() {
+function DesktopGroupPage() {
   const { user, budgets } = Route.useRouteContext()
   const { groupId } = Route.useParams()
   const navigate = useNavigate()
@@ -35,8 +41,6 @@ function GroupPage() {
   const keymap = useKeymap()
   // Standard mode opens the lines with a click, not with za (ADR-155).
   const standard = useStandardMode()
-  // Below 768px the expenses are cards (ADR-156, ADR-181).
-  const phone = useIsMobile()
 
   const expenses = useQuery({
     ...groupExpensesQuery(groupId),
@@ -81,23 +85,6 @@ function GroupPage() {
   const people = groupPeople(user.id, group)
   // Invited and not answered yet: the expenses only to read (ADR-220).
   const invited = group.members.some((m) => m.userId === user.id && m.pending)
-  if (phone) {
-    return (
-      <PhoneExpenses
-        budget={budget}
-        scope={{
-          scope: { kind: 'group', id: groupId },
-          name: group.name,
-          people,
-        }}
-        expenses={expenses.data.expenses}
-        note={
-          invited ? '你還沒加入這個群組：在分帳頁接受邀請後才能修改' : undefined
-        }
-        readOnly={invited || group.archived}
-      />
-    )
-  }
   // The accounts the user pays from or into: the budget's, not friend or
   // group accounts (those move only through shared expenses).
   const refs = new Map<string, AccountRef>(

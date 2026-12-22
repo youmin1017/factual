@@ -9,6 +9,15 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* A row of chips scrolled sideways, without its scrollbar. */
+@utility no-scrollbar {
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 /*
  * Theme: a ledger kept in blue-black ink, budgeted in kraft envelopes.
  *
@@ -232,6 +241,13 @@
 
   ::-webkit-scrollbar-button {
     display: none;
+  }
+
+  /* The phone's lists scroll under the thumb: no bar beside them (ADR-234). */
+  @media (max-width: 767px) and (pointer: coarse) {
+    ::-webkit-scrollbar {
+      display: none;
+    }
   }
 }
 
