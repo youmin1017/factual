@@ -11,7 +11,7 @@ import type { Plugin } from 'vite'
 // Dev: forward /api/* to the Go backend (FACTUAL_API_PROXY_TARGET, which
 // `mise run //apps/web:dev` sets from FACTUAL_API_PORT in the root mise.toml).
 const apiTarget =
-  process.env.FACTUAL_API_PROXY_TARGET || 'http://localhost:8280'
+  process.env.FACTUAL_API_PROXY_TARGET || 'http://localhost:8080'
 
 /**
  * Simple Icons for the login providers (ADR-125), as files: one per icon at
