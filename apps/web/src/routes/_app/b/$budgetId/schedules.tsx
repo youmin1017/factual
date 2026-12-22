@@ -1,7 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { PageTitle } from '#/components/page-title'
+import { PhoneSchedules } from '#/components/phone/phone-schedules'
 import { ScheduleGrid } from '#/components/schedules/schedule-grid'
+import { useIsMobile } from '#/hooks/use-mobile'
 import { apiErrorMessage } from '#/lib/apiError'
 import {
   accountsQuery,
@@ -18,13 +20,23 @@ import { daysOff } from '#/lib/schedule-rule'
 import type { AccountRef, Context } from '#/lib/register'
 
 export const Route = createFileRoute('/_app/b/$budgetId/schedules')({
-  staticData: { crumb: '排程', wide: true },
+  staticData: { crumb: '排程', wide: true, phone: true },
   component: SchedulesPage,
 })
 
+/** Below 768px a page of its own (ADR-234). */
+function SchedulesPage() {
+  const { budget } = Route.useRouteContext()
+  return useIsMobile() ? (
+    <PhoneSchedules budget={budget} />
+  ) : (
+    <DesktopSchedules />
+  )
+}
+
 // Schedules (ADR-084): edited as a grid, saved with :w; what comes due is
 // posted as transactions on its date (ADR-085).
-function SchedulesPage() {
+function DesktopSchedules() {
   const { budget } = Route.useRouteContext()
   const navigate = useNavigate()
   const queryClient = useQueryClient()

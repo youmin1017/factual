@@ -12,7 +12,10 @@ import { cn } from '#/lib/utils'
 import { CardDialog } from './card-settings'
 import type { Account, Budget, Statement } from '#/lib/budget'
 
-const states: Record<Statement['state'], { label: string; tone: string }> = {
+export const statementStates: Record<
+  Statement['state'],
+  { label: string; tone: string }
+> = {
   due: { label: '待繳', tone: 'text-kraft' },
   partial: { label: '部分繳款', tone: 'text-kraft' },
   paid: { label: '已繳清', tone: 'text-positive' },
@@ -142,7 +145,7 @@ function History({
         </thead>
         <tbody>
           {statements.map((st) => {
-            const state = states[st.state]
+            const state = statementStates[st.state]
             const cell = 'px-2 py-1 text-right'
             return (
               <tr key={st.id} className="border-b border-rule/50 last:border-0">
@@ -197,7 +200,7 @@ function Latest({
   const [text, setText] = useState('')
   const [error, setError] = useState('')
   const mu = budget.minorUnits
-  const state = states[st.state]
+  const state = statementStates[st.state]
 
   async function align(amount: number | null) {
     const { error: failed } = await api.PUT(

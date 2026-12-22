@@ -41,7 +41,7 @@ interface InvoicesSearch {
 }
 
 export const Route = createFileRoute('/_app/b/$budgetId/invoices')({
-  staticData: { crumb: '發票', wide: true },
+  staticData: { crumb: '發票', wide: true, phone: true },
   validateSearch: (search: Record<string, unknown>): InvoicesSearch => ({
     period:
       typeof search.period === 'string' && isPeriod(search.period)
@@ -56,19 +56,35 @@ export const Route = createFileRoute('/_app/b/$budgetId/invoices')({
   component: InvoicesPage,
 })
 
+/** Below 768px a page of its own (ADR-156, ADR-234). */
+function InvoicesPage() {
+  const { budget } = Route.useRouteContext()
+  const { period } = Route.useSearch()
+  const navigate = useNavigate({ from: Route.fullPath })
+  if (!useIsMobile()) return <DesktopInvoices />
+  return (
+    <PhoneInvoices
+      budget={budget}
+      period={period}
+      onPeriod={(next) =>
+        void navigate({ search: { period: next }, replace: true })
+      }
+    />
+  )
+}
+
 // The 發票 page (ADR-212): the caller's e-invoices of one period, fetched
 // from 發票存摺 (ADR-210, ADR-214) and matched to this budget's
 // transactions (ADR-211), to record what is missing; `?view=carriers`
 // lists the carriers and the accounts they pay from (ADR-216). Every
 // invoice is listed; `/` filters them with the register's queries and
 // `is:` for their state, kept in the address as `?q=` (ADR-230).
-function InvoicesPage() {
+function DesktopInvoices() {
   const { budget } = Route.useRouteContext()
   const { period, view, q = '' } = Route.useSearch()
   const filterInput = useRef<HTMLInputElement>(null)
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const phone = useIsMobile()
 
   const accounts = useQuery(accountsQuery(budget.id))
   const categories = useQuery(categoriesQuery(budget.id))
@@ -176,22 +192,6 @@ function InvoicesPage() {
 
   const quit = () =>
     void navigate({ to: '/b/$budgetId', params: { budgetId: budget.id } })
-
-  if (phone) {
-    return (
-      <PhoneInvoices
-        budgetId={budget.id}
-        page={page.data}
-        ctx={ctx}
-        payees={payees.data.map((p) => p.name)}
-        parties={parties}
-        readOnly={readOnly}
-        reload={reload}
-        onSaved={saved}
-        onPeriod={toPeriod}
-      />
-    )
-  }
 
   return (
     <div className="flex h-full flex-col gap-4">

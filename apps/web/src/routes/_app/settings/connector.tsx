@@ -3,27 +3,27 @@ import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { CheckIcon, CopyIcon } from 'lucide-react'
 import { useState } from 'react'
 import { TokenGrid } from '#/components/connector/token-grid'
+import { tokensQuery } from '#/components/connector/tokens-query'
 import { PageTitle } from '#/components/page-title'
-import { api } from '#/lib/api'
+import { PhoneConnector } from '#/components/phone/phone-connector'
+import { useIsMobile } from '#/hooks/use-mobile'
 import { apiErrorMessage } from '#/lib/apiError'
 import { mcpCommand, mcpUrl } from '#/lib/connector'
 import { useKeymap, useStandardMode } from '#/lib/preferences'
-import type { AccessToken } from '#/lib/connector'
 
 export const Route = createFileRoute('/_app/settings/connector')({
-  staticData: { crumb: 'MCP', section: '設定', wide: true },
+  staticData: { crumb: 'MCP', section: '設定', wide: true, phone: true },
   component: ConnectorPage,
 })
 
-async function loadTokens(): Promise<Array<AccessToken>> {
-  const { data, error } = await api.GET('/me/tokens')
-  if (error) throw error
-  return data
+/** Below 768px a page of its own (ADR-234). */
+function ConnectorPage() {
+  return useIsMobile() ? <PhoneConnector /> : <DesktopConnector />
 }
 
 // The MCP connector (ADR-184..190): how to connect an AI tool to this site,
 // and the caller's tokens and connections as a grid.
-function ConnectorPage() {
+function DesktopConnector() {
   const { user } = Route.useRouteContext()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -31,8 +31,7 @@ function ConnectorPage() {
   const standard = useStandardMode()
   // The grid owns the lines once loaded; it saves them itself.
   const tokens = useQuery({
-    queryKey: ['connector-tokens', user.id],
-    queryFn: loadTokens,
+    ...tokensQuery(user.id),
     staleTime: Infinity,
     refetchOnWindowFocus: false,
   })
@@ -93,11 +92,7 @@ function ConnectorPage() {
         tokens={tokens.data}
         keymap={keymap}
         reload={() =>
-          queryClient.fetchQuery({
-            queryKey: ['connector-tokens', user.id],
-            queryFn: loadTokens,
-            staleTime: 0,
-          })
+          queryClient.fetchQuery({ ...tokensQuery(user.id), staleTime: 0 })
         }
         onQuit={() => void navigate({ to: '/' })}
       />

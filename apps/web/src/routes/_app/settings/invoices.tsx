@@ -4,9 +4,11 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 import { DatePicker } from '#/components/date-picker'
 import { ConfirmDialog } from '#/components/dialogs'
+import { PhoneInvoiceKey } from '#/components/phone/phone-invoice-key'
 import { PageHeader, Section } from '#/components/section'
 import { Button } from '#/components/ui/button'
 import { Input } from '#/components/ui/input'
+import { useIsMobile } from '#/hooks/use-mobile'
 import { api } from '#/lib/api'
 import { apiErrorMessage } from '#/lib/apiError'
 import { invoiceSourceQuery } from '#/lib/budget'
@@ -15,16 +17,21 @@ import { cn } from '#/lib/utils'
 import type { InvoiceSource } from '#/lib/invoices'
 
 export const Route = createFileRoute('/_app/settings/invoices')({
-  staticData: { crumb: '發票', section: '設定' },
+  staticData: { crumb: '發票', section: '設定', phone: true },
   component: InvoiceSettingsPage,
 })
+
+/** Below 768px a page of its own (ADR-234). */
+function InvoiceSettingsPage() {
+  return useIsMobile() ? <PhoneInvoiceKey /> : <DesktopInvoiceSettings />
+}
 
 // The caller's key to 發票存摺 (ADR-210): tried once before it is kept,
 // sealed on the server and never shown again (only its last four
 // characters); a form, since the page is not a list. The key typed is
 // never kept in a draft.
 
-function InvoiceSettingsPage() {
+function DesktopInvoiceSettings() {
   const source = useQuery(invoiceSourceQuery())
   if (source.isError) {
     return (

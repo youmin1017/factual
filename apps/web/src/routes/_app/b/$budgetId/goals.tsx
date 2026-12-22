@@ -2,6 +2,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { GoalGrid } from '#/components/goals/goal-grid'
 import { PageTitle } from '#/components/page-title'
+import { PhoneGoals } from '#/components/phone/phone-goals'
+import { useIsMobile } from '#/hooks/use-mobile'
 import { apiErrorMessage } from '#/lib/apiError'
 import {
   accountsQuery,
@@ -15,13 +17,19 @@ import { categoryRefs } from '#/lib/register'
 import type { Context } from '#/lib/register'
 
 export const Route = createFileRoute('/_app/b/$budgetId/goals')({
-  staticData: { crumb: '目標', wide: true },
+  staticData: { crumb: '目標', wide: true, phone: true },
   component: GoalsPage,
 })
 
+/** Below 768px a page of its own (ADR-234). */
+function GoalsPage() {
+  const { budget } = Route.useRouteContext()
+  return useIsMobile() ? <PhoneGoals budget={budget} /> : <DesktopGoals />
+}
+
 // Savings goals (ADR-092..094): edited as a grid whose order is the
 // priority, saved with :w; their monthly amounts join the budget's targets.
-function GoalsPage() {
+function DesktopGoals() {
   const { budget } = Route.useRouteContext()
   const navigate = useNavigate()
   const queryClient = useQueryClient()

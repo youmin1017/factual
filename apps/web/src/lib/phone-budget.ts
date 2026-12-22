@@ -4,7 +4,7 @@
  * what was spent, an allocation typed on the number pad. Over the budget
  * page's own lines (`budget-month.ts`); pure, tested with node.
  */
-import { available, offTarget } from './budget-month.ts'
+import { available, envelopeState, offTarget } from './budget-month.ts'
 import type { BudgetLine } from './budget-month.ts'
 
 export interface PhoneBudgetItem {
@@ -60,4 +60,60 @@ export function phoneBudgetItems(
  */
 export function coverAllocation(line: BudgetLine): number | null {
   return line.balance < 0 ? line.allocated - line.balance : null
+}
+
+/** What the list shows: every budget, or those that ask for something. */
+export type BudgetShown = 'all' | 'overspent' | 'short'
+
+/** The items of one kind, each still under its group. */
+export function itemsShown(
+  items: Array<PhoneBudgetItem>,
+  shown: BudgetShown,
+): Array<PhoneBudgetItem> {
+  if (shown === 'all') return items
+  const kept = items.filter(
+    (i) => i.kind === 'group' || envelopeState(i.line) === shown,
+  )
+  // A group stays while one of the budgets kept is under it.
+  return kept.filter((item, at) => {
+    if (item.kind !== 'group') return true
+    for (const next of kept.slice(at + 1)) {
+      if (next.line.depth <= item.line.depth) return false
+      if (next.kind === 'envelope') return true
+    }
+    return false
+  })
+}
+
+/**
+ * Money moved from one budget to another in the month, as `:move` does: its
+ * allocation goes down by what the other's goes up.
+ */
+export function moveAllocations(
+  from: BudgetLine,
+  to: BudgetLine,
+  amount: number,
+): Array<{ categoryId: string; amount: number }> {
+  return [
+    { categoryId: from.id, amount: from.allocated - amount },
+    { categoryId: to.id, amount: to.allocated + amount },
+  ]
+}
+
+/**
+ * What the budget behind each expense category has free (可動用): its own,
+ * or for a subcategory sharing its parent's budget the parent's.
+ */
+export function leftByCategory(lines: Array<BudgetLine>): Map<string, number> {
+  const out = new Map<string, number>()
+  let shared: BudgetLine | null = null
+  for (const line of lines) {
+    if (line.kind === 'envelope') {
+      shared = line
+      out.set(line.id, available(line))
+    } else if (line.kind === 'member' && shared) {
+      out.set(line.id, available(shared))
+    }
+  }
+  return out
 }

@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
+import { Route as AppMoreRouteImport } from './routes/_app/more'
 import { Route as AppProfileRouteImport } from './routes/_app/profile'
 import { Route as AppSetupRouteImport } from './routes/_app/setup'
 import { Route as JoinTokenRouteImport } from './routes/join.$token'
@@ -48,6 +49,11 @@ const LoginRoute = LoginRouteImport.update({
 const AppIndexRoute = AppIndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppMoreRoute = AppMoreRouteImport.update({
+  id: '/more',
+  path: '/more',
   getParentRoute: () => AppRoute,
 } as any)
 const AppProfileRoute = AppProfileRouteImport.update({
@@ -172,6 +178,7 @@ const AppBBudgetIdAccountsAccountIdRoute =
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
   '/login': typeof LoginRoute
+  '/more': typeof AppMoreRoute
   '/profile': typeof AppProfileRoute
   '/setup': typeof AppSetupRoute
   '/join/$token': typeof JoinTokenRoute
@@ -198,6 +205,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/login': typeof LoginRoute
+  '/more': typeof AppMoreRoute
   '/profile': typeof AppProfileRoute
   '/setup': typeof AppSetupRoute
   '/join/$token': typeof JoinTokenRoute
@@ -226,6 +234,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_app': typeof AppRouteWithChildren
   '/login': typeof LoginRoute
+  '/_app/more': typeof AppMoreRoute
   '/_app/profile': typeof AppProfileRoute
   '/_app/setup': typeof AppSetupRoute
   '/join/$token': typeof JoinTokenRoute
@@ -256,6 +265,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/login'
+    | '/more'
     | '/profile'
     | '/setup'
     | '/join/$token'
@@ -282,6 +292,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/login'
+    | '/more'
     | '/profile'
     | '/setup'
     | '/join/$token'
@@ -309,6 +320,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/_app'
     | '/login'
+    | '/_app/more'
     | '/_app/profile'
     | '/_app/setup'
     | '/join/$token'
@@ -365,6 +377,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof AppIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/more': {
+      id: '/_app/more'
+      path: '/more'
+      fullPath: '/more'
+      preLoaderRoute: typeof AppMoreRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/profile': {
@@ -556,6 +575,7 @@ const AppBBudgetIdRouteWithChildren = AppBBudgetIdRoute._addFileChildren(
 )
 
 interface AppRouteChildren {
+  AppMoreRoute: typeof AppMoreRoute
   AppProfileRoute: typeof AppProfileRoute
   AppSetupRoute: typeof AppSetupRoute
   AppIndexRoute: typeof AppIndexRoute
@@ -572,6 +592,7 @@ interface AppRouteChildren {
 }
 
 const AppRouteChildren: AppRouteChildren = {
+  AppMoreRoute: AppMoreRoute,
   AppProfileRoute: AppProfileRoute,
   AppSetupRoute: AppSetupRoute,
   AppIndexRoute: AppIndexRoute,

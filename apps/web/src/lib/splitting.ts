@@ -997,21 +997,41 @@ export function requestText(row: PartyRow): string {
 export function requestHint(row: PartyRow, minorUnits = 0): string {
   const g = groupInviteOf(row)
   if (g)
-    return `${g.invitedBy} 邀請你加入「${g.name}」${replacedText(g.replaces, minorUnits)}${namedText(g, minorUnits)}；在帳本欄選記在哪個帳本，:accept 接受，dd 拒絕（:w 儲存）`
+    return `${requestDetail(row, minorUnits, 'gx 先看')}；在帳本欄選記在哪個帳本，:accept 接受，dd 拒絕（:w 儲存）`
   const r = requestOf(row)
   if (!r) return ''
   return r.incoming
-    ? `@${r.username} 想加你為朋友${replacedText(r.replaces, minorUnits)}；:accept 接受，dd 拒絕（:w 儲存）`
-    : `你邀請了 @${r.username}，等對方接受；dd 收回`
+    ? `${requestDetail(row, minorUnits)}；:accept 接受，dd 拒絕（:w 儲存）`
+    : `${requestDetail(row, minorUnits)}；dd 收回`
+}
+
+/**
+ * What a friend request or group invite asks and brings, without the grid's
+ * keys: what the phone shows with its buttons. `look` is how its page is
+ * opened, when that needs saying.
+ */
+export function requestDetail(
+  row: PartyRow,
+  minorUnits = 0,
+  look = '',
+): string {
+  const g = groupInviteOf(row)
+  if (g)
+    return `${g.invitedBy} 邀請你加入「${g.name}」${replacedText(g.replaces, minorUnits)}${namedText(g, minorUnits, look)}`
+  const r = requestOf(row)
+  if (!r) return ''
+  return r.incoming
+    ? `@${r.username} 想加你為朋友${replacedText(r.replaces, minorUnits)}`
+    : `你邀請了 @${r.username}，等對方接受`
 }
 
 /** The expenses already naming someone invited to a group (ADR-220), in words. */
-function namedText(g: GroupInvite, minorUnits: number): string {
+function namedText(g: GroupInvite, minorUnits: number, look: string): string {
   if (g.expenseCount === 0) return ''
   const money = formatAmount(Math.abs(g.net), minorUnits)
   const net =
     g.net > 0 ? `群組欠你 ${money}` : g.net < 0 ? `你欠群組 ${money}` : '已結清'
-  return `，已經有 ${g.expenseCount} 筆分帳記了你（${net}，gx 先看）：接受後逐筆記進帳本等你確認，拒絕則分帳裡的你改成沒有帳號的成員`
+  return `，已經有 ${g.expenseCount} 筆分帳記了你（${net}${look && `，${look}`}）：接受後逐筆記進帳本等你確認，拒絕則分帳裡的你改成沒有帳號的成員`
 }
 
 /** What a request or invite from a placeholder set to the caller brings (ADR-153), in words. */

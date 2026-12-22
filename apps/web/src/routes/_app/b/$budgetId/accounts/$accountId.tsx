@@ -8,7 +8,6 @@ import { PhoneRegister } from '#/components/phone/phone-register'
 import { FilterBar } from '#/components/register/filter-bar'
 import { RegisterGrid } from '#/components/register/register-grid'
 import { useIsMobile } from '#/hooks/use-mobile'
-import { api } from '#/lib/api'
 import { apiErrorMessage } from '#/lib/apiError'
 import {
   accountKindLabel,
@@ -25,6 +24,11 @@ import { labelsOf } from '#/lib/labels'
 import { useKeymap } from '#/lib/preferences'
 import { matchedTotal, matcher, parseQuery } from '#/lib/query'
 import { categoryRefs } from '#/lib/register'
+import {
+  isRegisterGroup,
+  registerGroups,
+  registerQuery,
+} from '#/lib/register-view'
 import type {
   RegisterData,
   RegisterView,
@@ -41,7 +45,7 @@ interface RegisterSearch {
 // One account's register, or a group's (ADR-071): /accounts/all,
 // /accounts/on-budget and /accounts/off-budget; `?q=` filters it.
 export const Route = createFileRoute('/_app/b/$budgetId/accounts/$accountId')({
-  staticData: { crumb: '帳戶明細', wide: true },
+  staticData: { crumb: '帳戶明細', wide: true, phone: true },
   validateSearch: (search: Record<string, unknown>): RegisterSearch => ({
     q:
       typeof search.q === 'string' && search.q.trim() !== ''
@@ -51,54 +55,26 @@ export const Route = createFileRoute('/_app/b/$budgetId/accounts/$accountId')({
   component: RegisterPage,
 })
 
-const groups = {
-  all: { title: '所有帳戶', scope: 'all', has: () => true },
-  'on-budget': {
-    title: '預算內帳戶',
-    scope: 'onBudget',
-    has: (a: Account) => a.onBudget,
-  },
-  'off-budget': {
-    title: '預算外帳戶',
-    scope: 'offBudget',
-    has: (a: Account) => !a.onBudget,
-  },
-} as const
-
-type Group = keyof typeof groups
-
-function isGroup(id: string): id is Group {
-  return Object.hasOwn(groups, id)
-}
-
-function registerQuery(budgetId: string, viewKey: string) {
-  return {
-    queryKey: ['register', budgetId, viewKey],
-    queryFn: async () => {
-      if (isGroup(viewKey)) {
-        const { data, error } = await api.GET('/budgets/{budgetId}/register', {
-          params: {
-            path: { budgetId },
-            query: { scope: groups[viewKey].scope },
-          },
-        })
-        if (error) throw error
-        return data
-      }
-      const { data, error } = await api.GET(
-        '/budgets/{budgetId}/accounts/{accountId}/register',
-        { params: { path: { budgetId, accountId: viewKey } } },
-      )
-      if (error) throw error
-      return data
-    },
-    // The editor owns the rows once loaded; it reloads them after :w.
-    staleTime: Infinity,
-    refetchOnWindowFocus: false,
-  }
-}
-
+/** Below 768px the register is a page of its own (ADR-156, ADR-234). */
 function RegisterPage() {
+  const { budget } = Route.useRouteContext()
+  const { accountId: viewKey } = Route.useParams()
+  const { q = '' } = Route.useSearch()
+  const navigate = useNavigate({ from: Route.fullPath })
+  if (!useIsMobile()) return <DesktopRegister />
+  return (
+    <PhoneRegister
+      budget={budget}
+      viewKey={viewKey}
+      q={q}
+      onFilter={(text) =>
+        void navigate({ search: text ? { q: text } : {}, replace: true })
+      }
+    />
+  )
+}
+
+function DesktopRegister() {
   const { budget } = Route.useRouteContext()
   const { accountId: viewKey } = Route.useParams()
   const { q = '' } = Route.useSearch()
@@ -119,8 +95,6 @@ function RegisterPage() {
     enabled: isCard,
   })
   const keymap = useKeymap()
-  // Below 768px the register is cards (ADR-156, ADR-181).
-  const phone = useIsMobile()
   /** Bumped when the loan's terms or alignment changed its register. */
   const [stamp, setStamp] = useState(0)
   /** The filter field in the heading, which the grid's `/` goes to. */
@@ -146,7 +120,7 @@ function RegisterPage() {
     return <p className="text-sm text-muted-foreground">載入中…</p>
   }
 
-  const group = isGroup(viewKey) ? groups[viewKey] : null
+  const group = isRegisterGroup(viewKey) ? registerGroups[viewKey] : null
   const account = accounts.data.find((a) => a.id === viewKey)
   if (!group && !account) {
     return <p className="text-sm text-muted-foreground">找不到這個帳戶。</p>
@@ -226,34 +200,6 @@ function RegisterPage() {
       search: text ? { q: text } : {},
     })
     return null
-  }
-
-  if (phone) {
-    const kept = match
-      ? register.data.filter((t) => match.transaction(t))
-      : register.data
-    return (
-      <PhoneRegister
-        budget={budget}
-        viewKey={viewKey}
-        title={group ? group.title : (account?.name ?? '')}
-        accounts={accounts.data}
-        shown={view.accounts}
-        ctx={ctx}
-        transactions={kept}
-        withPlan={
-          new Set(
-            (schedules.data ?? []).flatMap((sc) =>
-              sc.installmentOf ? [sc.installmentOf] : [],
-            ),
-          )
-        }
-        filter={{
-          on: match !== null && !match.empty,
-          bar: filterBar(),
-        }}
-      />
-    )
   }
 
   async function reload(): Promise<RegisterData> {

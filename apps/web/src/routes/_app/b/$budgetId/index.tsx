@@ -53,7 +53,7 @@ interface BudgetSearch {
 // the categories are edited here too (ADR-079), and one to three months
 // can be shown side by side (ADR-081).
 export const Route = createFileRoute('/_app/b/$budgetId/')({
-  staticData: { crumb: '預算', wide: true },
+  staticData: { crumb: '預算', wide: true, phone: true },
   validateSearch: (search: Record<string, unknown>): BudgetSearch => ({
     month: isMonth(search.month) ? search.month : undefined,
   }),
@@ -94,7 +94,29 @@ function useFit(ref: React.RefObject<HTMLElement | null>): number {
   return fit
 }
 
+/** Below 768px the budget is a page of its own (ADR-156, ADR-234). */
 function BudgetPage() {
+  const { budget } = Route.useRouteContext()
+  const search = Route.useSearch()
+  const navigate = useNavigate({ from: Route.fullPath })
+  const thisMonth = monthOf(new Date())
+  if (!useIsMobile()) return <DesktopBudget />
+  return (
+    <PhoneBudget
+      budget={budget}
+      month={search.month ?? thisMonth}
+      thisMonth={thisMonth}
+      onMonth={(next) =>
+        void navigate({
+          search: next === thisMonth ? {} : { month: next },
+          replace: true,
+        })
+      }
+    />
+  )
+}
+
+function DesktopBudget() {
   const { budget } = Route.useRouteContext()
   const search = Route.useSearch()
   const navigate = useNavigate({ from: Route.fullPath })
@@ -128,8 +150,6 @@ function BudgetPage() {
   // Every change waits in the page's buffer until :w (ADR-109).
   const edits = useBudgetEdits(budget.id, categories.data ?? NO_CATEGORIES)
   const [showArchived, setShowArchived] = useState(false)
-  // Below 768px the budget is a list (ADR-156, ADR-181).
-  const phone = useIsMobile()
 
   function choose(n: number) {
     setChosen(n)
@@ -138,21 +158,6 @@ function BudgetPage() {
     } catch {
       // Not kept; the page still shows what was chosen.
     }
-  }
-
-  if (phone) {
-    return (
-      <PhoneBudget
-        budget={budget}
-        month={first}
-        thisMonth={thisMonth}
-        onMonth={(next) =>
-          void navigate({
-            search: { month: next === thisMonth ? undefined : next },
-          })
-        }
-      />
-    )
   }
 
   const failed = [categories, accounts, summary, ...monthData].find(

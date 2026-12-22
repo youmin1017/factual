@@ -1,147 +1,245 @@
-import { useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import {
-  ArrowLeftIcon,
-  ChevronRightIcon,
-  PlusIcon,
-  UserIcon,
-  UsersIcon,
-} from 'lucide-react'
+import { PlusIcon, UserPlusIcon, UsersIcon } from 'lucide-react'
 import { useState } from 'react'
-import { Amount } from '#/components/amount'
+import { usePhoneFrame } from '#/components/phone/context'
 import {
-  EntrySheet,
-  afterSave,
-  dayLabel,
-  expenseBatch,
-} from '#/components/phone/quick-entry'
-import { SwipeRow } from '#/components/phone/swipe-row'
-import { usePhoneToast } from '#/components/phone/toast'
+  BarButton,
+  Empty,
+  ListHeading,
+  LoadingRows,
+  PageError,
+  PhonePage,
+  RowText,
+  rowClass,
+} from '#/components/phone/page'
+import { NewFriendSheet, NewGroupSheet } from '#/components/phone/party-sheets'
+import { PickerSheet } from '#/components/phone/picker-sheet'
+import { MenuSheet } from '#/components/phone/sheets'
+import { useParties } from '#/components/phone/splitting-data'
+import { say } from '#/components/phone/toast'
 import { Button } from '#/components/ui/button'
+import { homeBudget } from '#/lib/budget'
 import { formatAmount } from '#/lib/money'
 import {
-  balanceText,
-  entryFromExpense,
-  expenseLocked,
-  newSharedEntry,
-  settlementEntry,
-} from '#/lib/quick-split'
-import { isoDate } from '#/lib/register'
-import {
-  changedByText,
-  memberBalances,
-  myShareOf,
-  nameOf,
-  rowFromExpense,
-  settleUp,
-} from '#/lib/split'
-import { choiceText, shownLines } from '#/lib/split-lines'
+  balanceOf,
+  budgetOptions,
+  expenseCount,
+  groupInviteOf,
+  registered,
+  requestDetail,
+  requestOf,
+} from '#/lib/splitting'
 import { cn } from '#/lib/utils'
-import type { EntryMode, ScopeInfo } from '#/components/phone/quick-entry'
-import type { Budget } from '#/lib/budget'
-import type { Friend, Group, SharedExpense, SplitRow } from '#/lib/split'
+import type { Parties } from '#/components/phone/splitting-data'
+import type { PartyRow } from '#/lib/splitting'
 
 /**
- * 分帳 on the phone (ADR-156, ADR-181): the groups and friends with what
- * each owes, a tap opening their expenses. Adding friends and groups,
- * invites and requests stay on a desktop (they are the 分帳 grid's lines).
+ * 分帳 on the phone (ADR-156, ADR-181, ADR-234): what is waiting for an
+ * answer, where the user stands with everyone, then the groups and friends;
+ * the ones that still owe something first, a tap opening their expenses.
  */
-export function PhoneSplittingList({
-  friends,
-  groups,
-  minorUnits,
-  waiting,
-}: {
-  friends: Array<Friend>
-  groups: Array<Group>
-  minorUnits: number
-  /** Friend requests and group invites waiting for an answer. */
-  waiting: number
-}) {
-  const open = groups.filter((g) => !g.archived)
-  const all = [...open, ...friends]
-  const owed = all.reduce((s, x) => s + Math.max(0, x.balance), 0)
-  const owing = all.reduce((s, x) => s + Math.min(0, x.balance), 0)
+export function PhoneSplitting() {
+  const { budgets } = usePhoneFrame()
+  const parties = useParties()
+  const [adding, setAdding] = useState<'menu' | 'friend' | 'group' | null>(null)
+  const [past, setPast] = useState(false)
+  const minorUnits = homeBudget(budgets)?.minorUnits ?? 0
   const money = (n: number) => formatAmount(n, minorUnits)
+  const { rows } = parties
+
+  /** Those with a balance first, the largest first; the settled as they were. */
+  const byBalance = (list: Array<PartyRow>) =>
+    list.toSorted((a, b) => Math.abs(balanceOf(b)) - Math.abs(balanceOf(a)))
+  const groups = rows.filter((r) => r.kind === 'group')
+  const using = byBalance(groups.filter((g) => !g.archived))
+  const archived = groups.filter((g) => g.archived)
+  const friends = byBalance(rows.filter((r) => r.kind === 'friend'))
+  const requests = rows.filter((r) => r.kind === 'request')
+  const all = [...groups, ...friends].map(balanceOf)
+  const owed = all.reduce((s, n) => s + Math.max(0, n), 0)
+  const owing = all.reduce((s, n) => s - Math.min(0, n), 0)
+
   return (
-    <div className="-mx-4 -my-5 flex h-[calc(100%+2.5rem)] flex-col">
-      <div className="shrink-0 border-b border-rule px-4 py-3">
-        <h1 className="text-lg font-semibold">分帳</h1>
-        <div className="mt-1 flex gap-6 text-sm text-muted-foreground">
-          <span>
-            別人欠我{' '}
-            <Amount
-              value={owed}
+    <PhonePage
+      title="分帳"
+      hint="和朋友或群組一起付的花費記在這裡。你的份會記進帳本的類別，往來帳戶記著誰欠誰多少；別人記的分帳會在明細裡等你確認。"
+      actions={
+        <BarButton label="加朋友或群組" onClick={() => setAdding('menu')}>
+          <UserPlusIcon />
+        </BarButton>
+      }
+      header={
+        (owed > 0 || owing > 0) && (
+          <dl className="grid grid-cols-2 px-4 pb-3">
+            <div>
+              <dt className="text-xs text-muted-foreground">別人欠我</dt>
+              <dd
+                className={cn('amount text-xl', owed > 0 && 'amount-positive')}
+              >
+                {money(owed)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">我欠別人</dt>
+              <dd
+                className={cn('amount text-xl', owing > 0 && 'amount-negative')}
+              >
+                {money(owing)}
+              </dd>
+            </div>
+          </dl>
+        )
+      }
+    >
+      {parties.failed ? (
+        <PageError error={parties.failed} />
+      ) : !parties.ready ? (
+        <LoadingRows />
+      ) : budgets.length === 0 ? (
+        <Empty
+          action={
+            <Button asChild className="h-11">
+              <Link to="/setup">建立帳本</Link>
+            </Button>
+          }
+        >
+          分帳要記到帳本裡，先建立一本。
+        </Empty>
+      ) : (
+        <>
+          {requests.map((r) => (
+            <Request
+              key={r.id}
+              parties={parties}
+              row={r}
               minorUnits={minorUnits}
-              className="amount-positive"
             />
-          </span>
-          <span>
-            我欠別人 <Amount value={-owing} minorUnits={minorUnits} />
-          </span>
-        </div>
-        {waiting > 0 && (
-          <p className="mt-2 text-xs text-kraft">
-            有 {waiting} 個好友邀請或群組邀請，請在電腦上的分帳頁回覆
-          </p>
-        )}
-      </div>
-      <ul className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        {open.length > 0 && <Heading>群組</Heading>}
-        {open.map((g) => (
-          <li key={g.id} className="border-b border-rule">
-            <Link
-              to="/groups/$groupId"
-              params={{ groupId: g.id }}
-              className="flex items-center gap-3 px-4 py-3 active:bg-accent"
+          ))}
+          {using.length > 0 && (
+            <section>
+              <ListHeading>群組</ListHeading>
+              {using.map((g) => (
+                <PartyLink key={g.id} row={g} money={money} />
+              ))}
+            </section>
+          )}
+          {friends.length > 0 && (
+            <section>
+              <ListHeading>朋友</ListHeading>
+              {friends.map((f) => (
+                <PartyLink key={f.id} row={f} money={money} />
+              ))}
+            </section>
+          )}
+          {using.length + friends.length === 0 && (
+            <Empty
+              action={
+                <div className="flex gap-3">
+                  <Button className="h-11" onClick={() => setAdding('friend')}>
+                    <PlusIcon />
+                    加朋友
+                  </Button>
+                  <Button
+                    variant="outline"
+                    className="h-11"
+                    onClick={() => setAdding('group')}
+                  >
+                    <PlusIcon />
+                    新增群組
+                  </Button>
+                </div>
+              }
             >
-              <UsersIcon className="size-4 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate">{g.name}</span>
-                <span className="block text-xs text-muted-foreground">
-                  {g.members.length} 人・{g.expenseCount} 筆
-                </span>
-              </span>
-              <Owes balance={g.balance} money={money} />
-              <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" />
-            </Link>
-          </li>
-        ))}
-        {friends.length > 0 && <Heading>朋友</Heading>}
-        {friends.map((f) => (
-          <li key={f.id} className="border-b border-rule">
-            <Link
-              to="/friends/$friendId"
-              params={{ friendId: f.id }}
-              className="flex items-center gap-3 px-4 py-3 active:bg-accent"
-            >
-              <UserIcon className="size-4 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate">{f.displayName}</span>
-                <span className="block text-xs text-muted-foreground">
-                  {f.expenseCount} 筆{f.placeholder && '・還沒有帳號'}
-                </span>
-              </span>
-              <Owes balance={f.balance} money={money} />
-              <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" />
-            </Link>
-          </li>
-        ))}
-        {all.length === 0 && (
-          <li className="px-4 py-10 text-center text-sm text-muted-foreground">
-            還沒有朋友或群組。請在電腦上的分帳頁新增。
-          </li>
-        )}
-      </ul>
-    </div>
+              還沒有朋友或群組。打個名字就能開始，對方不用先註冊。
+            </Empty>
+          )}
+          {archived.length > 0 && (
+            <section>
+              {past ? (
+                <>
+                  <ListHeading>已封存</ListHeading>
+                  {archived.map((g) => (
+                    <PartyLink key={g.id} row={g} money={money} />
+                  ))}
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setPast(true)}
+                  className="h-14 w-full text-sm text-muted-foreground active:bg-accent"
+                >
+                  看 {archived.length} 個已封存的群組
+                </button>
+              )}
+            </section>
+          )}
+        </>
+      )}
+
+      <MenuSheet
+        open={adding === 'menu'}
+        onOpenChange={(o) => setAdding(o ? 'menu' : null)}
+        title="新增"
+        items={[
+          {
+            key: 'friend',
+            label: '加朋友',
+            icon: <UserPlusIcon />,
+            detail: '兩個人的分帳',
+            onSelect: () => setAdding('friend'),
+          },
+          {
+            key: 'group',
+            label: '新增群組',
+            icon: <UsersIcon />,
+            detail: '室友、一趟旅行，三個人以上一起分',
+            onSelect: () => setAdding('group'),
+          },
+        ]}
+      />
+      <NewFriendSheet
+        parties={parties}
+        open={adding === 'friend'}
+        onOpenChange={(o) => setAdding(o ? 'friend' : null)}
+      />
+      <NewGroupSheet
+        parties={parties}
+        open={adding === 'group'}
+        onOpenChange={(o) => setAdding(o ? 'group' : null)}
+      />
+    </PhonePage>
   )
 }
 
-function Heading({ children }: { children: React.ReactNode }) {
+/** A friend or group: how many expenses, and who owes whom. */
+function PartyLink({
+  row,
+  money,
+}: {
+  row: PartyRow
+  money: (n: number) => string
+}) {
+  const group = row.kind === 'group'
+  const count = expenseCount(row)
+  const detail = [
+    group ? `${row.members.length + 1} 人` : null,
+    count > 0 ? `${count} 筆` : '還沒有分帳',
+    !group && !registered(row) ? '還沒有帳號' : null,
+  ]
+    .filter(Boolean)
+    .join('，')
   return (
-    <li className="sticky top-0 z-10 border-b border-rule bg-muted px-4 py-1.5 text-xs text-muted-foreground">
-      {children}
-    </li>
+    <Link
+      to={group ? '/groups/$groupId' : '/friends/$friendId'}
+      params={{ groupId: row.id, friendId: row.id }}
+      className={cn(rowClass, 'min-h-15')}
+    >
+      <RowText
+        label={row.name}
+        detail={detail}
+        value={<Owes balance={balanceOf(row)} money={money} />}
+      />
+    </Link>
   )
 }
 
@@ -153,16 +251,13 @@ function Owes({
   balance: number
   money: (n: number) => string
 }) {
-  if (balance === 0)
-    return <span className="text-xs text-muted-foreground">已結清</span>
+  if (balance === 0) return '已結清'
   return (
-    <span className="flex shrink-0 flex-col items-end">
-      <span className="text-[0.65rem] text-muted-foreground">
-        {balance > 0 ? '欠我' : '我欠'}
-      </span>
+    <span className="flex flex-col items-end">
+      <span className="text-xs">{balance > 0 ? '欠我' : '我欠'}</span>
       <span
         className={cn(
-          'amount text-sm',
+          'amount text-base leading-tight',
           balance > 0 ? 'amount-positive' : 'amount-negative',
         )}
       >
@@ -172,254 +267,86 @@ function Owes({
   )
 }
 
-/**
- * A friend's or a group's expenses on the phone (ADR-156, ADR-181): who
- * owes what and who pays whom to settle (記還款 prefilled), the expenses
- * as cards newest first; a tap opens one in the entry form, swiping left
- * offers to delete it, ＋ adds one. Each change is saved at once through
- * the friend's or group's expenses batch.
- */
-export function PhoneExpenses({
-  budget,
-  scope,
-  expenses,
-  note,
-  readOnly = false,
-}: {
-  budget: Budget
-  scope: ScopeInfo
-  expenses: Array<SharedExpense>
-  /** Said under the name: a placeholder has no account yet. */
-  note?: string
-  /** Only read (an archived group, or one the user is invited to, ADR-220). */
-  readOnly?: boolean
-}) {
-  const queryClient = useQueryClient()
-  const [toast, say] = usePhoneToast()
-  const [mode, setMode] = useState<EntryMode | null>(null)
-  const { people } = scope
-  const mu = budget.minorUnits
-  const money = (n: number) => formatAmount(n, mu)
-  const today = isoDate(new Date())
-
-  const rows = expenses.map((x) => rowFromExpense(x, people))
-  const balances = memberBalances(rows, people)
-  const mine = balances.get(people.me) ?? 0
-  const transfers = settleUp(balances, people)
-  const cards = shownLines(rows).toSorted((a, b) =>
-    b.date.localeCompare(a.date),
-  )
-  const days: Array<{ date: string; rows: Array<SplitRow> }> = []
-  for (const r of cards) {
-    const last = days.at(-1)
-    if (last && last.date === r.date) last.rows.push(r)
-    else days.push({ date: r.date, rows: [r] })
-  }
-
-  function open(row: SplitRow) {
-    const locked = expenseLocked(row, people)
-    if (locked) return say(locked, 'error')
-    setMode({
-      kind: 'expense',
-      scope,
-      row,
-      initial: entryFromExpense(row, scope.scope, mu),
-    })
-  }
-
-  async function remove(row: SplitRow) {
-    const locked = expenseLocked(row, people)
-    if (locked) return say(locked, 'error')
-    try {
-      const error = await expenseBatch(scope.scope, {
-        upserts: [],
-        deletes: [row.id],
-      })
-      if (error) return say(error, 'error')
-      await afterSave(queryClient, budget.id, true)
-      say('已刪除')
-    } catch {
-      say('無法連線至伺服器，請稍後再試', 'error')
-    }
-  }
-
-  return (
-    <div className="-mx-4 -my-5 flex h-[calc(100%+2.5rem)] flex-col">
-      <div className="shrink-0 border-b border-rule px-4 pt-2 pb-3">
-        <Link
-          to="/friends"
-          className="inline-flex items-center gap-1 text-xs text-muted-foreground"
-        >
-          <ArrowLeftIcon className="size-3.5" />
-          分帳
-        </Link>
-        <h1 className="truncate text-lg font-semibold">{scope.name}</h1>
-        <p
-          className={cn(
-            'text-sm',
-            mine > 0 && 'text-positive',
-            mine < 0 && 'text-destructive',
-          )}
-        >
-          {balanceText(mine, people, money)}
-        </p>
-        {note && <p className="text-xs text-muted-foreground">{note}</p>}
-        {transfers.length > 0 && (
-          <ul className="mt-2 space-y-1.5">
-            {transfers.map((t) => (
-              <li
-                key={`${t.from}:${t.to}`}
-                className="flex items-center justify-between gap-2 text-sm"
-              >
-                <span className="min-w-0 truncate">
-                  {nameOf(people, t.from)} → {nameOf(people, t.to)}{' '}
-                  <span className="amount">{money(t.amount)}</span>
-                </span>
-                {!readOnly && (t.from === people.me || t.to === people.me) && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      setMode({
-                        kind: 'expense',
-                        scope,
-                        row: null,
-                        initial: settlementEntry(
-                          crypto.randomUUID(),
-                          today,
-                          scope.scope,
-                          people,
-                          t.from,
-                          t.to,
-                          t.amount,
-                          mu,
-                          null,
-                        ),
-                      })
-                    }
-                  >
-                    記還款
-                  </Button>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-20">
-        {days.length === 0 && (
-          <p className="px-4 py-10 text-center text-sm text-muted-foreground">
-            {readOnly
-              ? '還沒有分帳。'
-              : '還沒有分帳。按右下角的「新增分帳」記一筆。'}
-          </p>
-        )}
-        {days.map((day) => (
-          <section key={day.date}>
-            <h2 className="sticky top-0 z-10 border-b border-rule bg-muted px-4 py-1.5 text-xs text-muted-foreground">
-              {dayLabel(day.date, today)}
-            </h2>
-            {day.rows.map((row) => (
-              <SwipeRow
-                key={row.id}
-                onTap={() => {
-                  if (!readOnly) open(row)
-                }}
-                end={
-                  readOnly
-                    ? undefined
-                    : {
-                        label: '刪除',
-                        className: 'bg-destructive text-white',
-                        onAction: () => void remove(row),
-                      }
-                }
-                className="border-b border-rule"
-              >
-                <ExpenseCard row={row} scope={scope} minorUnits={mu} />
-              </SwipeRow>
-            ))}
-          </section>
-        ))}
-      </div>
-
-      {!readOnly && (
-        <Button
-          className="fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-30 rounded-full shadow-lg"
-          onClick={() =>
-            setMode({
-              kind: 'expense',
-              scope,
-              row: null,
-              initial: newSharedEntry(
-                crypto.randomUUID(),
-                today,
-                scope.scope,
-                people,
-              ),
-            })
-          }
-        >
-          <PlusIcon />
-          新增分帳
-        </Button>
-      )}
-
-      {toast}
-      {mode && (
-        <EntrySheet
-          budget={budget}
-          mode={mode}
-          open
-          onOpenChange={(o) => {
-            if (!o) setMode(null)
-          }}
-          onSaved={(message) => say(message)}
-        />
-      )}
-    </div>
-  )
-}
-
-/** One expense or settlement: what it was and how it was split, the total, my share. */
-function ExpenseCard({
+/** A friend request or group invite (ADR-139, ADR-220), answered here. */
+function Request({
+  parties,
   row,
-  scope,
   minorUnits,
 }: {
-  row: SplitRow
-  scope: ScopeInfo
+  parties: Parties
+  row: PartyRow
   minorUnits: number
 }) {
-  const { people } = scope
-  const share = row.settlement ? null : myShareOf(row, people)
-  const title = row.settlement
-    ? choiceText(row, people)
-    : row.payee || row.description || '（沒有說明）'
-  const detail = [
-    row.settlement ? null : choiceText(row, people),
-    row.payee && row.description ? row.description : null,
-    changedByText(row, people) || null,
-  ]
-    .filter(Boolean)
-    .join('・')
+  const [choosing, setChoosing] = useState(false)
+  const group = groupInviteOf(row)
+  const incoming = group !== null || requestOf(row)?.incoming === true
+  const options = budgetOptions(row, parties.budgets)
+
+  async function answer(patch: Partial<PartyRow>, done: string) {
+    const result = await parties.change(row.id, patch)
+    if (result.error !== null) return say(result.error, 'error')
+    say(done)
+  }
+
+  function accept() {
+    if (!group) return void answer({ accepted: true }, `和${row.name}成為朋友`)
+    if (options.length > 1) return setChoosing(true)
+    join(options[0]?.id)
+  }
+
+  function join(budgetId: string | undefined) {
+    if (!budgetId)
+      return say(
+        `要有一本${group?.currency ?? ''}的帳本才能加入，先在「更多」建立`,
+        'error',
+      )
+    void answer({ accepted: true, budgetId }, `已加入「${row.name}」`)
+  }
+
   return (
-    <div className="flex min-h-14 items-center gap-3 px-4 py-2.5">
-      <div className="min-w-0 flex-1">
-        <div className="truncate">{title}</div>
-        {detail && (
-          <div className="truncate text-xs text-muted-foreground">{detail}</div>
+    <div className="space-y-3 border-b border-rule bg-kraft/8 px-4 py-3">
+      <p className="text-sm leading-relaxed">
+        {requestDetail(row, minorUnits)}
+      </p>
+      <div className="flex gap-2">
+        {incoming && (
+          <Button
+            className="h-11 flex-1"
+            disabled={parties.busy}
+            onClick={accept}
+          >
+            {group ? '加入' : '接受'}
+          </Button>
         )}
-      </div>
-      <div className="flex shrink-0 flex-col items-end">
-        <Amount value={row.total ?? 0} minorUnits={minorUnits} />
-        {share !== null && (
-          <span className="text-xs text-muted-foreground">
-            我的份 {formatAmount(share, minorUnits)}
-          </span>
+        {group && group.expenseCount > 0 && (
+          <Button asChild variant="outline" className="h-11 flex-1">
+            <Link to="/groups/$groupId" params={{ groupId: group.groupId }}>
+              先看分帳
+            </Link>
+          </Button>
         )}
+        <Button
+          variant={incoming ? 'ghost' : 'outline'}
+          className="h-11 flex-1"
+          disabled={parties.busy}
+          onClick={() =>
+            void answer(
+              { deleted: true },
+              incoming ? '已拒絕邀請' : '已收回邀請',
+            )
+          }
+        >
+          {incoming ? '拒絕' : '收回邀請'}
+        </Button>
       </div>
+      <PickerSheet
+        open={choosing}
+        onOpenChange={setChoosing}
+        title="記在哪個帳本"
+        description="你在這個群組的份會記進選的帳本。"
+        options={() => options.map((b) => ({ id: b.id, label: b.name }))}
+        onPick={join}
+      />
     </div>
   )
 }

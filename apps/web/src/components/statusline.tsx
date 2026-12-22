@@ -11,6 +11,8 @@ declare module '@tanstack/react-router' {
     section?: string
     /** The page uses the full width and height (the account register). */
     wide?: boolean
+    /** The page has a phone page of its own, bar included (ADR-234). */
+    phone?: boolean
   }
 }
 
