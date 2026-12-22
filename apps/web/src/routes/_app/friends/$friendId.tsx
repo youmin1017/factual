@@ -1,8 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
-import { ArrowLeftIcon } from 'lucide-react'
 import { ExpenseGrid } from '#/components/friends/expense-grid'
-import { PageTitle } from '#/components/page-title'
+import { PageLoading } from '#/components/loading'
+import { PageHead } from '#/components/page-title'
 import { PhoneFriend } from '#/components/phone/phone-expenses'
 import { useIsMobile } from '#/hooks/use-mobile'
 import { apiErrorMessage } from '#/lib/apiError'
@@ -81,7 +81,7 @@ function DesktopFriendPage() {
     )
   }
   if (!expenses.data || !budget || !accounts.data || !categories.data) {
-    return <p className="text-sm text-muted-foreground">載入中…</p>
+    return <PageLoading />
   }
 
   const { friend } = expenses.data
@@ -128,30 +128,20 @@ function DesktopFriendPage() {
 
   return (
     <div className="flex h-full flex-col gap-4">
-      <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-2 border-b pb-4">
-        <div className="min-w-0">
-          <Link
-            to="/friends"
-            className="mb-1 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-          >
-            <ArrowLeftIcon className="size-3.5" />
-            分帳
-          </Link>
-          <PageTitle
-            title={friend.displayName}
-            hint={
-              <>
-                一起付的花費和還款。我的份記進「{budget.name}
-                」的類別，往來帳戶記著誰欠誰。每筆的箭頭
-                {standard ? '' : '（za）'}
-                展開每個人付了多少、分攤多少、還欠多少（在那裡填已還）。
-                {friend.placeholder &&
-                  ` ${friend.displayName} 還沒有帳號，只有你看得到這些分帳。`}
-              </>
-            }
-          />
-        </div>
-      </div>
+      <PageHead
+        parent={{ label: '分帳', to: '/friends' }}
+        title={friend.displayName}
+        hint={
+          <>
+            一起付的花費和還款。我的份記進「{budget.name}
+            」的類別，往來帳戶記著誰欠誰。每筆的箭頭
+            {standard ? '' : '（za）'}
+            展開每個人付了多少、分攤多少、還欠多少（在那裡填已還）。
+            {friend.placeholder &&
+              ` ${friend.displayName} 還沒有帳號，只有你看得到這些分帳。`}
+          </>
+        }
+      />
       <ExpenseGrid
         key={friendId}
         scope={{ kind: 'friend', friendId }}

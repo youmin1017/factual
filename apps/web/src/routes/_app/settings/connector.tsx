@@ -4,7 +4,8 @@ import { CheckIcon, CopyIcon } from 'lucide-react'
 import { useState } from 'react'
 import { TokenGrid } from '#/components/connector/token-grid'
 import { tokensQuery } from '#/components/connector/tokens-query'
-import { PageTitle } from '#/components/page-title'
+import { PageLoading } from '#/components/loading'
+import { PageHead } from '#/components/page-title'
 import { PhoneConnector } from '#/components/phone/phone-connector'
 import { useIsMobile } from '#/hooks/use-mobile'
 import { apiErrorMessage } from '#/lib/apiError'
@@ -45,26 +46,24 @@ function DesktopConnector() {
     )
   }
   if (!tokens.data) {
-    return <p className="text-sm text-muted-foreground">載入中…</p>
+    return <PageLoading />
   }
   return (
     <div className="flex h-full flex-col gap-4">
-      <div className="border-b pb-4">
-        <PageTitle
-          title="MCP"
-          hint={
-            <>
-              讓支援 MCP 的 AI
-              工具讀取你的帳本，也可以幫你記帳、分配預算、管理排程和記分帳。 用
-              OAuth 連線的工具（claude.ai、Claude App、Claude
-              Code）會帶你到授權頁，允許後就出現在下面；其他工具用這裡建立的權杖連線。
-              {standard
-                ? '點「可以記帳」切換成只能讀取；改完自動儲存。'
-                : 'x 切換能不能記帳、dd 撤銷，:w 儲存。'}
-            </>
-          }
-        />
-      </div>
+      <PageHead
+        title="MCP"
+        hint={
+          <>
+            讓支援 MCP 的 AI
+            工具讀取你的帳本，也可以幫你記帳、分配預算、管理排程和記分帳。 用
+            OAuth 連線的工具（claude.ai、Claude App、Claude
+            Code）會帶你到授權頁，允許後就出現在下面；其他工具用這裡建立的權杖連線。
+            {standard
+              ? '點「可以記帳」切換成只能讀取；改完自動儲存。'
+              : 'x 切換能不能記帳、dd 撤銷，:w 儲存。'}
+          </>
+        }
+      />
       <div className="grid gap-x-6 gap-y-2 text-sm md:grid-cols-[auto_1fr]">
         <span className="text-muted-foreground">網址</span>
         <CopyLine text={mcpUrl(origin)} />

@@ -44,7 +44,7 @@ export function CopyButton({
       className={cn(
         align === 'end' && 'ml-auto',
         'flex shrink-0 items-center gap-1 text-xs transition-colors',
-        done ? 'text-positive' : 'text-kraft hover:text-foreground',
+        done ? 'text-positive' : 'text-kraft-ink hover:text-foreground',
       )}
       onMouseDown={(e) => {
         e.preventDefault()

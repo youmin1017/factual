@@ -98,7 +98,7 @@ function ConsentPage() {
   return (
     <AuthShell>
       <h2 className="flex items-center gap-2 text-xl font-semibold">
-        <ShieldCheckIcon className="size-5 text-kraft" />
+        <ShieldCheckIcon className="size-5 text-kraft-ink" />
         允許連線
       </h2>
       {check.isPending || info?.redirect ? (

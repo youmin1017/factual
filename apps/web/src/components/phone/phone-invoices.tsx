@@ -465,7 +465,7 @@ function Line({
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {l.base.prize > 0 && (
-            <TrophyIcon className="size-4 text-kraft" aria-label="中獎" />
+            <TrophyIcon className="size-4 text-kraft-ink" aria-label="中獎" />
           )}
           <span className="amount">
             {formatAmount(l.base.amount, ctx.minorUnits)}

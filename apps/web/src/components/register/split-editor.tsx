@@ -908,7 +908,7 @@ export function SplitEditor({
             </span>
           </span>
           {total !== original && (
-            <span className="text-kraft">
+            <span className="text-kraft-ink">
               {original - total < 0 ? '還有支出' : '還有收入'}{' '}
               {formatAmount(Math.abs(original - total), ctx.minorUnits)}{' '}
               沒分（開啟時 {formatAmount(original, ctx.minorUnits)}；

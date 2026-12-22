@@ -1,6 +1,7 @@
 import { ReceiptTextIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
+import { Hints } from '#/components/hints'
 import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
@@ -1065,7 +1066,7 @@ export function CarrierGrid({
                           }
                           className={cn(
                             'flex items-center justify-center gap-1.5 font-mono text-xs',
-                            bad ? 'text-destructive' : 'text-kraft',
+                            bad ? 'text-destructive' : 'text-kraft-ink',
                             isTicked !== null && 'cursor-pointer',
                           )}
                           title={bad}
@@ -1186,11 +1187,13 @@ export function CarrierGrid({
             {line.text}
           </span>
         ) : (
-          <span className="truncate text-muted-foreground">
-            {standard
-              ? '點「付款帳戶」設定 · 右鍵更多動作 · 改完自動儲存'
-              : 'Enter 設定付款帳戶 · dd 不是付款方式 · :invoices 回到發票 · :w 儲存 · ? 快捷鍵'}
-          </span>
+          <Hints
+            text={
+              standard
+                ? '點「付款帳戶」設定 · 右鍵更多動作 · 改完自動儲存'
+                : 'Enter 設定付款帳戶 · dd 不是付款方式 · :invoices 回到發票 · :w 儲存 · ? 快捷鍵'
+            }
+          />
         )}
       </div>
     </div>

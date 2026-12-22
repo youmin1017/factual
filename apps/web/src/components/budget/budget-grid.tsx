@@ -8,6 +8,7 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { Amount } from '#/components/amount'
 import { CommandLine } from '#/components/command-line'
+import { Hints } from '#/components/hints'
 import {
   CellEditor,
   eraseBeforeCaret,
@@ -109,16 +110,12 @@ import type { Pasted } from './category-tree'
 
 const ROW_HEIGHT = 32
 /**
- * The name column, then allocation, spending and balance for each month;
- * standard mode puts a tick box first (ADR-155).
- */
-/**
  * The gutter (the line's mark: + new, ~ changed, as in the other grids;
  * standard mode's tick box beside it), the name column, then allocation,
  * spending and balance for each month.
  */
 function template(months: number, tick = false): string {
-  return `${tick ? '3.25rem' : '1.75rem'} minmax(8rem, 1fr) repeat(${months * 3}, minmax(4.5rem, 7rem))`
+  return `${tick ? '3.25rem' : '1.75rem'} minmax(13rem, 1fr) repeat(${months * 3}, minmax(4.5rem, 7rem))`
 }
 
 /** Where a click was, and with which keys held. */
@@ -2820,7 +2817,7 @@ export function BudgetGrid({
     >
       <span
         aria-hidden
-        className="flex items-center justify-center font-mono text-xs text-kraft"
+        className="flex items-center justify-center font-mono text-xs text-kraft-ink"
       >
         +
       </span>
@@ -3224,9 +3221,7 @@ export function BudgetGrid({
             ）
           </span>
         ) : setting ? (
-          <span className="truncate text-muted-foreground">
-            {settingHint(setting)}
-          </span>
+          <Hints text={settingHint(setting)} />
         ) : current?.kind === 'label' && current.depth > 0 ? (
           <span className="truncate text-muted-foreground">
             {labelText(current.name)}
@@ -3238,11 +3233,13 @@ export function BudgetGrid({
               .join(' · ')}
           </span>
         ) : (
-          <span className="truncate text-muted-foreground">
-            {standard
-              ? '點一下格子修改分配或名稱 · 點 ▸ 展開設定 · 右鍵看更多動作 · : 指令 · Ctrl-Z 復原 · 改完自動儲存'
-              : 'jk 移動 · hl 換欄 · i 分配或改名 · za 設定 · V 選取 · yy dd p · :w 儲存 · ? 快捷鍵'}
-          </span>
+          <Hints
+            text={
+              standard
+                ? '點一下格子修改分配或名稱 · 點 ▸ 展開設定 · 右鍵看更多動作 · : 指令 · Ctrl-Z 復原 · 改完自動儲存'
+                : 'jk 移動 · hl 換欄 · i 分配或改名 · za 設定 · V 選取 · yy dd p · :w 儲存 · ? 快捷鍵'
+            }
+          />
         )}
       </div>
     </div>
@@ -3405,7 +3402,7 @@ function LineView({
       )}
       <span
         role="gridcell"
-        className="relative z-10 flex items-center justify-center gap-1.5 font-mono text-xs text-kraft"
+        className="relative z-10 flex items-center justify-center gap-1.5 font-mono text-xs text-kraft-ink"
         title={
           status === 'new'
             ? '新的類別，還沒儲存'
@@ -3496,7 +3493,8 @@ function LineView({
             {/* Only the shared case is marked; a parent budgeting separately
                 reads as a group line with its subcategories' sums. */}
             {shareable && c.pooled && (
-              <span className="shrink-0 text-xs font-normal text-muted-foreground">
+              // Gives way before the name does.
+              <span className="min-w-0 shrink-[999] truncate text-xs font-normal text-muted-foreground">
                 共用預算
               </span>
             )}
@@ -3869,10 +3867,10 @@ function LabelChip({
  */
 const SETTING_LABEL = '6.5rem'
 const SETTING_WIDTH: Record<CategorySettingKey, string> = {
-  labels: '32rem',
-  base: '16rem',
-  pooled: 'auto',
-  archived: 'auto',
+  labels: '0 1 32rem',
+  base: '0 0 15rem',
+  pooled: 'none',
+  archived: 'none',
 }
 
 /**
@@ -4018,8 +4016,8 @@ function SettingRow({
             <span
               key={s.key}
               role="gridcell"
-              className="flex min-w-0 shrink-0 items-center"
-              style={{ width: SETTING_WIDTH[s.key] }}
+              className="flex min-w-0 items-center"
+              style={{ flex: SETTING_WIDTH[s.key] }}
               onMouseDown={(e) => pick(e, s.key, false)}
             >
               <span

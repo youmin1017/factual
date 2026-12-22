@@ -138,7 +138,7 @@ function EditingMode() {
     <Section
       title="編輯方式"
       brief
-      description="電腦上的表格怎麼編輯。Vim：用 Vim 的按鍵。一般：點格子就能打字，勾選多列、按右鍵複製或刪除，改完一格就自動儲存。依裝置：有滑鼠用 Vim，觸控螢幕用一般。手機另有自己的畫面。"
+      description="Vim：用按鍵編輯，:w 儲存。一般：點格子打字、右鍵看動作，改完自動儲存。依裝置：有滑鼠用 Vim，觸控用一般。"
     >
       <div
         role="group"
@@ -209,7 +209,7 @@ function AmountFormat() {
               save.mutate({ body: { amountGrouping: o.value } })
             }
             className={cn(
-              'flex h-9 items-center gap-3 px-3 text-muted-foreground first:rounded-l-md last:rounded-r-md hover:text-foreground disabled:opacity-60',
+              'flex h-9 items-center gap-x-3 px-3 whitespace-nowrap text-muted-foreground max-md:h-auto max-md:flex-col max-md:py-1.5 first:rounded-l-md last:rounded-r-md hover:text-foreground disabled:opacity-60',
               chosen === o.value && 'bg-accent text-foreground',
             )}
           >
@@ -284,7 +284,7 @@ function KeymapForm() {
           <code className="font-mono">nnoremap</code>、
           <code className="font-mono">inoremap</code> 和{' '}
           <code className="font-mono">let mapleader</code>
-          。帳戶明細和之後的指令區塊共用這份設定。
+          。每個表格和側欄都用這份設定。
         </>
       }
     >

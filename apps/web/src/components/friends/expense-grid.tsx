@@ -1,6 +1,7 @@
 import { ChevronDownIcon, ChevronRightIcon, LockIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
+import { Hints } from '#/components/hints'
 import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
@@ -15,6 +16,7 @@ import { api } from '#/lib/api'
 import { errorCodeMessage } from '#/lib/apiError'
 import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
+import { gridLayout } from '#/lib/grid-layout'
 import { amountInputValue, formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
 import { useStandardMode } from '#/lib/preferences'
@@ -90,6 +92,7 @@ import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, friendKeys, friendStandard } from '../register/key-help'
 import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
+import type { GridLayout } from '#/lib/grid-layout'
 import type { Key, Keymap } from '#/lib/keymap'
 import type { Context } from '#/lib/register'
 import type {
@@ -126,9 +129,9 @@ const STANDARD_GUTTER = 60
 const widths: Record<SplitColumn, number> = {
   date: 72,
   payee: 128,
-  description: 120,
-  amount: 120,
-  split: 168,
+  description: 136,
+  amount: 96,
+  split: 160,
   mine: 88,
   balance: 96,
   category: 120,
@@ -137,10 +140,10 @@ const widths: Record<SplitColumn, number> = {
 }
 const stretch: Partial<Record<SplitColumn, number>> = {
   payee: 0.2,
-  description: 0.2,
+  description: 0.3,
   category: 0.15,
   account: 0.15,
-  note: 0.3,
+  note: 0.2,
 }
 const amountColumns: ReadonlySet<SplitColumn> = new Set([
   'amount',
@@ -148,31 +151,31 @@ const amountColumns: ReadonlySet<SplitColumn> = new Set([
   'balance',
 ])
 
-interface Layout {
-  lefts: Record<SplitColumn, number>
-  widths: Record<SplitColumn, number>
-  template: string
-  width: number
+/** How narrow a column may get before the grid scrolls sideways. */
+const narrowest: Partial<Record<SplitColumn, number>> = {
+  date: 64,
+  payee: 108,
+  description: 104,
+  amount: 80,
+  split: 120,
+  mine: 72,
+  balance: 76,
+  category: 104,
+  account: 96,
+  note: 68,
 }
 
-function layoutOf(room: number, gutter: number): Layout {
-  const least = splitColumns.reduce((sum, c) => sum + widths[c], gutter)
-  const extra = Math.max(0, room - least)
-  const lefts = {} as Record<SplitColumn, number>
-  const sized = {} as Record<SplitColumn, number>
-  let x = gutter
-  for (const c of splitColumns) {
-    sized[c] = widths[c] + Math.floor(extra * (stretch[c] ?? 0))
-    lefts[c] = x
-    x += sized[c]
-  }
-  return {
-    lefts,
-    widths: sized,
-    template: `${gutter}px ${splitColumns.map((c) => `${sized[c]}px`).join(' ')}`,
-    width: x,
-  }
-}
+type Layout = GridLayout<SplitColumn>
+
+const layoutOf = (room: number, gutter: number): Layout =>
+  gridLayout({
+    columns: splitColumns,
+    widths,
+    narrowest,
+    stretch,
+    gutter,
+    room,
+  })
 
 type Mode = 'normal' | 'visual' | 'insert' | 'command'
 
@@ -2582,6 +2585,9 @@ export function ExpenseGrid({
           people={people}
           minorUnits={ctx.minorUnits}
           unsaved={dirty > 0}
+          onSettle={() => {
+            if (leaveCell()) menuCommand('settle')
+          }}
         />
       )}
       {standard && (
@@ -2954,17 +2960,19 @@ export function ExpenseGrid({
             {line.text}
           </span>
         ) : (
-          <span className="truncate text-muted-foreground">
-            {memberSelection
-              ? `已選 ${memberSelection.length} 個成員列 · c 這一欄一起改 · ? 快捷鍵`
-              : selection
-                ? `已選 ${selection.to - selection.from + 1} 筆 · d 刪除 · y 複製 · c 修改 · ? 快捷鍵`
-                : mode === 'normal' && cursorLine
-                  ? cursorLine
-                  : standard
-                    ? '點格子編輯 · Enter 下一列 · Tab 下一格 · 點箭頭看每個人的分攤 · 右鍵更多動作 · : 指令 · 改完自動儲存'
-                    : 'hjkl 移動 · i 編輯 · o 新增 · :settle 結清 · :w 儲存 · ? 快捷鍵'}
-          </span>
+          <Hints
+            text={
+              memberSelection
+                ? `已選 ${memberSelection.length} 個成員列 · c 這一欄一起改 · ? 快捷鍵`
+                : selection
+                  ? `已選 ${selection.to - selection.from + 1} 筆 · d 刪除 · y 複製 · c 修改 · ? 快捷鍵`
+                  : mode === 'normal' && cursorLine
+                    ? cursorLine
+                    : standard
+                      ? '點格子編輯 · Enter 下一列 · Tab 下一格 · 點箭頭看每個人的分攤 · 右鍵更多動作 · : 指令 · 改完自動儲存'
+                      : 'hjkl 移動 · i 編輯 · o 新增 · :settle 結清 · :w 儲存 · ? 快捷鍵'
+            }
+          />
         )}
       </div>
     </div>
@@ -3110,7 +3118,7 @@ function ExpenseLine({
           <span
             key={c}
             data-col={col}
-            className={cn(cell, row.settlement && 'text-kraft', bad)}
+            className={cn(cell, row.settlement && 'text-kraft-ink', bad)}
           >
             <span className="truncate">{choiceText(row, people)}</span>
           </span>
@@ -3218,7 +3226,9 @@ function ExpenseLine({
         }
         className={cn(
           'flex items-center justify-center gap-1 font-mono text-xs',
-          problem || state === 'deleted' ? 'text-destructive' : 'text-kraft',
+          problem || state === 'deleted'
+            ? 'text-destructive'
+            : 'text-kraft-ink',
           ticked !== null && 'cursor-pointer',
         )}
         title={problem?.message}
@@ -3280,11 +3290,14 @@ function GroupSummary({
   people,
   minorUnits,
   unsaved,
+  onSettle,
 }: {
   rows: Array<SplitRow>
   people: People
   minorUnits: number
   unsaved: boolean
+  /** Adds the transfers suggested, as `:settle` does. */
+  onSettle: () => void
 }) {
   const balances = memberBalances(rows, people)
   const transfers = settleUp(balances, people)
@@ -3329,8 +3342,17 @@ function GroupSummary({
                 </span>
               </span>
             ))}
-            （<kbd className="font-mono text-foreground">:settle</kbd>{' '}
-            加入這些還款）
+            <button
+              type="button"
+              tabIndex={-1}
+              title=":settle"
+              // The grid keeps the keys.
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onSettle}
+              className="ml-3 rounded-sm text-kraft-ink underline-offset-4 outline-none hover:underline focus-visible:underline"
+            >
+              加入這些還款
+            </button>
           </>
         )}
       </p>

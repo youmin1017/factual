@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { GoalGrid } from '#/components/goals/goal-grid'
-import { PageTitle } from '#/components/page-title'
+import { PageLoading } from '#/components/loading'
+import { PageHead } from '#/components/page-title'
 import { PhoneGoals } from '#/components/phone/phone-goals'
 import { useIsMobile } from '#/hooks/use-mobile'
 import { apiErrorMessage } from '#/lib/apiError'
@@ -48,7 +49,7 @@ function DesktopGoals() {
     )
   }
   if (!accounts.data || !categories.data || !goals.data) {
-    return <p className="text-sm text-muted-foreground">載入中…</p>
+    return <PageLoading />
   }
 
   const ctx: Context = {
@@ -79,14 +80,10 @@ function DesktopGoals() {
 
   return (
     <div className="flex h-full flex-col gap-4">
-      <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-2 border-b pb-4">
-        <div className="min-w-0">
-          <PageTitle
-            title="目標"
-            hint="想買的東西、旅行、備用金：越上面越優先。預算的餘額依序分給它的目標，每月要的金額算進預算的目標（:fill）。"
-          />
-        </div>
-      </div>
+      <PageHead
+        title="目標"
+        hint="想買的東西、旅行、備用金：越上面越優先。預算的餘額依序分給它的目標，每月要的金額算進預算的目標（:fill）。"
+      />
       <GoalGrid
         budgetId={budget.id}
         ctx={ctx}

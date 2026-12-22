@@ -91,6 +91,7 @@ import {
 } from '#/lib/rule-form'
 import { daysOff, ruleTemplates } from '#/lib/schedule-rule'
 import {
+  comingTotals,
   managedAmountText,
   managedLabels,
   managedOf,
@@ -185,9 +186,7 @@ export function PhoneSchedules({ budget }: { budget: Budget }) {
   )
   const active = sorted.filter((r) => nextDate(r) !== null)
   const idle = sorted.filter((r) => nextDate(r) === null)
-  const spending = (upcoming.data ?? [])
-    .filter((o) => !o.transferAccountId && o.amount < 0)
-    .reduce((s, o) => s + o.amount, 0)
+  const spending = comingTotals(upcoming.data ?? []).out
 
   /** Posts an occurrence now, leaves it out, or takes that back. */
   async function act(o: Upcoming, what: 'post' | 'skip' | 'unskip') {
@@ -261,11 +260,11 @@ export function PhoneSchedules({ budget }: { budget: Budget }) {
             <section>
               <ListHeading
                 end={
-                  spending < 0 && (
+                  spending > 0 && (
                     <span className="font-normal">
                       支出{' '}
                       <span className="amount">
-                        {formatAmount(-spending, mu)}
+                        {formatAmount(spending, mu)}
                       </span>
                     </span>
                   )

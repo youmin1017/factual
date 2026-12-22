@@ -3,8 +3,9 @@ import { createFileRoute } from '@tanstack/react-router'
 import { useState } from 'react'
 import { AccountGrid } from '#/components/accounts/account-grid'
 import { Amount } from '#/components/amount'
+import { PageLoading } from '#/components/loading'
 import { AlignStep } from '#/components/loans/loan-dialog'
-import { PageTitle } from '#/components/page-title'
+import { Figure, PageHead } from '#/components/page-title'
 import { PhoneAccounts } from '#/components/phone/phone-accounts'
 import { useIsMobile } from '#/hooks/use-mobile'
 import { apiErrorMessage } from '#/lib/apiError'
@@ -56,7 +57,7 @@ function DesktopAccounts() {
     )
   }
   if (!accounts.data) {
-    return <p className="text-sm text-muted-foreground">載入中…</p>
+    return <PageLoading />
   }
   const mine = accounts.data.filter((a) => !splittingKind(a.kind))
   const friends = accounts.data.length - mine.length
@@ -93,42 +94,36 @@ function DesktopAccounts() {
 
   return (
     <div className="flex h-full flex-col gap-4">
-      <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-2 border-b pb-4">
-        <div className="min-w-0">
-          <PageTitle
-            title="帳戶"
-            hint={
-              <>
-                {standard
-                  ? '點格子改名或設定、點名稱前的箭頭展開貸款條件和卡片設定、Alt-↑↓ 調整順序，右鍵關閉或刪除；改完就自動儲存。'
-                  : 'o 新增、i 改名或設定、za 展開貸款條件、ddp 調整順序、x 關閉，:w 儲存。'}
-                {friends > 0 &&
-                  ` 另有 ${friends} 個和朋友的往來帳戶，在分帳頁記錄。`}
-              </>
-            }
-          />
-          {budget.role !== 'owner' && (
-            <p className="text-sm text-muted-foreground">
-              只有帳本的擁有者能修改帳戶。
-            </p>
-          )}
-        </div>
-        {summary.data && (
-          <dl className="flex gap-6 text-sm">
-            <Total label="資金池" value={summary.data.pool} budget={budget} />
-            <Total
-              label="預算內"
-              value={summary.data.onBudgetBalance}
-              budget={budget}
-            />
-            <Total
-              label="預算外"
-              value={summary.data.offBudgetBalance}
-              budget={budget}
-            />
-          </dl>
-        )}
-      </div>
+      <PageHead
+        title="帳戶"
+        hint={
+          <>
+            {standard
+              ? '點格子改名或設定、點名稱前的箭頭展開貸款條件和卡片設定、Alt-↑↓ 調整順序，右鍵關閉或刪除；改完就自動儲存。'
+              : 'o 新增、i 改名或設定、za 展開貸款條件、ddp 調整順序、x 關閉，:w 儲存。'}
+            {friends > 0 &&
+              ` 另有 ${friends} 個和朋友的往來帳戶，在分帳頁記錄。`}
+          </>
+        }
+        sub={budget.role !== 'owner' && '只有帳本的擁有者能修改帳戶。'}
+        figures={
+          summary.data && (
+            <>
+              <Total label="資金池" value={summary.data.pool} budget={budget} />
+              <Total
+                label="預算內"
+                value={summary.data.onBudgetBalance}
+                budget={budget}
+              />
+              <Total
+                label="預算外"
+                value={summary.data.offBudgetBalance}
+                budget={budget}
+              />
+            </>
+          )
+        }
+      />
       <AccountGrid
         budgetId={budget.id}
         minorUnits={budget.minorUnits}
@@ -163,11 +158,8 @@ function Total({
   budget: Budget
 }) {
   return (
-    <div>
-      <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd>
-        <Amount value={value} minorUnits={budget.minorUnits} />
-      </dd>
-    </div>
+    <Figure label={label}>
+      <Amount value={value} minorUnits={budget.minorUnits} />
+    </Figure>
   )
 }

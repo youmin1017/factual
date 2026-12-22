@@ -1,7 +1,13 @@
-import { useMatches } from '@tanstack/react-router'
+import { useQuery } from '@tanstack/react-query'
+import { useMatches, useParams } from '@tanstack/react-router'
 import { $api } from '#/lib/api'
+import { can } from '#/lib/auth'
+import { accountsQuery, friendsQuery, groupsQuery } from '#/lib/budget'
 import { useEditorStatus } from '#/lib/editorStatus'
+import { isRegisterGroup, registerGroups } from '#/lib/register-view'
 import { cn } from '#/lib/utils'
+import type { CurrentUser } from '#/lib/auth'
+import type { Budget } from '#/lib/budget'
 
 declare module '@tanstack/react-router' {
   interface StaticDataRouteOption {
@@ -16,22 +22,61 @@ declare module '@tanstack/react-router' {
   }
 }
 
+/** Where the user is: the page, and the budget or part of the app it is in. */
+export interface Place {
+  section: string | undefined
+  page: string | undefined
+}
+
+/**
+ * The page on screen by name, for the status line and the browser's tab:
+ * an account's, a friend's or a group's own name, else what its route says.
+ */
+export function usePlace(user: CurrentUser, budget?: Budget): Place {
+  const { accountId, friendId, groupId } = useParams({ strict: false })
+  // The deepest matched route that names itself.
+  const route = useMatches()
+    .filter((match) => match.staticData.crumb)
+    .at(-1)
+  const accounts = useQuery({
+    ...accountsQuery(budget?.id ?? ''),
+    enabled: !!budget && !!accountId,
+  }).data
+  const friends = useQuery({ ...friendsQuery, enabled: !!friendId }).data
+  const groups = useQuery({ ...groupsQuery, enabled: !!groupId }).data
+  const crumb = route?.staticData.crumb
+  // Pages inside a budget are placed under the budget's name.
+  const inBudget = (route?.context as { budget?: { name: string } } | undefined)
+    ?.budget?.name
+  if (accountId)
+    return {
+      section: inBudget,
+      page: isRegisterGroup(accountId)
+        ? registerGroups[accountId].title
+        : (accounts?.find((a) => a.id === accountId)?.name ?? crumb),
+    }
+  if (friendId)
+    return {
+      section: crumb,
+      page: friends?.find((f) => f.id === friendId)?.displayName,
+    }
+  if (groupId)
+    return {
+      section: crumb,
+      page: groups?.find((g) => g.id === groupId)?.name,
+    }
+  // Members have only their own account on the users' page.
+  if (route?.fullPath === '/settings/users' && !can(user, 'manage_users'))
+    return { section: route.staticData.section, page: '我的帳號' }
+  return { section: inBudget ?? route?.staticData.section, page: crumb }
+}
+
 /**
  * The editor's status line, fixed to the bottom of the app: the editing mode
  * when an editor is open, where you are, unsaved changes, and whether the
- * server is reachable.
+ * server is reachable. Who is logged in is in the top bar.
  */
-export function Statusline({ username }: { username: string }) {
-  // The deepest matched route that names itself.
-  const page = useMatches()
-    .filter((match) => match.staticData.crumb)
-    .at(-1)
-  const here = page?.staticData.crumb
-  // Pages inside a budget are placed under the budget's name.
-  const budgetName = (
-    page?.context as { budget?: { name: string } } | undefined
-  )?.budget?.name
-  const section = budgetName ?? page?.staticData.section
+export function Statusline({ place: { section, page } }: { place: Place }) {
   const editor = useEditorStatus()
 
   return (
@@ -54,21 +99,20 @@ export function Statusline({ username }: { username: string }) {
       {/* The kraft block is the broad place (a section, or a top-level page);
           the page inside a section follows it. */}
       <span className="flex items-center bg-kraft px-3 font-semibold text-primary-foreground">
-        {section ?? here ?? 'Factual'}
+        {section ?? page ?? 'Factual'}
       </span>
-      {section && here && (
-        <span className="flex items-center border-r px-3 text-foreground">
-          {here}
+      {section && page && (
+        <span className="flex min-w-0 items-center border-r px-3 text-foreground">
+          <span className="truncate">{page}</span>
         </span>
       )}
       <span className="flex-1" />
       {editor && editor.dirty > 0 && (
-        <span className="flex items-center border-l px-3 text-kraft">
+        <span className="flex items-center border-l px-3 text-kraft-ink">
           {editor.dirty} 筆未儲存
         </span>
       )}
       <Connection />
-      <span className="flex items-center border-l px-3">{username}</span>
     </footer>
   )
 }

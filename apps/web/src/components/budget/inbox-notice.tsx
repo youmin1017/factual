@@ -44,7 +44,7 @@ export function InboxNotice({
         className,
       )}
     >
-      <InboxIcon className="size-4 shrink-0 text-kraft" aria-hidden />
+      <InboxIcon className="size-4 shrink-0 text-kraft-ink" aria-hidden />
       {items.map((x, i) => (
         <span key={x.key} className="flex items-center gap-3">
           {i > 0 && <span className="text-muted-foreground">·</span>}
@@ -53,7 +53,7 @@ export function InboxNotice({
             params={{ budgetId, accountId: 'all' }}
             search={{ q: x.q }}
             title={x.hint}
-            className="text-kraft underline decoration-kraft/50 underline-offset-4 hover:decoration-kraft"
+            className="text-kraft-ink underline decoration-kraft/50 underline-offset-4 hover:decoration-kraft"
           >
             {x.text}
           </Link>

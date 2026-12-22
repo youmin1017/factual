@@ -3,6 +3,7 @@ import { useNavigate } from '@tanstack/react-router'
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
+import { Hints } from '#/components/hints'
 import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
@@ -51,6 +52,7 @@ import {
 } from '#/lib/card-lines'
 import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
+import { gridLayout } from '#/lib/grid-layout'
 import { loanFieldValues } from '#/lib/loan'
 import {
   addRate,
@@ -91,6 +93,7 @@ import type {
 import type { Category } from '#/lib/budget'
 import type { CardCell, CardRefs } from '#/lib/card-lines'
 import type { Option } from '#/lib/form'
+import type { GridLayout } from '#/lib/grid-layout'
 import type { Key, Keymap } from '#/lib/keymap'
 import type { LoanFieldValues } from '#/lib/loan'
 import type { LoanCell, LoanRefs } from '#/lib/loan-lines'
@@ -146,37 +149,40 @@ const widths: Record<AccountColumn, number> = {
   card: 120,
   status: 80,
 }
-const stretch: Partial<Record<AccountColumn, number>> = { name: 1 }
+const stretch: Partial<Record<AccountColumn, number>> = {
+  name: 0.4,
+  onBudget: 0.1,
+  balance: 0.2,
+  cleared: 0.15,
+  card: 0.15,
+}
 const amountColumns: ReadonlySet<AccountColumn> = new Set([
   'balance',
   'cleared',
 ])
 
-interface Layout {
-  lefts: Record<AccountColumn, number>
-  widths: Record<AccountColumn, number>
-  template: string
-  width: number
+/** How narrow a column may get before the grid scrolls sideways. */
+const narrowest: Partial<Record<AccountColumn, number>> = {
+  name: 140,
+  kind: 68,
+  onBudget: 68,
+  balance: 96,
+  cleared: 96,
+  card: 104,
+  status: 68,
 }
 
-function layoutOf(room: number, gutter: number): Layout {
-  const least = accountColumns.reduce((sum, c) => sum + widths[c], gutter)
-  const extra = Math.max(0, room - least)
-  const lefts = {} as Record<AccountColumn, number>
-  const sized = {} as Record<AccountColumn, number>
-  let x = gutter
-  for (const c of accountColumns) {
-    sized[c] = widths[c] + Math.floor(extra * (stretch[c] ?? 0))
-    lefts[c] = x
-    x += sized[c]
-  }
-  return {
-    lefts,
-    widths: sized,
-    template: `${gutter}px ${accountColumns.map((c) => `${sized[c]}px`).join(' ')}`,
-    width: x,
-  }
-}
+type Layout = GridLayout<AccountColumn>
+
+const layoutOf = (room: number, gutter: number): Layout =>
+  gridLayout({
+    columns: accountColumns,
+    widths,
+    narrowest,
+    stretch,
+    gutter,
+    room,
+  })
 
 type Mode = 'normal' | 'visual' | 'insert' | 'command'
 
@@ -3087,13 +3093,15 @@ export function AccountGrid({
             {line.text}
           </span>
         ) : (
-          <span className="truncate text-muted-foreground">
-            {selection
-              ? `已選 ${selection.to - selection.from + 1} 個 · d 刪除 · x 關閉/開啟 · ? 快捷鍵`
-              : standard
-                ? '點格子編輯 · Enter 下一列 · Tab 下一格 · Alt-↑↓ 調整順序 · 右鍵更多動作 · : 指令 · 改完自動儲存'
-                : 'hjkl 移動 · i 編輯 · o 新增 · ddp 調整順序 · x 關閉 · gx 明細 · :w 儲存 · ? 快捷鍵'}
-          </span>
+          <Hints
+            text={
+              selection
+                ? `已選 ${selection.to - selection.from + 1} 個 · d 刪除 · x 關閉/開啟 · ? 快捷鍵`
+                : standard
+                  ? '點格子編輯 · Enter 下一列 · Tab 下一格 · Alt-↑↓ 調整順序 · 右鍵更多動作 · : 指令 · 改完自動儲存'
+                  : 'hjkl 移動 · i 編輯 · o 新增 · ddp 調整順序 · x 關閉 · gx 明細 · :w 儲存 · ? 快捷鍵'
+            }
+          />
         )}
       </div>
     </div>
@@ -3172,10 +3180,10 @@ function AccountLine({
             )}
             <span className="truncate">{row.name}</span>
             {row.loan && (
-              <span className="shrink-0 text-xs text-kraft">條件已改</span>
+              <span className="shrink-0 text-xs text-kraft-ink">條件已改</span>
             )}
             {row.cardEdit && (
-              <span className="shrink-0 text-xs text-kraft">設定已改</span>
+              <span className="shrink-0 text-xs text-kraft-ink">設定已改</span>
             )}
           </span>
         )
@@ -3297,7 +3305,9 @@ function AccountLine({
         }
         className={cn(
           'flex items-center justify-center gap-1.5 font-mono text-xs',
-          problem || state === 'deleted' ? 'text-destructive' : 'text-kraft',
+          problem || state === 'deleted'
+            ? 'text-destructive'
+            : 'text-kraft-ink',
           ticked !== null && 'cursor-pointer',
         )}
         title={

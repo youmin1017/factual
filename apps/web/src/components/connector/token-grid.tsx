@@ -1,6 +1,7 @@
 import { CheckIcon, CopyIcon, KeyRoundIcon, PlugIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
+import { Hints } from '#/components/hints'
 import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
@@ -30,6 +31,7 @@ import {
   tokenStatus,
 } from '#/lib/connector'
 import { setEditorStatus } from '#/lib/editorStatus'
+import { gridLayout } from '#/lib/grid-layout'
 import { movePane, windowDirection } from '#/lib/panes'
 import { useStandardMode } from '#/lib/preferences'
 import { plainWords, rebaseLines } from '#/lib/standard'
@@ -39,6 +41,7 @@ import { KeyHelp, connectorKeys, connectorStandard } from '../register/key-help'
 import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
 import type { AccessToken, TokenColumn, TokenLine } from '#/lib/connector'
+import type { GridLayout } from '#/lib/grid-layout'
 import type { Key, Keymap } from '#/lib/keymap'
 
 // The MCP page's grid (ADR-190): the caller's tokens and OAuth
@@ -61,31 +64,26 @@ const widths: Record<TokenColumn, number> = {
 }
 const stretch: Partial<Record<TokenColumn, number>> = { name: 0.6, kind: 0.4 }
 
-interface Layout {
-  lefts: Record<TokenColumn, number>
-  widths: Record<TokenColumn, number>
-  template: string
-  width: number
+/** How narrow a column may get before the grid scrolls sideways. */
+const narrowest: Partial<Record<TokenColumn, number>> = {
+  name: 140,
+  kind: 120,
+  write: 80,
+  created: 88,
+  used: 88,
 }
 
-function layoutOf(room: number, gutter: number): Layout {
-  const least = tokenColumns.reduce((sum, c) => sum + widths[c], gutter)
-  const extra = Math.max(0, room - least)
-  const lefts = {} as Record<TokenColumn, number>
-  const sized = {} as Record<TokenColumn, number>
-  let x = gutter
-  for (const c of tokenColumns) {
-    sized[c] = widths[c] + Math.floor(extra * (stretch[c] ?? 0))
-    lefts[c] = x
-    x += sized[c]
-  }
-  return {
-    lefts,
-    widths: sized,
-    template: `${gutter}px ${tokenColumns.map((c) => `${sized[c]}px`).join(' ')}`,
-    width: x,
-  }
-}
+type Layout = GridLayout<TokenColumn>
+
+const layoutOf = (room: number, gutter: number): Layout =>
+  gridLayout({
+    columns: tokenColumns,
+    widths,
+    narrowest,
+    stretch,
+    gutter,
+    room,
+  })
 
 type Mode = 'normal' | 'visual' | 'insert' | 'command'
 
@@ -1049,7 +1047,7 @@ export function TokenGrid({
     <div className="flex min-h-0 flex-1 flex-col gap-2">
       {shown.length > 0 && (
         <div className="space-y-2 rounded-md border border-kraft/60 bg-kraft/10 px-3 py-2 text-sm">
-          <p className="text-xs text-kraft">
+          <p className="text-xs text-kraft-ink">
             新的權杖只會顯示這一次，離開這一頁就看不到了；連線指令已複製到剪貼簿。
           </p>
           {shown.map((l) => (
@@ -1334,13 +1332,15 @@ export function TokenGrid({
             {line.text}
           </span>
         ) : (
-          <span className="truncate text-muted-foreground">
-            {selection
-              ? `已選 ${selection.to - selection.from + 1} 個 · x 切換記帳 · d 撤銷 · ? 快捷鍵`
-              : standard
-                ? '點名稱改名 · 點「可以記帳」切換 · 右鍵更多動作 · 改完自動儲存'
-                : 'o 新增權杖 · i 改名 · x 切換記帳 · dd 撤銷 · :w 儲存 · ? 快捷鍵'}
-          </span>
+          <Hints
+            text={
+              selection
+                ? `已選 ${selection.to - selection.from + 1} 個 · x 切換記帳 · d 撤銷 · ? 快捷鍵`
+                : standard
+                  ? '點名稱改名 · 點「可以記帳」切換 · 右鍵更多動作 · 改完自動儲存'
+                  : 'o 新增權杖 · i 改名 · x 切換記帳 · dd 撤銷 · :w 儲存 · ? 快捷鍵'
+            }
+          />
         )}
       </div>
     </div>
@@ -1427,7 +1427,9 @@ function TokenRow({
         }
         className={cn(
           'flex items-center justify-center gap-1.5 font-mono text-xs',
-          problem || state === 'deleted' ? 'text-destructive' : 'text-kraft',
+          problem || state === 'deleted'
+            ? 'text-destructive'
+            : 'text-kraft-ink',
           ticked !== null && 'cursor-pointer',
         )}
         title={problem}

@@ -3,7 +3,9 @@ import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useRef, useState } from 'react'
 import { Amount } from '#/components/amount'
 import { StatementSummary } from '#/components/cards/statement-summary'
+import { PageLoading } from '#/components/loading'
 import { LoanSummary } from '#/components/loans/loan-summary'
+import { Figure, PageHead } from '#/components/page-title'
 import { PhoneRegister } from '#/components/phone/phone-register'
 import { FilterBar } from '#/components/register/filter-bar'
 import { RegisterGrid } from '#/components/register/register-grid'
@@ -117,7 +119,7 @@ function DesktopRegister() {
     !register.data ||
     !upcoming.data
   ) {
-    return <p className="text-sm text-muted-foreground">載入中…</p>
+    return <PageLoading />
   }
 
   const group = isRegisterGroup(viewKey) ? registerGroups[viewKey] : null
@@ -161,10 +163,9 @@ function DesktopRegister() {
     error: parsed && 'error' in parsed ? parsed.error : null,
   }
   /** The filter bar: completed from this budget's names (ADR-194). */
-  const filterBar = (className?: string, onLeave?: () => void) => (
+  const filterBar = (
     <FilterBar
       key={q}
-      className={className}
       text={q}
       error={filter.error}
       summary={
@@ -184,7 +185,11 @@ function DesktopRegister() {
           .map((p) => p.name),
       }}
       onApply={onFilter}
-      onLeave={onLeave}
+      onLeave={() =>
+        document
+          .querySelector<HTMLElement>('[data-pane="register"]')
+          ?.focus({ preventScroll: true })
+      }
       inputRef={filterInput}
     />
   )
@@ -215,46 +220,34 @@ function DesktopRegister() {
     members.reduce((total, a) => total + pick(a), 0)
 
   return (
-    <div className="flex h-full flex-col gap-3">
-      <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-2 border-b pb-1">
-        <div className="min-w-0 flex-1">
-          <h1 className="truncate text-2xl font-semibold">
-            {group ? group.title : account?.name}
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            {group
-              ? `${members.length} 個帳戶`
-              : account &&
-                `${accountKindLabel(account.kind)}・${account.onBudget ? '預算內' : '預算外'}`}
-          </p>
-          {members.length > 0 &&
-            filterBar('mt-1.5 max-w-3xl', () =>
-              document
-                .querySelector<HTMLElement>('[data-pane="register"]')
-                ?.focus({ preventScroll: true }),
-            )}
-        </div>
-        <dl className="flex gap-8 text-right">
-          <div>
-            <dt className="text-sm text-muted-foreground">已核對</dt>
-            <dd className="text-lg">
+    <div className="flex h-full flex-col gap-4">
+      <PageHead
+        title={group ? group.title : account?.name}
+        sub={
+          group
+            ? `${members.length} 個帳戶`
+            : account &&
+              `${accountKindLabel(account.kind)}・${account.onBudget ? '預算內' : '預算外'}`
+        }
+        figures={
+          <>
+            <Figure label="已核對" title="和銀行核對過的交易加起來">
               <Amount
                 value={sum((a) => a.clearedBalance)}
                 minorUnits={budget.minorUnits}
               />
-            </dd>
-          </div>
-          <div>
-            <dt className="text-sm text-muted-foreground">餘額</dt>
-            <dd className="text-lg">
+            </Figure>
+            <Figure label="餘額">
               <Amount
                 value={sum((a) => a.balance)}
                 minorUnits={budget.minorUnits}
               />
-            </dd>
-          </div>
-        </dl>
-      </div>
+            </Figure>
+          </>
+        }
+      >
+        {members.length > 0 && filterBar}
+      </PageHead>
 
       {account?.kind === 'credit_card' && (
         <StatementSummary budget={budget} account={account} />

@@ -88,7 +88,7 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 052 | shadcn/ui for web components | [platform](platform.md) | current |
 | 053 | A ledger in blue-black ink, dark by default | [design](design.md) | current |
 | 054 | One typeface with a mono axis | [design](design.md) | current |
-| 055 | The app is framed like an editor | [design](design.md) | current |
+| 055 | The app is framed like an editor | [design](design.md) | partly superseded by [ADR-235](design.md) |
 | 056 | TWD is kept in whole 元 | [ledger](ledger.md) | current |
 | 057 | `x-budget` declares the permission an operation inside a budget needs | [ledger](ledger.md) | current |
 | 058 | A user creates their first budget explicitly | [ledger](ledger.md) | current |
@@ -267,5 +267,8 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 232 | An invoice can be put on a nearby purchase of another amount, picked by hand | [invoices](invoices.md) | current |
 | 233 | The connector covers what the pages do, for recording and for understanding the budget | [connector](connector.md) | current |
 | 234 | Every page has a phone page, in a frame made for the thumb | [phone](phone.md) | current |
+| 235 | The desktop pages share one head, and give way to a small window before they scroll | [design](design.md) | current |
+| 236 | What the budget comes to stands beside its lines | [budget](budget.md) | current |
+| 237 | A register opens on its latest posted row | [editor](editor.md) | current |
 
 <!-- index:end -->

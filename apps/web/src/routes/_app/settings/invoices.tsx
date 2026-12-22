@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 import { DatePicker } from '#/components/date-picker'
 import { ConfirmDialog } from '#/components/dialogs'
+import { PageLoading } from '#/components/loading'
 import { PhoneInvoiceKey } from '#/components/phone/phone-invoice-key'
 import { PageHeader, Section } from '#/components/section'
 import { Button } from '#/components/ui/button'
@@ -41,7 +42,7 @@ function DesktopInvoiceSettings() {
     )
   }
   if (!source.data) {
-    return <p className="text-sm text-muted-foreground">載入中…</p>
+    return <PageLoading />
   }
   return (
     <div>

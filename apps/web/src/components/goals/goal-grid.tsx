@@ -1,6 +1,7 @@
 import { CheckIcon, LinkIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
+import { Hints } from '#/components/hints'
 import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
@@ -38,6 +39,7 @@ import {
   usesColumn,
   validateGoal,
 } from '#/lib/goals'
+import { gridLayout } from '#/lib/grid-layout'
 import { formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
 import { useStandardMode } from '#/lib/preferences'
@@ -66,6 +68,7 @@ import type {
   GoalRow,
   GoalRowStatus,
 } from '#/lib/goals'
+import type { GridLayout } from '#/lib/grid-layout'
 import type { Key, Keymap } from '#/lib/keymap'
 import type { Context } from '#/lib/register'
 import type { Suggestion } from '../register/cell-editor'
@@ -106,31 +109,34 @@ const amountColumns: ReadonlySet<GoalColumn> = new Set([
   'ask',
 ])
 
-interface Layout {
-  lefts: Record<GoalColumn, number>
-  widths: Record<GoalColumn, number>
-  template: string
-  width: number
+/** How narrow a column may get before the grid scrolls sideways. */
+const narrowest: Partial<Record<GoalColumn, number>> = {
+  name: 100,
+  category: 84,
+  kind: 78,
+  target: 80,
+  date: 62,
+  monthly: 70,
+  saved: 84,
+  ask: 68,
+  eta: 74,
+  status: 58,
+  wait: 62,
+  url: 40,
+  note: 44,
 }
 
-function layoutOf(room: number, gutter: number): Layout {
-  const least = goalColumns.reduce((sum, c) => sum + widths[c], gutter)
-  const extra = Math.max(0, room - least)
-  const lefts = {} as Record<GoalColumn, number>
-  const sized = {} as Record<GoalColumn, number>
-  let x = gutter
-  for (const c of goalColumns) {
-    sized[c] = widths[c] + Math.floor(extra * (stretch[c] ?? 0))
-    lefts[c] = x
-    x += sized[c]
-  }
-  return {
-    lefts,
-    widths: sized,
-    template: `${gutter}px ${goalColumns.map((c) => `${sized[c]}px`).join(' ')}`,
-    width: x,
-  }
-}
+type Layout = GridLayout<GoalColumn>
+
+const layoutOf = (room: number, gutter: number): Layout =>
+  gridLayout({
+    columns: goalColumns,
+    widths,
+    narrowest,
+    stretch,
+    gutter,
+    room,
+  })
 
 type Mode = 'normal' | 'visual' | 'insert' | 'command'
 
@@ -2133,15 +2139,17 @@ export function GoalGrid({
             {line.text}
           </span>
         ) : (
-          <span className="truncate text-muted-foreground">
-            {selection
-              ? `已選 ${selection.to - selection.from + 1} 個 · d 刪除 · y 複製 · c 修改 · :done 達成 · ? 快捷鍵`
-              : mode === 'normal' && cursorLine
-                ? cursorLine
-                : standard
-                  ? '點格子編輯 · Enter 下一列 · Tab 下一格 · Alt-↑↓ 調優先序 · 右鍵更多動作 · : 指令 · 改完自動儲存'
-                  : 'hjkl 移動 · i 編輯 · o 新增 · ddp 往下調優先序 · :done 達成 · :w 儲存 · ? 快捷鍵'}
-          </span>
+          <Hints
+            text={
+              selection
+                ? `已選 ${selection.to - selection.from + 1} 個 · d 刪除 · y 複製 · c 修改 · :done 達成 · ? 快捷鍵`
+                : mode === 'normal' && cursorLine
+                  ? cursorLine
+                  : standard
+                    ? '點格子編輯 · Enter 下一列 · Tab 下一格 · Alt-↑↓ 調優先序 · 右鍵更多動作 · : 指令 · 改完自動儲存'
+                    : 'hjkl 移動 · i 編輯 · o 新增 · ddp 往下調優先序 · :done 達成 · :w 儲存 · ? 快捷鍵'
+            }
+          />
         )}
       </div>
     </div>
@@ -2269,12 +2277,16 @@ function GoalLine({
             {figures && !closed && (
               <span
                 aria-hidden
-                className={cn(
-                  'absolute inset-y-1.5 left-1 rounded-sm',
-                  share >= 1 ? 'bg-positive/20' : 'bg-kraft/20',
-                )}
-                style={{ width: `calc(${share * 100}% - 0.5rem)` }}
-              />
+                className="absolute inset-x-2 bottom-1 h-[3px] overflow-hidden rounded-full bg-muted-foreground/20"
+              >
+                <span
+                  className={cn(
+                    'block h-full rounded-full',
+                    share >= 1 ? 'bg-positive' : 'bg-kraft',
+                  )}
+                  style={{ width: `${share * 100}%` }}
+                />
+              </span>
             )}
             <span className="relative">
               {figures && !closed ? money(figures.saved) || '0' : ''}
@@ -2326,7 +2338,7 @@ function GoalLine({
               cell,
               'text-xs',
               status === 'full' && 'text-positive',
-              status === 'waiting' && 'text-kraft',
+              status === 'waiting' && 'text-kraft-ink',
               (status === 'saving' || closed) && muted,
             )}
           >
@@ -2362,7 +2374,12 @@ function GoalLine({
         )
       case 'note':
         return (
-          <span key={c} data-col={col} className={cn(cell, muted)}>
+          <span
+            key={c}
+            data-col={col}
+            className={cn(cell, muted)}
+            title={row.note || undefined}
+          >
             <span className="truncate">{row.note}</span>
           </span>
         )
@@ -2417,7 +2434,9 @@ function GoalLine({
         }
         className={cn(
           'flex items-center justify-center gap-1.5 font-mono text-xs',
-          problem || state === 'deleted' ? 'text-destructive' : 'text-kraft',
+          problem || state === 'deleted'
+            ? 'text-destructive'
+            : 'text-kraft-ink',
           ticked !== null && 'cursor-pointer',
         )}
         title={

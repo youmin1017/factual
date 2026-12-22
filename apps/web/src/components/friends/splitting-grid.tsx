@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
 import { CopyButton } from '#/components/copy-button'
 import { ConfirmDialog } from '#/components/dialogs'
+import { Hints } from '#/components/hints'
 import { StandardBar } from '#/components/standard-bar'
 import { TreeLines } from '#/components/tree-lines'
 import { Checkbox } from '#/components/ui/checkbox'
@@ -31,6 +32,7 @@ import { api } from '#/lib/api'
 import { errorCodeMessage } from '#/lib/apiError'
 import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
+import { gridLayout } from '#/lib/grid-layout'
 import { formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
 import { useStandardMode } from '#/lib/preferences'
@@ -120,6 +122,7 @@ import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, splittingKeys, splittingStandard } from '../register/key-help'
 import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
+import type { GridLayout } from '#/lib/grid-layout'
 import type { Key, Keymap } from '#/lib/keymap'
 import type { Friend, Group } from '#/lib/split'
 import type {
@@ -180,31 +183,32 @@ const stretch: Partial<Record<PartyColumn, number>> = {
 const GROUP_ARROW = 0.6875
 const rightColumns: ReadonlySet<PartyColumn> = new Set(['count', 'balance'])
 
-interface Layout {
-  lefts: Record<PartyColumn, number>
-  widths: Record<PartyColumn, number>
-  template: string
-  width: number
+/** How narrow a column may get before the grid scrolls sideways. */
+const narrowest: Partial<Record<PartyColumn, number>> = {
+  name: 156,
+  kind: 52,
+  members: 104,
+  budget: 84,
+  count: 44,
+  balance: 84,
+  archived: 44,
+  edit: 84,
+  invite: 84,
+  becomes: 84,
+  share: 84,
 }
 
-function layoutOf(room: number, gutter: number): Layout {
-  const least = partyColumns.reduce((sum, c) => sum + widths[c], gutter)
-  const extra = Math.max(0, room - least)
-  const lefts = {} as Record<PartyColumn, number>
-  const sized = {} as Record<PartyColumn, number>
-  let x = gutter
-  for (const c of partyColumns) {
-    sized[c] = widths[c] + Math.floor(extra * (stretch[c] ?? 0))
-    lefts[c] = x
-    x += sized[c]
-  }
-  return {
-    lefts,
-    widths: sized,
-    template: `${gutter}px ${partyColumns.map((c) => `${sized[c]}px`).join(' ')}`,
-    width: x,
-  }
-}
+type Layout = GridLayout<PartyColumn>
+
+const layoutOf = (room: number, gutter: number): Layout =>
+  gridLayout({
+    columns: partyColumns,
+    widths,
+    narrowest,
+    stretch,
+    gutter,
+    room,
+  })
 
 type Mode = 'normal' | 'visual' | 'insert' | 'command'
 
@@ -2960,13 +2964,15 @@ export function SplittingGrid({
             {line.text}
           </span>
         ) : (
-          <span className="truncate text-muted-foreground">
-            {selection
-              ? `已選 ${selection.to - selection.from + 1} 列 · d 刪除 · Esc 取消`
-              : standard
-                ? '點格子編輯 · Enter 下一列 · Tab 下一格 · 右鍵更多動作（邀請、分享、封存）· : 指令 · 改完自動儲存'
-                : 'hjkl 移動 · gx 打開分帳 · i 編輯 · o 新增 · x 封存 · :w 儲存 · ? 快捷鍵'}
-          </span>
+          <Hints
+            text={
+              selection
+                ? `已選 ${selection.to - selection.from + 1} 列 · d 刪除 · Esc 取消`
+                : standard
+                  ? '點格子編輯 · Enter 下一列 · Tab 下一格 · 右鍵更多動作（邀請、分享、封存）· : 指令 · 改完自動儲存'
+                  : 'hjkl 移動 · gx 打開分帳 · i 編輯 · o 新增 · x 封存 · :w 儲存 · ? 快捷鍵'
+            }
+          />
         )}
       </div>
     </div>
@@ -3085,7 +3091,7 @@ function PartyLine({
                 tabIndex={-1}
                 aria-label={`打開和「${row.name}」的分帳`}
                 title={words('打開分帳（gx）')}
-                className="ml-auto flex shrink-0 items-center gap-0.5 pl-2 text-xs text-muted-foreground opacity-60 group-hover/row:opacity-100 hover:text-kraft"
+                className="ml-auto flex shrink-0 items-center gap-0.5 pl-2 text-xs text-muted-foreground opacity-60 group-hover/row:opacity-100 hover:text-kraft-ink"
                 onMouseDown={(e) => {
                   e.stopPropagation()
                   if (e.button === 0) onGo(col)
@@ -3216,7 +3222,7 @@ function PartyLine({
                   tabIndex={-1}
                   aria-label={`打開「${row.name}」的分帳`}
                   title={words('打開分帳（gx）')}
-                  className="ml-auto flex shrink-0 items-center gap-0.5 pl-2 text-xs text-muted-foreground opacity-60 group-hover/row:opacity-100 hover:text-kraft"
+                  className="ml-auto flex shrink-0 items-center gap-0.5 pl-2 text-xs text-muted-foreground opacity-60 group-hover/row:opacity-100 hover:text-kraft-ink"
                   onMouseDown={(e) => {
                     // The cursor goes to the line, where Ctrl-o comes back to.
                     e.stopPropagation()
@@ -3478,7 +3484,9 @@ function PartyLine({
         }
         className={cn(
           'flex items-center justify-center gap-1.5 font-mono text-xs',
-          problem || state === 'deleted' ? 'text-destructive' : 'text-kraft',
+          problem || state === 'deleted'
+            ? 'text-destructive'
+            : 'text-kraft-ink',
           ticked !== null && 'cursor-pointer',
         )}
         title={problem ? words(problem.message) : undefined}

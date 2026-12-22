@@ -1,6 +1,7 @@
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
+import { Hints } from '#/components/hints'
 import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
@@ -15,6 +16,7 @@ import { api } from '#/lib/api'
 import { apiErrorMessage, errorCodeMessage } from '#/lib/apiError'
 import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
+import { gridLayout } from '#/lib/grid-layout'
 import { companyShort } from '#/lib/invoices'
 import { movePane, windowDirection } from '#/lib/panes'
 import {
@@ -50,6 +52,7 @@ import { KeyHelp, payeeKeys, payeeStandard } from '../register/key-help'
 import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
 import type { Payee } from '#/lib/budget'
+import type { GridLayout } from '#/lib/grid-layout'
 import type { Key, Keymap } from '#/lib/keymap'
 import type { PayeeColumn, PayeeLine, PayeeRow } from '#/lib/payees'
 import type { PayeeFacts } from '#/lib/query'
@@ -86,32 +89,26 @@ const stretch: Partial<Record<PayeeColumn, number>> = {
   merge: 0.25,
 }
 
-interface Layout {
-  lefts: Record<PayeeColumn, number>
-  widths: Record<PayeeColumn, number>
-  template: string
-  width: number
+/** How narrow a column may get before the grid scrolls sideways. */
+const narrowest: Partial<Record<PayeeColumn, number>> = {
+  name: 140,
+  sellers: 140,
+  category: 140,
+  merge: 120,
+  count: 56,
 }
 
-/** Column positions for a grid `room` pixels wide (at least its minimum). */
-function layoutOf(room: number, gutter: number): Layout {
-  const least = payeeColumns.reduce((sum, c) => sum + widths[c], gutter)
-  const extra = Math.max(0, room - least)
-  const lefts = {} as Record<PayeeColumn, number>
-  const sized = {} as Record<PayeeColumn, number>
-  let x = gutter
-  for (const c of payeeColumns) {
-    sized[c] = widths[c] + Math.floor(extra * (stretch[c] ?? 0))
-    lefts[c] = x
-    x += sized[c]
-  }
-  return {
-    lefts,
-    widths: sized,
-    template: `${gutter}px ${payeeColumns.map((c) => `${sized[c]}px`).join(' ')}`,
-    width: x,
-  }
-}
+type Layout = GridLayout<PayeeColumn>
+
+const layoutOf = (room: number, gutter: number): Layout =>
+  gridLayout({
+    columns: payeeColumns,
+    widths,
+    narrowest,
+    stretch,
+    gutter,
+    room,
+  })
 
 type Mode = 'normal' | 'visual' | 'insert' | 'command'
 
@@ -1608,11 +1605,13 @@ export function PayeeGrid({
             {line.text}
           </span>
         ) : (
-          <span className="truncate text-muted-foreground">
-            {standard
-              ? '點「名稱」改名、「合併到」合併 · 右鍵更多動作 · 改完自動儲存'
-              : 'i 改名 · 合併到 填要併入的名稱 · dd 刪除 · za 發票公司 · / 篩選 · :w 儲存 · ? 快捷鍵'}
-          </span>
+          <Hints
+            text={
+              standard
+                ? '點「名稱」改名、「合併到」合併 · 右鍵更多動作 · 改完自動儲存'
+                : 'i 改名 · 合併到 填要併入的名稱 · dd 刪除 · za 發票公司 · / 篩選 · :w 儲存 · ? 快捷鍵'
+            }
+          />
         )}
       </div>
     </div>
@@ -1724,7 +1723,7 @@ function PayeeRowView({
           cell,
           c === 'count' && 'amount justify-end text-muted-foreground',
           (c === 'sellers' || c === 'category') && 'text-muted-foreground',
-          c === 'merge' && 'text-kraft',
+          c === 'merge' && 'text-kraft-ink',
           c === 'kind' && kindGuessed(l) && 'text-muted-foreground',
           bad,
         )}
@@ -1795,7 +1794,9 @@ function PayeeRowView({
         }
         className={cn(
           'flex items-center justify-center gap-1 font-mono text-xs',
-          problem || l.deleted || forgotten ? 'text-destructive' : 'text-kraft',
+          problem || l.deleted || forgotten
+            ? 'text-destructive'
+            : 'text-kraft-ink',
           ticked !== null && 'cursor-pointer',
         )}
         title={

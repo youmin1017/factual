@@ -90,14 +90,29 @@ function ContextMenuSubContent({
   )
 }
 
+/** How long after opening a release still belongs to the click that opened it. */
+const OPENING_MS = 300
+
 function ContextMenuContent({
   className,
   ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.Content>) {
+}: Omit<React.ComponentProps<typeof ContextMenuPrimitive.Content>, 'ref'>) {
+  const openedAt = React.useRef(0)
   return (
     <ContextMenuPrimitive.Portal>
       <ContextMenuPrimitive.Content
         data-slot="context-menu-content"
+        ref={(node) => {
+          if (node) openedAt.current = performance.now()
+        }}
+        // The menu opens as the button goes down, and Radix picks the item
+        // the button is let go on. A menu moved up to fit the window can
+        // open under the pointer, where a plain right click would pick an
+        // item before the menu is seen.
+        onPointerUpCapture={(e) => {
+          if (performance.now() - openedAt.current < OPENING_MS)
+            e.stopPropagation()
+        }}
         className={cn(
           'z-50 max-h-(--radix-context-menu-content-available-height) min-w-[8rem] origin-(--radix-context-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95',
           className,

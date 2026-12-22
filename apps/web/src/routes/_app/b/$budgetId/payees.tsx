@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useRef } from 'react'
-import { PageTitle } from '#/components/page-title'
+import { PageLoading } from '#/components/loading'
+import { PageHead } from '#/components/page-title'
 import { PayeeGrid } from '#/components/payees/payee-grid'
 import { PhonePayees } from '#/components/phone/phone-payees'
 import { FilterBar } from '#/components/register/filter-bar'
@@ -68,7 +69,7 @@ function DesktopPayees() {
     )
   }
   if (!payees.data || !categories.data) {
-    return <p className="text-sm text-muted-foreground">載入中…</p>
+    return <PageLoading />
   }
 
   const refs = categoryRefs(categories.data)
@@ -102,14 +103,12 @@ function DesktopPayees() {
 
   return (
     <div className="flex h-full flex-col gap-4">
-      <div className="border-b pb-4">
-        <PageTitle
-          title="收付款對象"
-          hint="在明細輸入新的名稱就會建立。同一家店有幾種寫法時，在「合併到」填要留下的名稱（或選取後 :merge），交易、排程和發票公司會一起移過去；沒有交易的可以 dd 刪除。發票公司是在發票頁的品牌欄學到的：那家公司以後的發票會猜這個名稱，za 展開後 dd 可以讓它不再對應。"
-        />
+      <PageHead
+        title="收付款對象"
+        hint="在明細輸入新的名稱就會建立。同一家店有幾種寫法時，在「合併到」填要留下的名稱（或選取後 :merge），交易、排程和發票公司會一起移過去；沒有交易的可以 dd 刪除。發票公司是在發票頁的品牌欄學到的：那家公司以後的發票會猜這個名稱，za 展開後 dd 可以讓它不再對應。"
+      >
         <FilterBar
           key={q}
-          className="mt-1.5 max-w-3xl"
           text={q}
           error={error}
           summary={null}
@@ -135,7 +134,7 @@ function DesktopPayees() {
           }
           inputRef={filterInput}
         />
-      </div>
+      </PageHead>
       <PayeeGrid
         budgetId={budget.id}
         payees={payees.data}

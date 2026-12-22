@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
-import { PageTitle } from '#/components/page-title'
+import { PageLoading } from '#/components/loading'
+import { PageHead } from '#/components/page-title'
 import { PhoneUsers } from '#/components/phone/phone-users'
 import { UserGrid } from '#/components/users/user-grid'
 import { loadUsers } from '#/components/users/users-data'
@@ -85,32 +86,30 @@ function DesktopUsers({ notice }: { notice: Message | null }) {
     )
   }
   if (!data.data) {
-    return <p className="text-sm text-muted-foreground">載入中…</p>
+    return <PageLoading />
   }
 
   return (
     <div className="flex h-full flex-col gap-4">
-      <div className="border-b pb-4">
-        <PageTitle
-          title={manage ? '使用者' : '我的帳號'}
-          hint={
-            standard ? (
-              <>
-                自己那一列可以直接改帳號（登入用）和顯示名稱；底下的「密碼」和「第三方帳號」點箭頭展開，改完就自動儲存。
-                {manage &&
-                  ' 只有收到邀請連結（工具列的「邀請新的使用者」）或預先核准 email（右鍵）的人能註冊；連結用過一次或 7 天後失效。忘記密碼的人：在他那一列按右鍵，產生重設密碼的連結。取消「啟用」的人會被登出、不能再登入。'}
-              </>
-            ) : (
-              <>
-                自己那一列可以直接改帳號（登入用）和顯示名稱；底下的「密碼」和「第三方帳號」按
-                za 展開，改好按 :w 儲存。
-                {manage &&
-                  ' 只有收到邀請連結（o）或預先核准 email（:approve）的人能註冊；連結用過一次或 7 天後失效。忘記密碼的人：游標移到他那一列打 :reset。停用（x）的人會被登出、不能再登入。'}
-              </>
-            )
-          }
-        />
-      </div>
+      <PageHead
+        title={manage ? '使用者' : '我的帳號'}
+        hint={
+          standard ? (
+            <>
+              自己那一列可以直接改帳號（登入用）和顯示名稱；底下的「密碼」和「第三方帳號」點箭頭展開，改完就自動儲存。
+              {manage &&
+                ' 只有收到邀請連結（工具列的「邀請新的使用者」）或預先核准 email（右鍵）的人能註冊；連結用過一次或 7 天後失效。忘記密碼的人：在他那一列按右鍵，產生重設密碼的連結。取消「啟用」的人會被登出、不能再登入。'}
+            </>
+          ) : (
+            <>
+              自己那一列可以直接改帳號（登入用）和顯示名稱；底下的「密碼」和「第三方帳號」按
+              za 展開，改好按 :w 儲存。
+              {manage &&
+                ' 只有收到邀請連結（o）或預先核准 email（:approve）的人能註冊；連結用過一次或 7 天後失效。忘記密碼的人：游標移到他那一列打 :reset。停用（x）的人會被登出、不能再登入。'}
+            </>
+          )
+        }
+      />
       <UserGrid
         me={user.id}
         manage={manage}

@@ -16,8 +16,8 @@ export const statementStates: Record<
   Statement['state'],
   { label: string; tone: string }
 > = {
-  due: { label: '待繳', tone: 'text-kraft' },
-  partial: { label: '部分繳款', tone: 'text-kraft' },
+  due: { label: '待繳', tone: 'text-kraft-ink' },
+  partial: { label: '部分繳款', tone: 'text-kraft-ink' },
   paid: { label: '已繳清', tone: 'text-positive' },
   overdue: { label: '逾期', tone: 'text-destructive' },
   settled: { label: '已併入下期', tone: 'text-muted-foreground' },

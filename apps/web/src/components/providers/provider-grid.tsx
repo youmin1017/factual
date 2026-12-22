@@ -8,6 +8,7 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
 import { ConfirmDialog } from '#/components/dialogs'
+import { Hints } from '#/components/hints'
 import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
@@ -25,6 +26,7 @@ import { api } from '#/lib/api'
 import { errorCodeMessage } from '#/lib/apiError'
 import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
+import { gridLayout } from '#/lib/grid-layout'
 import {
   draftRows,
   dropScope,
@@ -65,6 +67,7 @@ import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, providerKeys, providerStandard } from '../register/key-help'
 import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
+import type { GridLayout } from '#/lib/grid-layout'
 import type { Key, Keymap } from '#/lib/keymap'
 import type {
   Provider,
@@ -99,31 +102,26 @@ const widths: Record<ProviderColumn, number> = {
 // The icon column takes the room left, keeping 名稱, 類型 and ID together.
 const stretch: Partial<Record<ProviderColumn, number>> = { icon: 1 }
 
-interface Layout {
-  lefts: Record<ProviderColumn, number>
-  widths: Record<ProviderColumn, number>
-  template: string
-  width: number
+/** How narrow a column may get before the grid scrolls sideways. */
+const narrowest: Partial<Record<ProviderColumn, number>> = {
+  kind: 100,
+  name: 140,
+  code: 100,
+  icon: 120,
+  trust: 84,
 }
 
-function layoutOf(room: number, gutter: number): Layout {
-  const least = providerColumns.reduce((sum, c) => sum + widths[c], gutter)
-  const extra = Math.max(0, room - least)
-  const lefts = {} as Record<ProviderColumn, number>
-  const sized = {} as Record<ProviderColumn, number>
-  let x = gutter
-  for (const c of providerColumns) {
-    sized[c] = widths[c] + Math.floor(extra * (stretch[c] ?? 0))
-    lefts[c] = x
-    x += sized[c]
-  }
-  return {
-    lefts,
-    widths: sized,
-    template: `${gutter}px ${providerColumns.map((c) => `${sized[c]}px`).join(' ')}`,
-    width: x,
-  }
-}
+type Layout = GridLayout<ProviderColumn>
+
+const layoutOf = (room: number, gutter: number): Layout =>
+  gridLayout({
+    columns: providerColumns,
+    widths,
+    narrowest,
+    stretch,
+    gutter,
+    room,
+  })
 
 /** Where a setting's label and value sit on its line, past the gutter. */
 const SETTING_INDENT = 24
@@ -2439,13 +2437,15 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
             {line.text}
           </span>
         ) : (
-          <span className="truncate text-muted-foreground">
-            {selection
-              ? `已選 ${selection.to - selection.from + 1} 個 · d 刪除 · x 啟用/停用 · Alt-j/k 搬 · Esc 取消`
-              : standard
-                ? '點格子編輯 · 點箭頭展開 Client ID 等設定 · 點「啟用」啟用或停用 · Alt-↑↓ 調順序 · 右鍵更多動作 · : 指令 · 改完自動儲存'
-                : 'hjkl 移動 · o 新增 · i 編輯 · za 展開 Client ID 等設定 · x 啟用/停用 · Alt-j/k 順序 · :w 儲存 · ? 快捷鍵'}
-          </span>
+          <Hints
+            text={
+              selection
+                ? `已選 ${selection.to - selection.from + 1} 個 · d 刪除 · x 啟用/停用 · Alt-j/k 搬 · Esc 取消`
+                : standard
+                  ? '點格子編輯 · 點箭頭展開 Client ID 等設定 · 點「啟用」啟用或停用 · Alt-↑↓ 調順序 · 右鍵更多動作 · : 指令 · 改完自動儲存'
+                  : 'hjkl 移動 · o 新增 · i 編輯 · za 展開 Client ID 等設定 · x 啟用/停用 · Alt-j/k 順序 · :w 儲存 · ? 快捷鍵'
+            }
+          />
         )}
       </div>
     </div>
@@ -2526,7 +2526,9 @@ function ProviderLine({
             </button>
             <span className="truncate">{row.name}</span>
             {row.secret && (
-              <span className="ml-2 shrink-0 text-xs text-kraft">新密鑰</span>
+              <span className="ml-2 shrink-0 text-xs text-kraft-ink">
+                新密鑰
+              </span>
             )}
           </span>
         )
@@ -2619,7 +2621,9 @@ function ProviderLine({
         }
         className={cn(
           'flex items-center justify-center gap-1.5 font-mono text-xs',
-          problem || state === 'deleted' ? 'text-destructive' : 'text-kraft',
+          problem || state === 'deleted'
+            ? 'text-destructive'
+            : 'text-kraft-ink',
           ticked !== null && 'cursor-pointer',
         )}
         title={

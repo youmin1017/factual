@@ -9,6 +9,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
+import { Hints } from '#/components/hints'
 import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
@@ -23,6 +24,7 @@ import { api } from '#/lib/api'
 import { apiErrorMessage, errorCodeMessage } from '#/lib/apiError'
 import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
+import { gridLayout } from '#/lib/grid-layout'
 import {
   NEW,
   accept,
@@ -85,6 +87,7 @@ import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, invoiceKeys, invoiceStandard } from '../register/key-help'
 import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
+import type { GridLayout } from '#/lib/grid-layout'
 import type {
   InvoiceCarrier,
   InvoiceColumn,
@@ -132,31 +135,30 @@ const stretch: Partial<Record<InvoiceColumn, number>> = {
   category: 0.2,
 }
 
-interface Layout {
-  lefts: Record<InvoiceColumn, number>
-  widths: Record<InvoiceColumn, number>
-  template: string
-  width: number
+/** How narrow a column may get before the grid scrolls sideways. */
+const narrowest: Partial<Record<InvoiceColumn, number>> = {
+  brand: 116,
+  items: 80,
+  carrier: 72,
+  status: 72,
+  transaction: 112,
+  account: 84,
+  category: 96,
+  split: 60,
+  itemsNote: 76,
 }
 
-function layoutOf(room: number, gutter: number): Layout {
-  const least = invoiceColumns.reduce((sum, c) => sum + widths[c], gutter)
-  const extra = Math.max(0, room - least)
-  const lefts = {} as Record<InvoiceColumn, number>
-  const sized = {} as Record<InvoiceColumn, number>
-  let x = gutter
-  for (const c of invoiceColumns) {
-    sized[c] = widths[c] + Math.floor(extra * (stretch[c] ?? 0))
-    lefts[c] = x
-    x += sized[c]
-  }
-  return {
-    lefts,
-    widths: sized,
-    template: `${gutter}px ${invoiceColumns.map((c) => `${sized[c]}px`).join(' ')}`,
-    width: x,
-  }
-}
+type Layout = GridLayout<InvoiceColumn>
+
+const layoutOf = (room: number, gutter: number): Layout =>
+  gridLayout({
+    columns: invoiceColumns,
+    widths,
+    narrowest,
+    stretch,
+    gutter,
+    room,
+  })
 
 type Mode = 'normal' | 'visual' | 'insert' | 'command'
 
@@ -223,7 +225,7 @@ const toneClass = {
   done: 'text-positive',
   todo: 'text-foreground',
   muted: 'text-muted-foreground',
-  change: 'text-kraft',
+  change: 'text-kraft-ink',
 }
 
 export function InvoiceGrid({
@@ -1699,7 +1701,7 @@ export function InvoiceGrid({
                       key={c}
                       role="columnheader"
                       className={cn(
-                        'flex items-center px-2',
+                        'flex items-center px-2 whitespace-nowrap',
                         c === 'amount' && 'justify-end',
                       )}
                     >
@@ -1868,23 +1870,25 @@ export function InvoiceGrid({
             {line.text}
           </span>
         ) : (
-          <span className="truncate text-muted-foreground">
-            {selection
-              ? `已選 ${selection.to - selection.from + 1} 張 · A 採用 · x 不記錄 · d 拿回 · ? 快捷鍵`
-              : [
-                  current
-                    ? `${current.base.number} ${current.base.sellerName}`
-                    : '',
-                  match
-                    ? `篩選出 ${visible.length} 張（另有 ${hidden} 張）`
-                    : '',
-                  standard
-                    ? '點「交易」選交易 · 點「品牌」改品牌 · 右鍵更多動作 · 改完自動儲存'
-                    : 'A 採用 · Enter 選交易 · x 不記錄 · dd 拿回 · gx 開啟交易 · [ ] 換期 · :w 儲存 · ? 快捷鍵',
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-          </span>
+          <Hints
+            text={
+              selection
+                ? `已選 ${selection.to - selection.from + 1} 張 · A 採用 · x 不記錄 · d 拿回 · ? 快捷鍵`
+                : [
+                    current
+                      ? `${current.base.number} ${current.base.sellerName}`
+                      : '',
+                    match
+                      ? `篩選出 ${visible.length} 張（另有 ${hidden} 張）`
+                      : '',
+                    standard
+                      ? '點「交易」選交易 · 點「品牌」改品牌 · 右鍵更多動作 · 改完自動儲存'
+                      : 'A 採用 · Enter 選交易 · x 不記錄 · dd 拿回 · gx 開啟交易 · [ ] 換期 · :w 儲存 · ? 快捷鍵',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+            }
+          />
         )}
       </div>
     </div>
@@ -1970,7 +1974,7 @@ function InvoiceRow({
         }
         className={cn(
           'flex items-center justify-center gap-1.5 font-mono text-xs',
-          problem ? 'text-destructive' : 'text-kraft',
+          problem ? 'text-destructive' : 'text-kraft-ink',
           ticked !== null && 'cursor-pointer',
         )}
         title={problem}
@@ -2016,7 +2020,7 @@ function InvoiceRow({
               >
                 <span className="truncate">{brand}</span>
                 {company && (
-                  <span className="truncate text-xs text-muted-foreground">
+                  <span className="min-w-0 shrink-[999] truncate text-xs text-muted-foreground">
                     {company}
                   </span>
                 )}
@@ -2068,7 +2072,7 @@ function InvoiceRow({
               >
                 {inv.prize > 0 && (
                   <TrophyIcon
-                    className="size-3.5 shrink-0 text-kraft"
+                    className="size-3.5 shrink-0 text-kraft-ink"
                     aria-label="中獎"
                   />
                 )}

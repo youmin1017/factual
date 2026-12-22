@@ -1,8 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
-import { ArrowLeftIcon } from 'lucide-react'
 import { ExpenseGrid } from '#/components/friends/expense-grid'
-import { PageTitle } from '#/components/page-title'
+import { PageLoading } from '#/components/loading'
+import { PageHead } from '#/components/page-title'
 import { PhoneGroup } from '#/components/phone/phone-expenses'
 import { useIsMobile } from '#/hooks/use-mobile'
 import { apiErrorMessage } from '#/lib/apiError'
@@ -78,7 +78,7 @@ function DesktopGroupPage() {
     )
   }
   if (!expenses.data || !budget || !accounts.data || !categories.data) {
-    return <p className="text-sm text-muted-foreground">載入中…</p>
+    return <PageLoading />
   }
 
   const { group } = expenses.data
@@ -134,54 +134,41 @@ function DesktopGroupPage() {
 
   return (
     <div className="flex h-full flex-col gap-4">
-      <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-2 border-b pb-4">
-        <div className="min-w-0">
-          <Link
-            to="/friends"
-            className="mb-1 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-          >
-            <ArrowLeftIcon className="size-3.5" />
-            分帳
-          </Link>
-          <PageTitle
-            title={
-              <>
-                {group.name}
-                {group.archived && (
-                  <span className="ml-3 align-middle text-sm font-normal text-muted-foreground">
-                    已封存
-                  </span>
-                )}
-                {invited && (
-                  <span className="ml-3 align-middle text-sm font-normal text-muted-foreground">
-                    邀請中
-                  </span>
-                )}
-              </>
-            }
-            hint={
-              invited ? (
-                <>
-                  {group.name}
-                  的成員邀請你加入，這些是已經記了你的分帳，只能看。回分帳頁在邀請那一行選帳本，:accept
-                  接受，這些分帳會逐筆記進那個帳本等你確認；dd
-                  拒絕，分帳裡的你改成沒有帳號的成員。
-                </>
-              ) : (
-                <>
-                  我的份記進「{budget.name}
-                  」的類別，群組往來帳戶記著群組欠我（或我欠群組）多少。每筆的箭頭
-                  {standard ? '' : '（za）'}
-                  展開每個人付了多少、分攤多少、還欠多少（在那裡填已還）。名稱、成員和封存在分帳頁修改。
-                </>
-              )
-            }
-          />
-          <p className="text-sm text-muted-foreground">
-            {people.members.map((m) => m.name).join('、')}
-          </p>
-        </div>
-      </div>
+      <PageHead
+        parent={{ label: '分帳', to: '/friends' }}
+        title={
+          <>
+            {group.name}
+            {group.archived && (
+              <span className="ml-3 align-middle text-sm font-normal text-muted-foreground">
+                已封存
+              </span>
+            )}
+            {invited && (
+              <span className="ml-3 align-middle text-sm font-normal text-muted-foreground">
+                邀請中
+              </span>
+            )}
+          </>
+        }
+        hint={
+          invited ? (
+            <>
+              {group.name}
+              的成員邀請你加入，這些是已經記了你的分帳，只能看。回分帳頁在邀請那一行選帳本，:accept
+              接受，這些分帳會逐筆記進那個帳本等你確認；dd
+              拒絕，分帳裡的你改成沒有帳號的成員。
+            </>
+          ) : (
+            <>
+              我的份記進「{budget.name}
+              」的類別，群組往來帳戶記著群組欠我（或我欠群組）多少。每筆的箭頭
+              {standard ? '' : '（za）'}
+              展開每個人付了多少、分攤多少、還欠多少（在那裡填已還）。名稱、成員和封存在分帳頁修改。
+            </>
+          )
+        }
+      />
       <ExpenseGrid
         // A new member list or archiving starts the grid over on the
         // reloaded group (its drafts are kept).

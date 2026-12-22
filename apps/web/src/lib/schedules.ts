@@ -766,3 +766,33 @@ export function schedulesFromCells(
   })
   return { rows, problems }
 }
+
+/**
+ * What the occurrences still to come take out of the budget and bring in,
+ * each a positive sum, and how many they are. A transfer with no category
+ * only moves money (a card's payment) and is left out; one with a category
+ * leaves its envelope (to an account outside the budget) and counts, as do
+ * the parts with one of a payment of several lines (a loan's).
+ */
+export function comingTotals(
+  occurrences: Array<
+    Pick<
+      Schemas['Occurrence'],
+      'amount' | 'transferAccountId' | 'categoryId' | 'entries'
+    >
+  >,
+): { count: number; out: number; in: number } {
+  const totals = { count: 0, out: 0, in: 0 }
+  for (const o of occurrences) {
+    let amount = o.amount
+    if (o.transferAccountId && !o.categoryId) {
+      const parts = (o.entries ?? []).filter((e) => e.categoryId)
+      if (parts.length === 0) continue
+      amount = parts.reduce((sum, e) => sum + e.amount, 0)
+    }
+    totals.count++
+    if (amount < 0) totals.out -= amount
+    else totals.in += amount
+  }
+  return totals
+}

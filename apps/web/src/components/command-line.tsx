@@ -86,7 +86,7 @@ export function CommandLine({
               }}
             >
               <span className="shrink-0 font-mono">
-                <span className="text-kraft">:</span>
+                <span className="text-kraft-ink">:</span>
                 {c.name}
                 {c.args && (
                   <span className="text-muted-foreground"> {c.args}</span>
@@ -100,7 +100,7 @@ export function CommandLine({
         </ul>
       )}
       <label className="flex w-full items-center">
-        <span className="text-kraft">{prompt}</span>
+        <span className="text-kraft-ink">{prompt}</span>
         <input
           ref={inputRef}
           autoFocus

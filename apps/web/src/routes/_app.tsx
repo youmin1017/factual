@@ -9,24 +9,34 @@ import {
   useRouter,
 } from '@tanstack/react-router'
 import {
+  CalendarClockIcon,
+  CalendarOffIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   ChevronsUpDownIcon,
+  CircleUserIcon,
+  FingerprintIcon,
+  KeyboardIcon,
   LogOutIcon,
+  PiggyBankIcon,
+  PlugIcon,
   PlusIcon,
+  ReceiptTextIcon,
   SettingsIcon,
+  StoreIcon,
+  TargetIcon,
   UserIcon,
   UsersIcon,
 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { Logo } from '#/components/logo'
 import { NotificationBell } from '#/components/notifications'
 import { PhoneFrame } from '#/components/phone/frame'
 import { sayNews } from '#/components/phone/toast'
-import { Statusline } from '#/components/statusline'
+import { Statusline, usePlace } from '#/components/statusline'
 import { ThemeMenuItems } from '#/components/theme'
 import {
   DropdownMenu,
@@ -100,7 +110,7 @@ function AppLayout() {
   useSplittingEvents((text) => (phone ? sayNews(text) : toast(text)))
   const budgets = useQuery(budgetsQueryOptions).data ?? []
   // The budget in the URL, or the one the wordmark leads to.
-  const { budgetId } = useParams({ strict: false })
+  const { budgetId, groupId } = useParams({ strict: false })
   // The register takes the whole page and scrolls inside itself.
   const matches = useMatches()
   const wide = matches.some((m) => m.staticData.wide)
@@ -114,6 +124,14 @@ function AppLayout() {
   const onSidebarKeyDown = useListKeys(keymap, 'sidebar')
   // Settings have their own sidebar, apart from the ledger's.
   const inSettings = matches.some((m) => m.staticData.section === '設定')
+  // The tab and the browser's history say which page it is.
+  const place = usePlace(user, budget)
+  const title = [place.page, place.section, 'Factual']
+    .filter(Boolean)
+    .join(' · ')
+  useEffect(() => {
+    document.title = title
+  }, [title])
 
   if (phone) {
     // Keyed by the grouping too, so every amount is drawn again.
@@ -123,7 +141,12 @@ function AppLayout() {
   return (
     // Keyed by the grouping so every amount, the sidebar's too, is drawn
     // again when it changes.
-    <SidebarProvider key={grouping} className="h-dvh min-h-0 flex-col">
+    <SidebarProvider
+      key={grouping}
+      // On a small window the lines need the room more, until it is opened.
+      defaultOpen={window.innerWidth >= ROOM_FOR_SIDEBAR}
+      className="h-dvh min-h-0 flex-col"
+    >
       <TopBar
         user={user}
         budgets={budgets}
@@ -151,6 +174,7 @@ function AppLayout() {
                           <NavItem
                             to="/b/$budgetId"
                             params={{ budgetId: budget.id }}
+                            icon={<PiggyBankIcon />}
                             exact
                           >
                             預算
@@ -158,31 +182,44 @@ function AppLayout() {
                           <NavItem
                             to="/b/$budgetId/schedules"
                             params={{ budgetId: budget.id }}
+                            icon={<CalendarClockIcon />}
                           >
                             排程
                           </NavItem>
                           <NavItem
                             to="/b/$budgetId/goals"
                             params={{ budgetId: budget.id }}
+                            icon={<TargetIcon />}
                           >
                             目標
                           </NavItem>
-                          <NavItem to="/friends">分帳</NavItem>
+                          <NavItem
+                            to="/friends"
+                            icon={<UsersIcon />}
+                            // A group's page is under 分帳 too.
+                            active={!!groupId}
+                          >
+                            分帳
+                          </NavItem>
                           <NavItem
                             to="/b/$budgetId/payees"
                             params={{ budgetId: budget.id }}
+                            icon={<StoreIcon />}
                           >
                             收付款對象
                           </NavItem>
                           <NavItem
                             to="/b/$budgetId/invoices"
                             params={{ budgetId: budget.id }}
+                            icon={<ReceiptTextIcon />}
                           >
                             發票
                           </NavItem>
                         </>
                       ) : (
-                        <NavItem to="/setup">建立帳本</NavItem>
+                        <NavItem to="/setup" icon={<PlusIcon />}>
+                          建立帳本
+                        </NavItem>
                       )}
                     </SidebarMenu>
                   </SidebarGroup>
@@ -205,13 +242,14 @@ function AppLayout() {
         >
           <div
             className={
-              wide
-                ? 'h-full w-full px-4 py-5 md:px-8'
-                : cn(
-                    'w-full px-6 py-8 md:px-10',
-                    // Settings put a description beside each setting.
-                    inSettings ? 'max-w-6xl' : 'max-w-4xl',
-                  )
+              // Titles are at the same place on every page.
+              cn(
+                'w-full px-4 pt-5 md:px-8',
+                wide
+                  ? 'h-full pb-2'
+                  : // Settings put a description beside each setting.
+                    cn('pb-10', inSettings ? 'max-w-5xl' : 'max-w-4xl'),
+              )
             }
           >
             <Outlet />
@@ -219,26 +257,34 @@ function AppLayout() {
         </SidebarInset>
       </div>
 
-      <Statusline username={user.username} />
+      <Statusline place={place} />
     </SidebarProvider>
   )
 }
 
-// The kraft bar marks the current place, like a cursor in the margin; the
-// keyboard focus is a kraft tint, as the selection in the register is. The
-// router sets data-status="active" on the current link.
+/** The window's width from which the sidebar starts open. */
+const ROOM_FOR_SIDEBAR = 1120
+
+// The kraft bar marks the current place, like a cursor in the margin, on a
+// tint of its own; the keyboard focus is a kraft tint, as the selection in
+// the register is. The router sets data-status="active" on the current link.
 const navLinkClass =
-  'rounded-md border-l-2 border-transparent text-muted-foreground focus-visible:bg-kraft/20 focus-visible:text-foreground focus-visible:ring-0 data-[status=active]:rounded-l-none data-[status=active]:border-kraft data-[status=active]:font-medium data-[status=active]:text-foreground'
+  'rounded-md border-l-2 border-transparent text-muted-foreground focus-visible:bg-kraft/20 focus-visible:text-foreground focus-visible:ring-0 data-[status=active]:rounded-l-none data-[status=active]:border-kraft data-[status=active]:bg-sidebar-accent data-[status=active]:font-medium data-[status=active]:text-foreground data-[status=active]:focus-visible:bg-kraft/20'
 
 /** A page in the sidebar's menu. */
 function NavItem({
   to,
   params,
   exact = false,
+  icon,
+  active = false,
   children,
 }: {
   to: LinkProps['to']
   params?: LinkProps['params']
+  icon: React.ReactNode
+  /** Also the current place when the address is not under `to`. */
+  active?: boolean
   /** Active only on this page itself, not the pages under it. */
   exact?: boolean
   children: React.ReactNode
@@ -252,8 +298,10 @@ function NavItem({
           activeOptions={
             exact ? { exact: true, includeSearch: false } : undefined
           }
+          {...(active && { 'data-status': 'active' })}
         >
-          {children}
+          {icon}
+          <span>{children}</span>
         </Link>
       </SidebarMenuButton>
     </SidebarMenuItem>
@@ -319,14 +367,28 @@ function AccountsNav({ budget }: { budget: Budget }) {
 
   return (
     <SidebarGroup aria-label="帳戶">
-      <SidebarGroupLabel>帳戶</SidebarGroupLabel>
-      <SidebarMenu>
-        <AccountItem
-          budget={budget}
-          accountId="all"
-          label="所有帳戶"
-          balance={total(open)}
-        />
+      <SidebarGroupLabel className="justify-between pr-0">
+        帳戶
+        <Link
+          to="/b/$budgetId/accounts"
+          params={{ budgetId: budget.id }}
+          activeOptions={{ exact: true }}
+          title="新增、改名、排序和關閉帳戶"
+          className="flex h-6 items-center gap-1 rounded-md px-2 text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:bg-kraft/20 focus-visible:text-foreground data-[status=active]:bg-sidebar-accent data-[status=active]:text-foreground"
+        >
+          <SettingsIcon className="size-3.5!" />
+          管理
+        </Link>
+      </SidebarGroupLabel>
+      <SidebarMenu className="gap-0.5">
+        {data && (
+          <AccountItem
+            budget={budget}
+            accountId="all"
+            label="所有帳戶"
+            balance={total(open)}
+          />
+        )}
         {groups.map((g) => (
           <SidebarMenuItem key={g.id}>
             <AccountButton
@@ -335,7 +397,7 @@ function AccountsNav({ budget }: { budget: Budget }) {
               label={g.label}
               balance={total(g.accounts)}
             />
-            <SidebarMenuSub className="border-l-0">
+            <SidebarMenuSub className={subMenuClass}>
               {g.own.map((a) => (
                 <AccountSubItem
                   key={a.id}
@@ -373,7 +435,7 @@ function AccountsNav({ budget }: { budget: Budget }) {
                     </button>
                   </SidebarMenuSubButton>
                   {sharedOpen && (
-                    <SidebarMenuSub className="mr-0 border-l-0 pr-0">
+                    <SidebarMenuSub className={subMenuClass}>
                       {g.shared.map((a) => (
                         <AccountSubItem
                           key={a.id}
@@ -398,29 +460,23 @@ function AccountsNav({ budget }: { budget: Budget }) {
             </SidebarMenuSub>
           </SidebarMenuItem>
         ))}
-        <SidebarMenuItem>
-          <SidebarMenuButton asChild size="sm" className={navLinkClass}>
-            <Link
-              to="/b/$budgetId/accounts"
-              params={{ budgetId: budget.id }}
-              activeOptions={{ exact: true }}
-            >
-              <SettingsIcon />
-              <span>管理帳戶</span>
-            </Link>
-          </SidebarMenuButton>
-        </SidebarMenuItem>
       </SidebarMenu>
     </SidebarGroup>
   )
 }
 
 /**
+ * Accounts under their group: indented on the left only, so every balance of
+ * the sidebar ends on one line.
+ */
+const subMenuClass = 'mr-0 gap-0 border-l-0 pr-0'
+
+/**
  * The budget page's tree lines (ADR-197) in CSS: a stroke down the left of
  * each account, stopping at the last one's middle, with a branch to it.
  */
 const treeItemClass =
-  'before:pointer-events-none before:absolute before:top-0 before:-bottom-1 first:before:-top-0.5 before:-left-2.5 before:w-px before:bg-muted-foreground/40 last:before:bottom-auto last:before:h-[calc(0.875rem+1px)] first:last:before:h-[calc(1rem+1px)] after:pointer-events-none after:absolute after:top-3.5 after:-left-2.5 after:h-px after:w-2 after:bg-muted-foreground/40'
+  'before:pointer-events-none before:absolute before:top-0 before:bottom-0 first:before:-top-0.5 before:-left-2.5 before:w-px before:bg-muted-foreground/40 last:before:bottom-auto last:before:h-[calc(0.875rem+1px)] first:last:before:h-[calc(1rem+1px)] after:pointer-events-none after:absolute after:top-3.5 after:-left-2.5 after:h-px after:w-2 after:bg-muted-foreground/40'
 
 /** Whether 分帳往來 is open in the sidebar; kept per browser. */
 const SHARED_OPEN_KEY = 'factual:sidebar:shared-open'
@@ -462,19 +518,21 @@ function AccountLabel({
   review?: number
 }) {
   return (
-    <span className="flex min-w-0 flex-1 items-baseline justify-between gap-3">
+    <span className="flex min-w-0 flex-1 items-center justify-between gap-3">
       <span className="flex min-w-0 items-center gap-1.5">
         {icon && (
-          <span className="shrink-0 self-center text-muted-foreground [&>svg]:size-3.5">
+          <span className="shrink-0 text-muted-foreground [&>svg]:size-3.5">
             {icon}
           </span>
         )}
-        <span className="truncate">{label}</span>
+        <span className="truncate" title={label}>
+          {label}
+        </span>
         {review > 0 && (
           <span
             title={`${review} 筆交易待確認`}
             aria-label={`${review} 筆待確認`}
-            className="shrink-0 rounded-full bg-kraft/20 px-1.5 font-mono text-[0.65rem] leading-4 text-kraft"
+            className="shrink-0 rounded-full bg-kraft/20 px-1.5 font-mono text-[0.65rem] leading-4 text-kraft-ink"
           >
             {review}
           </span>
@@ -662,7 +720,7 @@ function UserMenu({ user }: { user: CurrentUser }) {
       >
         <span
           aria-hidden
-          className="flex size-7 items-center justify-center rounded-full bg-kraft/20 text-sm font-medium text-kraft"
+          className="flex size-7 items-center justify-center rounded-full bg-kraft/20 text-sm font-medium text-kraft-ink"
         >
           {initialOf(user)}
         </span>
@@ -747,22 +805,40 @@ function SettingsNav({
       <SidebarGroup>
         <SidebarGroupLabel>個人</SidebarGroupLabel>
         <SidebarMenu>
-          {!manage && <NavItem to="/settings/users">我的帳號</NavItem>}
-          <NavItem to="/settings/editor">編輯器</NavItem>
-          <NavItem to="/settings/connector">MCP</NavItem>
-          <NavItem to="/settings/invoices">發票</NavItem>
+          {!manage && (
+            <NavItem to="/settings/users" icon={<CircleUserIcon />}>
+              我的帳號
+            </NavItem>
+          )}
+          <NavItem to="/settings/editor" icon={<KeyboardIcon />}>
+            編輯器
+          </NavItem>
+          <NavItem to="/settings/connector" icon={<PlugIcon />}>
+            MCP
+          </NavItem>
+          <NavItem to="/settings/invoices" icon={<ReceiptTextIcon />}>
+            發票
+          </NavItem>
         </SidebarMenu>
       </SidebarGroup>
       {admin && (
         <SidebarGroup>
           <SidebarGroupLabel>管理</SidebarGroupLabel>
           <SidebarMenu>
-            {manage && <NavItem to="/settings/users">使用者</NavItem>}
+            {manage && (
+              <NavItem to="/settings/users" icon={<UsersIcon />}>
+                使用者
+              </NavItem>
+            )}
             {can(user, 'manage_providers') && (
-              <NavItem to="/settings/oidc-providers">第三方登入</NavItem>
+              <NavItem to="/settings/oidc-providers" icon={<FingerprintIcon />}>
+                第三方登入
+              </NavItem>
             )}
             {can(user, 'manage_holidays') && (
-              <NavItem to="/settings/holidays">國定假日</NavItem>
+              <NavItem to="/settings/holidays" icon={<CalendarOffIcon />}>
+                國定假日
+              </NavItem>
             )}
           </SidebarMenu>
         </SidebarGroup>

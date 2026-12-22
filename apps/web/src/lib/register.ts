@@ -569,6 +569,17 @@ export function bufferRows(
   ]
 }
 
+/**
+ * Where a register opens: on the latest row that is not 預定, which are
+ * above it and may fill the view (ADR-237); unsaved new rows come first.
+ */
+export function openingRow(rows: Array<Pick<Row, 'planned'>>): number {
+  return Math.max(
+    0,
+    rows.findIndex((r) => !r.planned),
+  )
+}
+
 /** What :w sends for a row: a 預定 row posts its occurrence. */
 export function saveInput(row: Row, ctx: Context): TransactionInput {
   const input = toInput(row, ctx)

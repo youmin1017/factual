@@ -107,7 +107,7 @@ function HolidaysPage() {
   const datasetUrl = sources.data?.datasetUrl ?? DATASET_PAGE
 
   return (
-    <div className="space-y-6">
+    <div>
       <PageHeader title="國定假日" />
 
       <Section
@@ -173,7 +173,7 @@ function HolidaysPage() {
                         status === 'current'
                           ? 'text-positive'
                           : status === 'replaced'
-                            ? 'text-kraft'
+                            ? 'text-kraft-ink'
                             : 'text-muted-foreground',
                       )}
                     >

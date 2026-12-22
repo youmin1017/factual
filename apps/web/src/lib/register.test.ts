@@ -23,6 +23,7 @@ import {
   normalizeInvoice,
   openedDate,
   openedOn,
+  openingRow,
   orderOnly,
   parseDate,
   parseTsv,
@@ -1133,6 +1134,15 @@ assert.equal(fullDate('2027-01-07'), '2027/01/07')
     '2026-12-15',
     'nothing yet',
   )
+}
+
+// A register opens on the latest posted row, below the 預定 ones.
+{
+  const due = { scheduleId: 's', occurrence: '2026-12-29', estimate: false }
+  assert.equal(openingRow([{ planned: due }, { planned: due }, {}, {}]), 2)
+  assert.equal(openingRow([{}, { planned: due }, {}]), 0)
+  assert.equal(openingRow([{ planned: due }]), 0)
+  assert.equal(openingRow([]), 0)
 }
 
 console.log('register: ok')

@@ -5,6 +5,7 @@ import {
   envelopeStateLabels,
 } from '#/lib/budget-month'
 import { formatAmount } from '#/lib/money'
+import { cn } from '#/lib/utils'
 import type { BudgetLine, EnvelopeState } from '#/lib/budget-month'
 
 /**
@@ -59,18 +60,16 @@ export function EnvelopeBalance({
  */
 export function StateTally({
   counts,
-  month,
+  className,
 }: {
   counts: Record<EnvelopeState, number>
-  /** The month counted (`本月`, `2027 年 1 月`). */
-  month: string
+  className?: string
 }) {
   const states = Object.keys(envelopeStateLabels) as Array<
     Exclude<EnvelopeState, 'empty'>
   >
   return (
-    <p className="flex flex-wrap items-center gap-x-3">
-      <span>{month}的預算</span>
+    <p className={cn('flex flex-wrap items-center gap-x-4', className)}>
       {states.map((s) => (
         <span
           key={s}

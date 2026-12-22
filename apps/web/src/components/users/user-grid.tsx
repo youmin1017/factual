@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
+import { Hints } from '#/components/hints'
 import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
@@ -22,6 +23,7 @@ import { errorCodeMessage } from '#/lib/apiError'
 import { oidcLinkUrl } from '#/lib/auth'
 import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
+import { gridLayout } from '#/lib/grid-layout'
 import { movePane, windowDirection } from '#/lib/panes'
 import { useStandardMode } from '#/lib/preferences'
 import { rankCell } from '#/lib/register'
@@ -65,6 +67,7 @@ import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, userKeys, userStandard } from '../register/key-help'
 import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
+import type { GridLayout } from '#/lib/grid-layout'
 import type { Key, Keymap } from '#/lib/keymap'
 import type {
   AccountLine,
@@ -108,31 +111,26 @@ const stretch: Partial<Record<UserColumn, number>> = { detail: 1 }
 const OWN_INDENT = 20
 const OWN_LABEL = 120
 
-interface Layout {
-  lefts: Record<UserColumn, number>
-  widths: Record<UserColumn, number>
-  template: string
-  width: number
+/** How narrow a column may get before the grid scrolls sideways. */
+const narrowest: Partial<Record<UserColumn, number>> = {
+  name: 140,
+  detail: 120,
+  role: 92,
+  login: 160,
+  when: 140,
 }
 
-function layoutOf(room: number, gutter: number): Layout {
-  const least = userColumns.reduce((sum, c) => sum + widths[c], gutter)
-  const extra = Math.max(0, room - least)
-  const lefts = {} as Record<UserColumn, number>
-  const sized = {} as Record<UserColumn, number>
-  let x = gutter
-  for (const c of userColumns) {
-    sized[c] = widths[c] + Math.floor(extra * (stretch[c] ?? 0))
-    lefts[c] = x
-    x += sized[c]
-  }
-  return {
-    lefts,
-    widths: sized,
-    template: `${gutter}px ${userColumns.map((c) => `${sized[c]}px`).join(' ')}`,
-    width: x,
-  }
-}
+type Layout = GridLayout<UserColumn>
+
+const layoutOf = (room: number, gutter: number): Layout =>
+  gridLayout({
+    columns: userColumns,
+    widths,
+    narrowest,
+    stretch,
+    gutter,
+    room,
+  })
 
 type Mode = 'normal' | 'visual' | 'insert' | 'command'
 
@@ -2381,17 +2379,19 @@ export function UserGrid({
             {line.text}
           </span>
         ) : (
-          <span className="truncate text-muted-foreground">
-            {selection
-              ? `已選 ${selection.to - selection.from + 1} 列 · x 停用/啟用 · d 作廢連結 · Esc 取消`
-              : standard
-                ? `點格子編輯 · 點箭頭展開密碼和第三方帳號 · 右鍵更多動作（邀請、重設密碼） · : 指令 · 改完自動儲存${manage ? ` · ${settingsText(settings)}` : ''}`
-                : manage
-                  ? `hjkl 移動 · i 編輯 · x 停用 · o 邀請 · :reset 重設密碼 · :w 儲存 · ? 快捷鍵 · ${settingsText(settings)}${settingsChanged ? '（未儲存）' : ''}`
-                  : invite
-                    ? 'i 改帳號和名稱 · za 展開密碼和第三方帳號 · o 邀請新的使用者 · dd 作廢連結 · :w 儲存 · ? 快捷鍵'
-                    : 'i 改帳號和名稱 · za 展開密碼和第三方帳號 · :w 儲存 · ? 快捷鍵'}
-          </span>
+          <Hints
+            text={
+              selection
+                ? `已選 ${selection.to - selection.from + 1} 列 · x 停用/啟用 · d 作廢連結 · Esc 取消`
+                : standard
+                  ? `點格子編輯 · 點箭頭展開密碼和第三方帳號 · 右鍵更多動作（邀請、重設密碼） · : 指令 · 改完自動儲存${manage ? ` · ${settingsText(settings)}` : ''}`
+                  : manage
+                    ? `hjkl 移動 · i 編輯 · x 停用 · o 邀請 · :reset 重設密碼 · :w 儲存 · ? 快捷鍵 · ${settingsText(settings)}${settingsChanged ? '（未儲存）' : ''}`
+                    : invite
+                      ? 'i 改帳號和名稱 · za 展開密碼和第三方帳號 · o 邀請新的使用者 · dd 作廢連結 · :w 儲存 · ? 快捷鍵'
+                      : 'i 改帳號和名稱 · za 展開密碼和第三方帳號 · :w 儲存 · ? 快捷鍵'
+            }
+          />
         )}
       </div>
     </div>
@@ -2580,7 +2580,9 @@ function UserLine({
         }
         className={cn(
           'flex items-center justify-center gap-1.5 font-mono text-xs',
-          problem || state === 'deleted' ? 'text-destructive' : 'text-kraft',
+          problem || state === 'deleted'
+            ? 'text-destructive'
+            : 'text-kraft-ink',
           ticked !== null && 'cursor-pointer',
         )}
         title={problem?.message}

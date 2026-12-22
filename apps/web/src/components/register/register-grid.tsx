@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
+import { Hints } from '#/components/hints'
 import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
@@ -40,6 +41,7 @@ import {
 } from '#/lib/card'
 import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
+import { gridLayout } from '#/lib/grid-layout'
 import { formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
 import { useStandardMode } from '#/lib/preferences'
@@ -71,6 +73,7 @@ import {
   normalizeInvoice,
   openedDate,
   openedOn,
+  openingRow,
   orderOnly,
   parseDate,
   parseTsv,
@@ -106,6 +109,7 @@ import { SplitEditor } from './split-editor'
 import { useGridScroll } from './use-grid-scroll'
 import { useKeyFeed } from './use-key-feed'
 import type { CardStatements } from '#/lib/card'
+import type { GridLayout } from '#/lib/grid-layout'
 import type { Key, Keymap } from '#/lib/keymap'
 import type { Matcher } from '#/lib/query'
 import type {
@@ -126,6 +130,8 @@ import type { Suggestion } from './cell-editor'
 // ---------- layout (ADR-045: fixed row height, one cursor overlay)
 
 const ROW_HEIGHT = 32
+/** How many 預定 rows are in view above the cursor when a register opens. */
+const PLANNED_SHOWN = 3
 // Room for the marker (or the scheduled icon) and the arrow, with a little
 // space around them (ADR-227).
 const GUTTER = 36
@@ -136,17 +142,17 @@ const DETAIL_WIDTHS = [DETAIL_WIDTH, 120, 120]
 /** Standard mode's gutter also holds the line's tick box. */
 const STANDARD_GUTTER = 60
 const widths: Record<Column, number> = {
-  date: 84,
-  account: 168,
+  date: 76,
+  account: 160,
   payee: 196,
   note: 220,
   category: 196,
-  outflow: 112,
-  inflow: 112,
+  outflow: 104,
+  inflow: 104,
   cleared: 52,
   invoice: 108,
 }
-const BALANCE = 100
+const BALANCE = 96
 /** A cell's padding on both sides (px-2). */
 const CELL_PADDING = 16
 const labels: Record<Column, string> = {
@@ -168,66 +174,40 @@ const stretch: Partial<Record<Column, number>> = {
   category: 0.3,
 }
 
-interface Layout {
-  columns: Array<Column>
-  lefts: Record<Column, number>
-  widths: Record<Column, number>
-  template: string
-  width: number
-}
-
-/**
- * How narrow the text columns may get when the register is narrower than
- * the columns want, before it scrolls sideways.
- */
+/** How narrow a column may get before the register scrolls sideways. */
 const narrowest: Partial<Record<Column, number>> = {
-  account: 120,
+  date: 64,
+  account: 100,
   payee: 128,
-  note: 120,
-  category: 128,
+  note: 88,
+  category: 116,
+  outflow: 84,
+  inflow: 84,
+  cleared: 44,
+  invoice: 92,
 }
 
-/**
- * Column positions for a register `room` pixels wide: the room beyond the
- * columns' widths goes to the text columns; when there is less, they give
- * it up in step down to their narrowest, and only then does it scroll.
- */
-function layoutOf(
+interface Layout extends GridLayout<Column> {
+  columns: Array<Column>
+}
+
+/** Column positions for a register `room` pixels wide. */
+const layoutOf = (
   columns: Array<Column>,
   room: number,
   gutter = GUTTER,
-): Layout {
-  const least = columns.reduce((sum, c) => sum + widths[c], gutter + BALANCE)
-  const extra = Math.max(0, room - least)
-  const slack = columns.reduce(
-    (sum, c) => sum + widths[c] - (narrowest[c] ?? widths[c]),
-    0,
-  )
-  // The share of its slack each text column gives up (0 with room enough).
-  const give =
-    room > 0 && room < least && slack > 0
-      ? Math.min(1, (least - room) / slack)
-      : 0
-  const lefts = {} as Record<Column, number>
-  const sized = {} as Record<Column, number>
-  let x = gutter
-  for (const c of columns) {
-    const slackOf = widths[c] - (narrowest[c] ?? widths[c])
-    sized[c] =
-      widths[c] +
-      Math.floor(extra * (stretch[c] ?? 0)) -
-      Math.ceil(slackOf * give)
-    lefts[c] = x
-    x += sized[c]
-  }
-  return {
+): Layout => ({
+  columns,
+  ...gridLayout({
     columns,
-    lefts,
-    widths: sized,
-    template: `${gutter}px ${columns.map((c) => `${sized[c]}px`).join(' ')} ${BALANCE}px`,
-    width: x + BALANCE,
-  }
-}
+    widths,
+    narrowest,
+    stretch,
+    gutter,
+    trailing: BALANCE,
+    room,
+  }),
+})
 
 const textColumns = new Set<Column>([
   'date',
@@ -484,11 +464,11 @@ export function RegisterGrid({
       window.removeEventListener('pointerdown', close)
     }
   }, [peek])
-  // The register opens at its top left, as a buffer does.
-  const [cursor, setCursor] = useState({
-    row: 0,
+  // The register opens on its latest posted row, the 預定 ones above it.
+  const [cursor, setCursor] = useState(() => ({
+    row: openingRow(init.rows),
     col: 0,
-  })
+  }))
   const [mode, setMode] = useState<Mode>('normal')
   const [edit, setEdit] = useState('')
   const [pick, setPick] = useState(0)
@@ -698,6 +678,9 @@ export function RegisterGrid({
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_HEIGHT,
     overscan: 12,
+    // Opened with the next few 預定 rows in view above the cursor's.
+    initialOffset: () =>
+      Math.max(0, openingRow(init.rows) - PLANNED_SHOWN) * ROW_HEIGHT,
   })
 
   const cursorLine = (lineOf[cursor.row] ?? cursor.row) + (atDetail ? 1 : 0)
@@ -3749,6 +3732,11 @@ export function RegisterGrid({
                             : accountName(row.accountId)
                         }
                         layout={layout}
+                        lastPlanned={
+                          !!row.planned &&
+                          !!rows.at(v.index + 1) &&
+                          !rows[v.index + 1].planned
+                        }
                         status={statuses[v.index]}
                         problem={problems.get(row.id)}
                         balance={balances[v.index]}
@@ -3945,13 +3933,15 @@ export function RegisterGrid({
           </span>
         ) : (
           // Only the basics; `?` lists every key.
-          <span className="truncate text-muted-foreground">
-            {standard
-              ? '點格子編輯 · Enter 下一列 · Tab 下一格 · Esc 取消 · 右鍵更多動作 · : 指令 · 改完自動儲存'
-              : selection
-                ? `已選 ${selection.to - selection.from + 1} 列 · d 刪除 · y 複製 · c 修改 · ? 快捷鍵`
-                : 'hjkl 移動 · i 編輯 · o 新增 · x 核對 · :w 儲存 · ? 快捷鍵'}
-          </span>
+          <Hints
+            text={
+              standard
+                ? '點格子編輯 · Enter 下一列 · Tab 下一格 · Esc 取消 · 右鍵更多動作 · : 指令 · 改完自動儲存'
+                : selection
+                  ? `已選 ${selection.to - selection.from + 1} 列 · d 刪除 · y 複製 · c 修改 · ? 快捷鍵`
+                  : 'hjkl 移動 · i 編輯 · o 新增 · x 核對 · :w 儲存 · ? 快捷鍵'
+            }
+          />
         )}
       </div>
     </div>
@@ -3978,7 +3968,10 @@ function RowView({
   ctx,
   onTick,
   onPick,
+  lastPlanned,
 }: {
+  /** The last 預定 row, right above what is posted. */
+  lastPlanned: boolean
   row: Row
   index: number
   /** Where the line is, details of the rows above counted (ADR-167). */
@@ -4098,14 +4091,24 @@ function RowView({
         )
       case 'payee':
         return (
-          <span key={c} data-col={col} className={cell}>
+          <span
+            key={c}
+            data-col={col}
+            className={cell}
+            title={
+              transfer && row.payee && row.payee !== transfer.name
+                ? `${transfer.name}・${row.payee}`
+                : row.payee || undefined
+            }
+          >
             {transfer ? (
               <span className="flex min-w-0 items-center gap-1.5">
                 <ArrowRightLeftIcon className="size-3.5 shrink-0 text-muted-foreground" />
                 <span className="truncate">{transfer.name}</span>
                 {/* Who paid back in a group (ADR-162). */}
                 {row.payee && row.payee !== transfer.name && (
-                  <span className="truncate text-muted-foreground">
+                  // The account keeps its room; this gives way first.
+                  <span className="min-w-0 shrink-[999] truncate text-muted-foreground">
                     ・{row.payee}
                   </span>
                 )}
@@ -4115,7 +4118,7 @@ function RowView({
             )}
             {movedTo !== null && (
               <span
-                className="ml-1.5 shrink-0 text-xs text-kraft not-italic"
+                className="ml-1.5 shrink-0 text-xs text-kraft-ink not-italic"
                 title={`存檔後這筆交易會移到「${movedTo}」，不在這個帳戶的明細裡`}
               >
                 → {movedTo}
@@ -4139,7 +4142,7 @@ function RowView({
               {row.note}
               {/* The plan after the note, which stays the row's own (ADR-173). */}
               {period && (
-                <span className="text-kraft/80">
+                <span className="text-kraft-ink/80">
                   {row.note && '・'}
                   分期 {period.n}/{period.of ?? '?'}
                   {installment?.total != null &&
@@ -4158,7 +4161,7 @@ function RowView({
               cell,
               (row.locked || mode === 'none' || history) &&
                 'text-muted-foreground',
-              isCardPayment(row, ctx) && 'text-kraft',
+              isCardPayment(row, ctx) && 'text-kraft-ink',
               problem?.field === 'category' && 'text-destructive',
             )}
             title={
@@ -4170,7 +4173,7 @@ function RowView({
             }
           >
             {(row.splits || row.locked === 'foreign') && (
-              <SplitIcon className="mr-1.5 size-3.5 shrink-0 text-kraft" />
+              <SplitIcon className="mr-1.5 size-3.5 shrink-0 text-kraft-ink" />
             )}
             <span className="truncate">
               {categoryShown ??
@@ -4259,6 +4262,8 @@ function RowView({
         row.deleted && 'text-muted-foreground line-through',
         // Italic leans past a cut-off text's box: room for its last glyph.
         planned && 'text-muted-foreground italic [&_.truncate]:pr-[0.2em]',
+        // Above the line is still to come.
+        lastPlanned && 'border-b-kraft/60',
       )}
       style={{
         top,
@@ -4285,7 +4290,9 @@ function RowView({
       <span
         className={cn(
           'flex items-center justify-center gap-1 font-mono text-xs',
-          problem || status === 'deleted' ? 'text-destructive' : 'text-kraft',
+          problem || status === 'deleted'
+            ? 'text-destructive'
+            : 'text-kraft-ink',
         )}
         title={
           problem?.message ??
@@ -4381,7 +4388,9 @@ function InvoiceCell({
       {/* The count of the others never gives way to the first number. */}
       <span className="truncate">{numbers[0] ?? ''}</span>
       {numbers.length > 1 && (
-        <span className="ml-1 shrink-0 text-kraft">+{numbers.length - 1}</span>
+        <span className="ml-1 shrink-0 text-kraft-ink">
+          +{numbers.length - 1}
+        </span>
       )}
     </span>
   )

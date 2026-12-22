@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
+import { Hints } from '#/components/hints'
 import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
@@ -25,6 +26,7 @@ import { api } from '#/lib/api'
 import { errorCodeMessage } from '#/lib/apiError'
 import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
+import { gridLayout } from '#/lib/grid-layout'
 import { movePane, windowDirection } from '#/lib/panes'
 import { useStandardMode } from '#/lib/preferences'
 import {
@@ -81,6 +83,7 @@ import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, scheduleKeys, scheduleStandard } from '../register/key-help'
 import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
+import type { GridLayout } from '#/lib/grid-layout'
 import type { Key, Keymap } from '#/lib/keymap'
 import type { Context, PayeeRef } from '#/lib/register'
 import type { FieldKey, RuleForm } from '#/lib/rule-form'
@@ -121,31 +124,31 @@ const stretch: Partial<Record<ScheduleColumn, number>> = {
   category: 0.25,
 }
 
-interface Layout {
-  lefts: Record<ScheduleColumn, number>
-  widths: Record<ScheduleColumn, number>
-  template: string
-  width: number
+/** How narrow a column may get before the grid scrolls sideways. */
+const narrowest: Partial<Record<ScheduleColumn, number>> = {
+  rule: 124,
+  next: 64,
+  payee: 112,
+  note: 80,
+  category: 112,
+  account: 104,
+  outflow: 84,
+  inflow: 84,
+  estimate: 44,
+  mode: 80,
 }
 
-function layoutOf(room: number, gutter: number): Layout {
-  const least = scheduleColumns.reduce((sum, c) => sum + widths[c], gutter)
-  const extra = Math.max(0, room - least)
-  const lefts = {} as Record<ScheduleColumn, number>
-  const sized = {} as Record<ScheduleColumn, number>
-  let x = gutter
-  for (const c of scheduleColumns) {
-    sized[c] = widths[c] + Math.floor(extra * (stretch[c] ?? 0))
-    lefts[c] = x
-    x += sized[c]
-  }
-  return {
-    lefts,
-    widths: sized,
-    template: `${gutter}px ${scheduleColumns.map((c) => `${sized[c]}px`).join(' ')}`,
-    width: x,
-  }
-}
+type Layout = GridLayout<ScheduleColumn>
+
+const layoutOf = (room: number, gutter: number): Layout =>
+  gridLayout({
+    columns: scheduleColumns,
+    widths,
+    narrowest,
+    stretch,
+    gutter,
+    room,
+  })
 
 type Mode = 'normal' | 'visual' | 'insert' | 'command'
 
@@ -2671,19 +2674,21 @@ export function ScheduleGrid({
             {line.text}
           </span>
         ) : (
-          <span className="truncate text-muted-foreground">
-            {selection
-              ? `已選 ${selection.to - selection.from + 1} 個 · d 刪除 · y 複製 · c 修改 · :pause 暫停 · ? 快捷鍵`
-              : ruleField
-                ? standard
-                  ? '週期的設定：點值修改（選項從清單選）· ↑↓ 換行 · 點週期收合 · 改完自動儲存'
-                  : '週期的設定：j k 換行 · i 修改（選項從清單選）· Tab 到下一行 · za 收合'
-                : currentManaged
-                  ? `${managedLabels[currentManaged.kind]}（唯讀）· ${standard ? '右鍵「打開帳戶」' : 'gx 打開'}${currentManaged.kind === 'loan' ? '那筆貸款' : currentManaged.kind === 'installment' ? '帳戶，展開那筆刷卡交易' : '那張卡'}去改設定 · :skip 略過下一期`
-                  : standard
-                    ? '點格子編輯 · Enter 下一列 · Tab 下一格 · Esc 取消 · 右鍵更多動作 · : 指令 · 改完自動儲存'
-                    : 'hjkl 移動 · i 編輯 · o 新增 · gx 打開帳戶 · :skip 略過下一期 · :w 儲存 · ? 快捷鍵'}
-          </span>
+          <Hints
+            text={
+              selection
+                ? `已選 ${selection.to - selection.from + 1} 個 · d 刪除 · y 複製 · c 修改 · :pause 暫停 · ? 快捷鍵`
+                : ruleField
+                  ? standard
+                    ? '週期的設定：點值修改（選項從清單選）· ↑↓ 換行 · 點週期收合 · 改完自動儲存'
+                    : '週期的設定：j k 換行 · i 修改（選項從清單選）· Tab 到下一行 · za 收合'
+                  : currentManaged
+                    ? `${managedLabels[currentManaged.kind]}（唯讀）· ${standard ? '右鍵「打開帳戶」' : 'gx 打開'}${currentManaged.kind === 'loan' ? '那筆貸款' : currentManaged.kind === 'installment' ? '帳戶，展開那筆刷卡交易' : '那張卡'}去改設定 · :skip 略過下一期`
+                    : standard
+                      ? '點格子編輯 · Enter 下一列 · Tab 下一格 · Esc 取消 · 右鍵更多動作 · : 指令 · 改完自動儲存'
+                      : 'hjkl 移動 · i 編輯 · o 新增 · gx 打開帳戶 · :skip 略過下一期 · :w 儲存 · ? 快捷鍵'
+            }
+          />
         )}
       </div>
     </div>
@@ -2890,7 +2895,10 @@ function ScheduleLine({
             title={row.estimate ? '預估金額：入帳後要確認' : undefined}
           >
             {row.estimate && (
-              <CheckIcon className="size-3.5 text-kraft" aria-label="預估" />
+              <CheckIcon
+                className="size-3.5 text-kraft-ink"
+                aria-label="預估"
+              />
             )}
           </span>
         )
@@ -2904,7 +2912,7 @@ function ScheduleLine({
               'text-xs',
               row.budgetMode === 'notBudgeted' || !needsCategory
                 ? 'text-muted-foreground'
-                : 'text-kraft',
+                : 'text-kraft-ink',
             )}
           >
             {needsCategory ? modeLabels[row.budgetMode] : '—'}
@@ -2963,7 +2971,9 @@ function ScheduleLine({
         className={cn(
           'flex items-center justify-center gap-1.5 font-mono text-xs',
           ticked !== null && 'cursor-pointer',
-          problem || status === 'deleted' ? 'text-destructive' : 'text-kraft',
+          problem || status === 'deleted'
+            ? 'text-destructive'
+            : 'text-kraft-ink',
         )}
         title={
           problem?.message ??

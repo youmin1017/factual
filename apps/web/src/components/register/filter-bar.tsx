@@ -124,7 +124,7 @@ export function FilterBar({
             aria-hidden
             className={cn(
               'size-3.5 shrink-0',
-              text ? 'text-kraft' : 'text-muted-foreground',
+              text ? 'text-kraft-ink' : 'text-muted-foreground',
             )}
           />
           <input

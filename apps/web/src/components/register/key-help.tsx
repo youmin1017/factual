@@ -6,6 +6,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '#/components/ui/dialog'
+import { keyParts } from '#/lib/hints'
 import type { Keymap, KeymapMode, Pane } from '#/lib/keymap'
 
 /** One line of the reference: the keys, and what they do. */
@@ -1262,6 +1263,20 @@ const paneNames: Record<Pane, string> = {
   main: '其他頁面',
 }
 
+const keyCap =
+  'inline-block rounded-sm border border-rule bg-card px-1.5 font-mono text-xs leading-5 text-foreground'
+
+/** An entry's keys, each a cap of its own; a command is one, words are none. */
+function Keys({ keys }: { keys: string }) {
+  const parts = keyParts(keys)
+  if (!parts) return <span className="font-medium">{keys}</span>
+  return parts.map((k, i) => (
+    <kbd key={i} className={keyCap}>
+      {k}
+    </kbd>
+  ))
+}
+
 /**
  * Every key of an editor (`?`): the register and its split window, or the
  * budget page, with the user's own mappings, so the status line only needs
@@ -1310,7 +1325,7 @@ export function KeyHelp({
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent
-        className="max-h-[85dvh] overflow-y-auto sm:max-w-3xl"
+        className="max-h-[85dvh] overflow-y-auto sm:max-w-3xl lg:max-w-5xl"
         onKeyDown={(e) => {
           // `?` and `q` close it again, as Esc does.
           if (e.key === '?' || e.key === 'q') {
@@ -1327,14 +1342,22 @@ export function KeyHelp({
               : '和 Vim 一樣，數字可以放在動作前面。按 ? 或 Esc 關閉。'}
           </DialogDescription>
         </DialogHeader>
-        <div className="grid gap-x-8 gap-y-5 sm:grid-cols-2">
+        {/* Columns, not a grid: a short group leaves no hole under it. */}
+        <div className="gap-x-10 sm:columns-2">
           {shown.map((g) => (
-            <section key={g.title}>
-              <h3 className="mb-1.5 text-sm font-semibold">{g.title}</h3>
-              <dl className="grid grid-cols-[minmax(7rem,auto)_1fr] gap-x-3 gap-y-1 text-sm">
+            <section key={g.title} className="mb-6">
+              <h3 className="mb-2 break-after-avoid border-b border-rule pb-1 text-sm font-semibold">
+                {g.title}
+              </h3>
+              <dl className="flex flex-col gap-1.5 text-sm">
                 {g.entries.map(([keys, does]) => (
-                  <div key={keys} className="contents">
-                    <dt className="font-mono text-kraft">{keys}</dt>
+                  <div
+                    key={keys}
+                    className="grid break-inside-avoid grid-cols-[8.5rem_1fr] gap-x-3"
+                  >
+                    <dt className="flex flex-wrap items-start gap-1">
+                      <Keys keys={keys} />
+                    </dt>
                     <dd className="text-muted-foreground">{does}</dd>
                   </div>
                 ))}
@@ -1342,20 +1365,22 @@ export function KeyHelp({
             </section>
           ))}
           {standard ? (
-            <section className="sm:col-span-2">
+            <section className="mb-6 break-inside-avoid">
               <p className="text-sm text-muted-foreground">
                 自訂快捷鍵是 Vim 模式的設定，一般模式不會用到。
               </p>
               <Link
                 to="/settings/editor"
-                className="mt-2 inline-block text-sm text-kraft underline-offset-4 hover:underline"
+                className="mt-2 inline-block text-sm text-kraft-ink underline-offset-4 hover:underline"
               >
                 換編輯方式（Vim／一般）
               </Link>
             </section>
           ) : (
-            <section className="sm:col-span-2">
-              <h3 className="mb-1.5 text-sm font-semibold">你的自訂快捷鍵</h3>
+            <section className="mb-6 break-inside-avoid">
+              <h3 className="mb-2 border-b border-rule pb-1 text-sm font-semibold">
+                你的自訂快捷鍵
+              </h3>
               {mappings.length > 0 ? (
                 <div className="grid grid-cols-[auto_minmax(7rem,auto)_1fr] gap-x-3 gap-y-1 text-sm">
                   {mappings.map((m) => (
@@ -1367,7 +1392,9 @@ export function KeyHelp({
                         {modeNames[m.mode]}
                         {m.pane && `（${paneNames[m.pane]}）`}
                       </span>
-                      <span className="font-mono text-kraft">{m.lhs}</span>
+                      <span>
+                        <kbd className={keyCap}>{m.lhs}</kbd>
+                      </span>
                       <span className="font-mono text-muted-foreground">
                         {m.rhs}
                       </span>
@@ -1382,7 +1409,7 @@ export function KeyHelp({
               )}
               <Link
                 to="/settings/editor"
-                className="mt-2 inline-block text-sm text-kraft underline-offset-4 hover:underline"
+                className="mt-2 inline-block text-sm text-kraft-ink underline-offset-4 hover:underline"
               >
                 編輯自訂快捷鍵
               </Link>

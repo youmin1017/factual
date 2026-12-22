@@ -1,6 +1,7 @@
 // Run with: node --experimental-strip-types src/lib/schedules.test.ts
 import assert from 'node:assert/strict'
 import {
+  comingTotals,
   lineAccount,
   managedOf,
   newScheduleRow,
@@ -475,6 +476,33 @@ assert.equal(lineAccount(s), 'bank')
   assert.equal(loose.rows[0].accountId, 'card')
   assert.equal(loose.problems[0].line, 2)
   assert.match(loose.problems[0].message, /^類別：/)
+}
+
+// What is coming: out and in apart; a transfer counts when it spends an
+// envelope, whole or in part.
+{
+  const plain = { transferAccountId: null, categoryId: 'food' }
+  const part = { memo: '', accountId: 'bank' }
+  assert.deepEqual(
+    comingTotals([
+      { ...plain, amount: -500 },
+      { ...plain, amount: 60000 },
+      { amount: -8000, transferAccountId: 'card', categoryId: null },
+      { amount: -5000, transferAccountId: 'fund', categoryId: 'invest' },
+      {
+        amount: -12000,
+        transferAccountId: 'loan',
+        categoryId: null,
+        entries: [
+          { ...part, categoryId: 'home', amount: -9000 },
+          { ...part, categoryId: 'interest', amount: -3000 },
+          { ...part, accountId: 'loan', categoryId: null, amount: 9000 },
+        ],
+      },
+    ]),
+    { count: 4, out: 17500, in: 60000 },
+  )
+  assert.deepEqual(comingTotals([]), { count: 0, out: 0, in: 0 })
 }
 
 console.log('schedules: ok')
