@@ -3,6 +3,7 @@ import {
   INVOICE_STATES,
   activityQuery,
   categoriesNamed,
+  categoryWord,
   invoiceMatcher,
   matchedTotal,
   matcher,
@@ -12,6 +13,7 @@ import {
   payeeMatcher,
   queryCompletions,
   queryWord,
+  termText,
   words,
 } from './query.ts'
 import type {
@@ -508,6 +510,37 @@ assert.deepEqual([after.from, after.to], [7, 7], 'a new word after a space')
     ).options.map((o) => o.word),
     INVOICE_STATES.map(([st]) => `is:${st}`),
   )
+}
+
+// ---------- rolling months, and a query written again (the reports')
+
+assert.deepEqual(parseDates('last12months', today), {
+  from: '2026-01-01',
+  to: '2026-12-31',
+})
+assert.deepEqual(parseDates('last2months', new Date(2027, 0, 5)), {
+  from: '2026-12-01',
+  to: '2027-01-31',
+})
+assert.equal(parseDates('last0months', today), null)
+for (const text of [
+  'cat:"飲食/外 食" -payee:全聯 "生日 蛋糕" amt:>=500 date:2026Q3 -聚餐',
+  'label:車 kind:expense',
+])
+  assert.equal(q(text).terms.map(termText).join(' '), text)
+
+// A name used twice: `/` keeps to the one at the top.
+{
+  const twice: QueryContext['categories'] = new Map([
+    ['a', { path: '其他', name: '其他', kind: 'expense' }],
+    ['b', { path: '其他/雜項', name: '雜項', kind: 'expense' }],
+    ['c', { path: '飲食/其他', name: '其他', kind: 'expense' }],
+  ])
+  assert.deepEqual([...categoriesNamed('其他', twice)], ['a', 'b', 'c'])
+  assert.deepEqual([...categoriesNamed('/其他', twice)], ['a', 'b'])
+  assert.deepEqual([...categoriesNamed('/其', twice)], [], 'whole paths only')
+  assert.equal(categoryWord('其他', twice), 'cat:/其他')
+  assert.equal(categoryWord('飲食/其他', twice), 'cat:飲食/其他')
 }
 
 console.log('query: ok')

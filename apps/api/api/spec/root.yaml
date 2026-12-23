@@ -95,6 +95,9 @@ paths:
   /budgets/{budgetId}/budget/batch:
     $ref: './budget-page.yaml#/paths/batch'
 
+  /budgets/{budgetId}/report:
+    $ref: './reports.yaml#/paths/run'
+
   /budgets/{budgetId}/accounts:
     $ref: './accounts.yaml#/paths/accounts'
   /budgets/{budgetId}/accounts/order:

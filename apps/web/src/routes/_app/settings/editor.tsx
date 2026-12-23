@@ -66,6 +66,7 @@ const paneNames: Record<Pane, string> = {
   invoices: '發票',
   carriers: '載具',
   payees: '收付款對象',
+  reports: '報表',
   main: '分帳頁和其他頁面',
 }
 

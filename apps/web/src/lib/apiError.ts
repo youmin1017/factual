@@ -153,6 +153,9 @@ const messages: Record<string, string> = {
   group_not_settled: '群組還沒結清，結清後才能封存',
   group_archived: '群組已封存，取消封存後才能修改',
   group_in_use: '群組還有分帳，不能刪除；可以改成封存',
+  report_filter: '這個報表不能用這些條件篩選',
+  report_range: '報表的結束日期不能早於開始日期',
+  report_too_long: '期數太多（最多 120 期），請縮短期間，或改用季、年',
   too_many_requests: '嘗試次數過多，請稍後再試',
   internal: '系統發生錯誤，請稍後再試',
 }

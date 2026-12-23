@@ -1,0 +1,215 @@
+# Reports: what the ledger adds up to per period (ADR-195, ADR-238).
+# Part of the API spec; spec/root.yaml lists every path. Bundled into
+# ../openapi.yaml by `mise run gen`.
+paths:
+  run:
+    parameters:
+      - $ref: './common.yaml#/parameters/BudgetId'
+    post:
+      operationId: runReport
+      tags: [ledger]
+      summary: Add the ledger up per period (ADR-195)
+      description: |
+        A report is a specification the server sums: what is counted
+        (`report`), what a line is (`by`), how long a period is (`step`), the
+        days it covers and a filter. It changes nothing; it is a POST because
+        the specification has lists in it.
+
+        - `activity`: what the categories moved per period, as the budget
+          counts it (income is positive, spending negative; an account's
+          history before its opening balance is part of the opening). Opening
+          balances are left out: they are not income. A line per category,
+          payee or account, income and expenses apart.
+        - `netWorth`: every account's balance at the end of each period,
+          on budget and off. An account counts from its opening balance.
+        - `budget`: per expense category what was allocated and what moved in
+          each period; the days are widened to whole months, as allocations
+          have no day. The client folds the subcategories of a pooled parent
+          into its envelope, as for a month (ADR-061).
+
+        Periods before the first record, and those after both today and the
+        last record, are left out. The first and the last period are cut to
+        the days asked for.
+      x-auth: authenticated
+      x-budget: read
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/schemas/ReportSpec'
+      responses:
+        '200':
+          description: The report
+          content:
+            application/json:
+              schema:
+                $ref: '#/schemas/Report'
+        '400':
+          $ref: './common.yaml#/responses/BadRequest'
+        '404':
+          $ref: './common.yaml#/responses/NotFound'
+schemas:
+  ReportKind:
+    type: string
+    enum: [activity, netWorth, budget]
+
+  ReportBy:
+    type: string
+    enum: [category, payee, account]
+
+  ReportStep:
+    type: string
+    enum: [month, quarter, year]
+
+  ReportSpec:
+    type: object
+    required: [report, step]
+    properties:
+      report:
+        $ref: '#/schemas/ReportKind'
+      by:
+        description: What a line of `activity` is; category when left out. The other reports have lines of their own.
+        allOf:
+          - $ref: '#/schemas/ReportBy'
+      step:
+        $ref: '#/schemas/ReportStep'
+      from:
+        type: string
+        format: date
+        description: The first day; from the first record when left out.
+      to:
+        type: string
+        format: date
+        description: The last day, included; to today or the last record when left out.
+      filter:
+        description: Which entries `activity` counts; the other reports take none.
+        allOf:
+          - $ref: '#/schemas/ReportFilter'
+
+  ReportFilter:
+    type: object
+    description: |
+      A filter as the register reads a query (ADR-194), names already
+      resolved to ids. Each list is of alternatives, and every list given
+      must hold; one left out asks nothing (`categoryIds` or `accountIds`
+      given but empty: the query names none, and nothing is counted). The
+      categories, accounts and amounts are held together by the entry
+      counted; the `not` lists keep out a transaction any of whose entries
+      is in them. Texts are found anywhere, ignoring case.
+    properties:
+      categoryIds:
+        $ref: '#/schemas/ReportIds'
+      notCategoryIds:
+        $ref: '#/schemas/ReportIds'
+      accountIds:
+        $ref: '#/schemas/ReportIds'
+      notAccountIds:
+        $ref: '#/schemas/ReportIds'
+      payees:
+        $ref: '#/schemas/ReportTexts'
+      notPayees:
+        $ref: '#/schemas/ReportTexts'
+      notes:
+        $ref: '#/schemas/ReportTexts'
+      notNotes:
+        $ref: '#/schemas/ReportTexts'
+      words:
+        description: Free words, every one found in the payee, the note, a memo, an invoice number, or an account's or a category's name.
+        allOf:
+          - $ref: '#/schemas/ReportTexts'
+      notWords:
+        $ref: '#/schemas/ReportTexts'
+      amounts:
+        $ref: '#/schemas/ReportAmounts'
+      notAmounts:
+        $ref: '#/schemas/ReportAmounts'
+
+  ReportIds:
+    type: array
+    maxItems: 2000
+    items:
+      type: string
+      format: uuid
+
+  ReportTexts:
+    type: array
+    maxItems: 50
+    items:
+      type: string
+      minLength: 1
+      maxLength: 200
+
+  ReportAmounts:
+    type: array
+    maxItems: 50
+    items:
+      $ref: '#/schemas/ReportAmount'
+
+  ReportAmount:
+    type: object
+    required: [signed]
+    properties:
+      min:
+        type: integer
+        format: int64
+        description: The least, included.
+      max:
+        type: integer
+        format: int64
+        description: The most, included.
+      signed:
+        type: boolean
+        description: Whether the signed amount is compared, rather than its size.
+
+  Report:
+    type: object
+    required: [periods, rows]
+    properties:
+      periods:
+        type: array
+        description: The columns, oldest first; none when the range has no record in it.
+        items:
+          $ref: '#/schemas/ReportPeriod'
+      rows:
+        type: array
+        description: Lines with something in them, in no particular order.
+        items:
+          $ref: '#/schemas/ReportRow'
+
+  ReportPeriod:
+    type: object
+    required: [from, to]
+    properties:
+      from:
+        type: string
+        format: date
+      to:
+        type: string
+        format: date
+        description: The last day, included.
+
+  ReportRow:
+    type: object
+    required: [amounts]
+    properties:
+      id:
+        type: string
+        format: uuid
+        description: The category, payee or account; left out for transactions without a payee.
+      kind:
+        description: Whether the line is income or expenses; `netWorth` has none.
+        allOf:
+          - $ref: './budget-page.yaml#/schemas/CategoryKind'
+      amounts:
+        type: array
+        description: Per period, what moved (`activity`, `budget`) or the balance at its end (`netWorth`).
+        items:
+          type: integer
+          format: int64
+      allocated:
+        type: array
+        description: Per period, what `budget` was allocated.
+        items:
+          type: integer
+          format: int64

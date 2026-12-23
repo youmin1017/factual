@@ -33,6 +33,7 @@ import { Route as AppBBudgetIdIndexRouteImport } from './routes/_app/b/$budgetId
 import { Route as AppBBudgetIdGoalsRouteImport } from './routes/_app/b/$budgetId/goals'
 import { Route as AppBBudgetIdInvoicesRouteImport } from './routes/_app/b/$budgetId/invoices'
 import { Route as AppBBudgetIdPayeesRouteImport } from './routes/_app/b/$budgetId/payees'
+import { Route as AppBBudgetIdReportsRouteImport } from './routes/_app/b/$budgetId/reports'
 import { Route as AppBBudgetIdSchedulesRouteImport } from './routes/_app/b/$budgetId/schedules'
 import { Route as AppBBudgetIdAccountsIndexRouteImport } from './routes/_app/b/$budgetId/accounts/index'
 import { Route as AppBBudgetIdAccountsAccountIdRouteImport } from './routes/_app/b/$budgetId/accounts/$accountId'
@@ -157,6 +158,11 @@ const AppBBudgetIdPayeesRoute = AppBBudgetIdPayeesRouteImport.update({
   path: '/payees',
   getParentRoute: () => AppBBudgetIdRoute,
 } as any)
+const AppBBudgetIdReportsRoute = AppBBudgetIdReportsRouteImport.update({
+  id: '/reports',
+  path: '/reports',
+  getParentRoute: () => AppBBudgetIdRoute,
+} as any)
 const AppBBudgetIdSchedulesRoute = AppBBudgetIdSchedulesRouteImport.update({
   id: '/schedules',
   path: '/schedules',
@@ -198,6 +204,7 @@ export interface FileRoutesByFullPath {
   '/b/$budgetId/goals': typeof AppBBudgetIdGoalsRoute
   '/b/$budgetId/invoices': typeof AppBBudgetIdInvoicesRoute
   '/b/$budgetId/payees': typeof AppBBudgetIdPayeesRoute
+  '/b/$budgetId/reports': typeof AppBBudgetIdReportsRoute
   '/b/$budgetId/schedules': typeof AppBBudgetIdSchedulesRoute
   '/b/$budgetId/': typeof AppBBudgetIdIndexRoute
   '/b/$budgetId/accounts/$accountId': typeof AppBBudgetIdAccountsAccountIdRoute
@@ -225,6 +232,7 @@ export interface FileRoutesByTo {
   '/b/$budgetId/goals': typeof AppBBudgetIdGoalsRoute
   '/b/$budgetId/invoices': typeof AppBBudgetIdInvoicesRoute
   '/b/$budgetId/payees': typeof AppBBudgetIdPayeesRoute
+  '/b/$budgetId/reports': typeof AppBBudgetIdReportsRoute
   '/b/$budgetId/schedules': typeof AppBBudgetIdSchedulesRoute
   '/b/$budgetId': typeof AppBBudgetIdIndexRoute
   '/b/$budgetId/accounts/$accountId': typeof AppBBudgetIdAccountsAccountIdRoute
@@ -255,6 +263,7 @@ export interface FileRoutesById {
   '/_app/b/$budgetId/goals': typeof AppBBudgetIdGoalsRoute
   '/_app/b/$budgetId/invoices': typeof AppBBudgetIdInvoicesRoute
   '/_app/b/$budgetId/payees': typeof AppBBudgetIdPayeesRoute
+  '/_app/b/$budgetId/reports': typeof AppBBudgetIdReportsRoute
   '/_app/b/$budgetId/schedules': typeof AppBBudgetIdSchedulesRoute
   '/_app/b/$budgetId/': typeof AppBBudgetIdIndexRoute
   '/_app/b/$budgetId/accounts/$accountId': typeof AppBBudgetIdAccountsAccountIdRoute
@@ -285,6 +294,7 @@ export interface FileRouteTypes {
     | '/b/$budgetId/goals'
     | '/b/$budgetId/invoices'
     | '/b/$budgetId/payees'
+    | '/b/$budgetId/reports'
     | '/b/$budgetId/schedules'
     | '/b/$budgetId/'
     | '/b/$budgetId/accounts/$accountId'
@@ -312,6 +322,7 @@ export interface FileRouteTypes {
     | '/b/$budgetId/goals'
     | '/b/$budgetId/invoices'
     | '/b/$budgetId/payees'
+    | '/b/$budgetId/reports'
     | '/b/$budgetId/schedules'
     | '/b/$budgetId'
     | '/b/$budgetId/accounts/$accountId'
@@ -341,6 +352,7 @@ export interface FileRouteTypes {
     | '/_app/b/$budgetId/goals'
     | '/_app/b/$budgetId/invoices'
     | '/_app/b/$budgetId/payees'
+    | '/_app/b/$budgetId/reports'
     | '/_app/b/$budgetId/schedules'
     | '/_app/b/$budgetId/'
     | '/_app/b/$budgetId/accounts/$accountId'
@@ -526,6 +538,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppBBudgetIdPayeesRouteImport
       parentRoute: typeof AppBBudgetIdRoute
     }
+    '/_app/b/$budgetId/reports': {
+      id: '/_app/b/$budgetId/reports'
+      path: '/reports'
+      fullPath: '/b/$budgetId/reports'
+      preLoaderRoute: typeof AppBBudgetIdReportsRouteImport
+      parentRoute: typeof AppBBudgetIdRoute
+    }
     '/_app/b/$budgetId/schedules': {
       id: '/_app/b/$budgetId/schedules'
       path: '/schedules'
@@ -554,6 +573,7 @@ interface AppBBudgetIdRouteChildren {
   AppBBudgetIdGoalsRoute: typeof AppBBudgetIdGoalsRoute
   AppBBudgetIdInvoicesRoute: typeof AppBBudgetIdInvoicesRoute
   AppBBudgetIdPayeesRoute: typeof AppBBudgetIdPayeesRoute
+  AppBBudgetIdReportsRoute: typeof AppBBudgetIdReportsRoute
   AppBBudgetIdSchedulesRoute: typeof AppBBudgetIdSchedulesRoute
   AppBBudgetIdIndexRoute: typeof AppBBudgetIdIndexRoute
   AppBBudgetIdAccountsAccountIdRoute: typeof AppBBudgetIdAccountsAccountIdRoute
@@ -564,6 +584,7 @@ const AppBBudgetIdRouteChildren: AppBBudgetIdRouteChildren = {
   AppBBudgetIdGoalsRoute: AppBBudgetIdGoalsRoute,
   AppBBudgetIdInvoicesRoute: AppBBudgetIdInvoicesRoute,
   AppBBudgetIdPayeesRoute: AppBBudgetIdPayeesRoute,
+  AppBBudgetIdReportsRoute: AppBBudgetIdReportsRoute,
   AppBBudgetIdSchedulesRoute: AppBBudgetIdSchedulesRoute,
   AppBBudgetIdIndexRoute: AppBBudgetIdIndexRoute,
   AppBBudgetIdAccountsAccountIdRoute: AppBBudgetIdAccountsAccountIdRoute,

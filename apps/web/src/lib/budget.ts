@@ -4,6 +4,7 @@ import { isoDate } from './register'
 import type { QueryClient } from '@tanstack/react-query'
 import type { Schemas } from './api'
 import type { AccountRef } from './register'
+import type { ReportSpec, ReportView } from './report'
 
 export type Budget = Schemas['Budget']
 export type Account = Schemas['Account']
@@ -155,6 +156,29 @@ export function accountRefs(accounts: Array<Account>): Map<string, AccountRef> {
 }
 
 /**
+ * A report's sums (ADR-238), with the view they are for: while another is
+ * on its way the last one stays shown, and is read as what it was.
+ */
+export function reportQuery(
+  budgetId: string,
+  view: ReportView,
+  spec: ReportSpec,
+) {
+  return queryOptions({
+    queryKey: ['report', budgetId, view, spec],
+    queryFn: async ({ signal }) => {
+      const { data, error } = await api.POST('/budgets/{budgetId}/report', {
+        params: { path: { budgetId } },
+        body: spec,
+        signal,
+      })
+      if (error) throw error
+      return { view, report: data }
+    },
+  })
+}
+
+/**
  * Marks what saving transactions changes as stale (and reloads what is
  * shown): payees, balances, registers, what schedules post next, the
  * budget's months, card statements and loans.
@@ -186,6 +210,7 @@ export async function ledgerChanged(
     }),
     // What a loan owes and has paid (ADR-098).
     queryClient.invalidateQueries({ queryKey: ['loan', budgetId] }),
+    queryClient.invalidateQueries({ queryKey: ['report', budgetId] }),
   ])
 }
 

@@ -15,6 +15,7 @@ The decisions (ADRs) behind Factual's architecture and ledger model, one file pe
 | [design](design.md) | Ink and paper, type, the frame, the words the interface uses |
 | [connector](connector.md) | The Claude connector: tokens, the MCP server, OAuth |
 | [invoices](invoices.md) | E-invoices |
+| [reports](reports.md) | Income and spending, net worth and budget against actual over time |
 
 Until ADR-221 the entries lived in one file in numbering order; they were moved here unchanged, and the numbers stay as they were.
 
@@ -270,5 +271,6 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 235 | The desktop pages share one head, and give way to a small window before they scroll | [design](design.md) | current |
 | 236 | What the budget comes to stands beside its lines | [budget](budget.md) | current |
 | 237 | A register opens on its latest posted row | [editor](editor.md) | current |
+| 238 | A report is the register's query, a kind and a period length; the server sums it and a chart stands on the table's columns | [reports](reports.md) | current |
 
 <!-- index:end -->

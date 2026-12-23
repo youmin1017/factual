@@ -5,6 +5,7 @@ import {
   BookOpenIcon,
   CalendarClockIcon,
   CalendarOffIcon,
+  ChartColumnIcon,
   ChevronsUpDownIcon,
   CircleUserIcon,
   FingerprintIcon,
@@ -108,6 +109,12 @@ export function PhoneMore() {
             params={params}
             icon={<TargetIcon />}
             label="目標"
+          />
+          <RowLink
+            to="/b/$budgetId/reports"
+            params={params}
+            icon={<ChartColumnIcon />}
+            label="報表"
           />
           <RowLink
             to="/b/$budgetId/payees"

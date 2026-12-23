@@ -11,6 +11,7 @@ import {
 import {
   CalendarClockIcon,
   CalendarOffIcon,
+  ChartColumnIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
@@ -192,6 +193,13 @@ function AppLayout() {
                             icon={<TargetIcon />}
                           >
                             目標
+                          </NavItem>
+                          <NavItem
+                            to="/b/$budgetId/reports"
+                            params={{ budgetId: budget.id }}
+                            icon={<ChartColumnIcon />}
+                          >
+                            報表
                           </NavItem>
                           <NavItem
                             to="/friends"

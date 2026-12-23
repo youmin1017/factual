@@ -672,6 +672,47 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/budgets/{budgetId}/report': {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        budgetId: components['parameters']['BudgetId']
+      }
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Add the ledger up per period (ADR-195)
+     * @description A report is a specification the server sums: what is counted
+     *     (`report`), what a line is (`by`), how long a period is (`step`), the
+     *     days it covers and a filter. It changes nothing; it is a POST because
+     *     the specification has lists in it.
+     *
+     *     - `activity`: what the categories moved per period, as the budget
+     *       counts it (income is positive, spending negative; an account's
+     *       history before its opening balance is part of the opening). Opening
+     *       balances are left out: they are not income. A line per category,
+     *       payee or account, income and expenses apart.
+     *     - `netWorth`: every account's balance at the end of each period,
+     *       on budget and off. An account counts from its opening balance.
+     *     - `budget`: per expense category what was allocated and what moved in
+     *       each period; the days are widened to whole months, as allocations
+     *       have no day. The client folds the subcategories of a pooled parent
+     *       into its envelope, as for a month (ADR-061).
+     *
+     *     Periods before the first record, and those after both today and the
+     *     last record, are left out. The first and the last period are cut to
+     *     the days asked for.
+     */
+    post: operations['runReport']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/budgets/{budgetId}/accounts': {
     parameters: {
       query?: never
@@ -2590,6 +2631,99 @@ export interface components {
       upserted: number
       /** Format: int32 */
       deleted: number
+    }
+    /** @enum {string} */
+    ReportKind: 'activity' | 'netWorth' | 'budget'
+    /** @enum {string} */
+    ReportBy: 'category' | 'payee' | 'account'
+    /** @enum {string} */
+    ReportStep: 'month' | 'quarter' | 'year'
+    ReportIds: string[]
+    ReportTexts: string[]
+    ReportAmount: {
+      /**
+       * Format: int64
+       * @description The least, included.
+       */
+      min?: number
+      /**
+       * Format: int64
+       * @description The most, included.
+       */
+      max?: number
+      /** @description Whether the signed amount is compared, rather than its size. */
+      signed: boolean
+    }
+    ReportAmounts: components['schemas']['ReportAmount'][]
+    /**
+     * @description A filter as the register reads a query (ADR-194), names already
+     *     resolved to ids. Each list is of alternatives, and every list given
+     *     must hold; one left out asks nothing (`categoryIds` or `accountIds`
+     *     given but empty: the query names none, and nothing is counted). The
+     *     categories, accounts and amounts are held together by the entry
+     *     counted; the `not` lists keep out a transaction any of whose entries
+     *     is in them. Texts are found anywhere, ignoring case.
+     */
+    ReportFilter: {
+      categoryIds?: components['schemas']['ReportIds']
+      notCategoryIds?: components['schemas']['ReportIds']
+      accountIds?: components['schemas']['ReportIds']
+      notAccountIds?: components['schemas']['ReportIds']
+      payees?: components['schemas']['ReportTexts']
+      notPayees?: components['schemas']['ReportTexts']
+      notes?: components['schemas']['ReportTexts']
+      notNotes?: components['schemas']['ReportTexts']
+      /** @description Free words, every one found in the payee, the note, a memo, an invoice number, or an account's or a category's name. */
+      words?: components['schemas']['ReportTexts']
+      notWords?: components['schemas']['ReportTexts']
+      amounts?: components['schemas']['ReportAmounts']
+      notAmounts?: components['schemas']['ReportAmounts']
+    }
+    ReportSpec: {
+      report: components['schemas']['ReportKind']
+      /** @description What a line of `activity` is; category when left out. The other reports have lines of their own. */
+      by?: components['schemas']['ReportBy']
+      step: components['schemas']['ReportStep']
+      /**
+       * Format: date
+       * @description The first day; from the first record when left out.
+       */
+      from?: string
+      /**
+       * Format: date
+       * @description The last day, included; to today or the last record when left out.
+       */
+      to?: string
+      /** @description Which entries `activity` counts; the other reports take none. */
+      filter?: components['schemas']['ReportFilter']
+    }
+    ReportPeriod: {
+      /** Format: date */
+      from: string
+      /**
+       * Format: date
+       * @description The last day, included.
+       */
+      to: string
+    }
+    ReportRow: {
+      /**
+       * Format: uuid
+       * @description The category, payee or account; left out for transactions without a payee.
+       */
+      id?: string
+      /** @description Whether the line is income or expenses; `netWorth` has none. */
+      kind?: components['schemas']['CategoryKind']
+      /** @description Per period, what moved (`activity`, `budget`) or the balance at its end (`netWorth`). */
+      amounts: number[]
+      /** @description Per period, what `budget` was allocated. */
+      allocated?: number[]
+    }
+    Report: {
+      /** @description The columns, oldest first; none when the range has no record in it. */
+      periods: components['schemas']['ReportPeriod'][]
+      /** @description Lines with something in them, in no particular order. */
+      rows: components['schemas']['ReportRow'][]
     }
     /**
      * @description `friend` accounts hold what a friend owes (ADR-036); they are created
@@ -5412,6 +5546,34 @@ export interface operations {
           'application/json': components['schemas']['BatchErrors']
         }
       }
+    }
+  }
+  runReport: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        budgetId: components['parameters']['BudgetId']
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ReportSpec']
+      }
+    }
+    responses: {
+      /** @description The report */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['Report']
+        }
+      }
+      400: components['responses']['BadRequest']
+      404: components['responses']['NotFound']
     }
   }
   listAccounts: {

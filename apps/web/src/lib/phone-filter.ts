@@ -4,7 +4,7 @@
  * typed is its free words, every other word is a chip to take off; the
  * query's text is still what the address keeps. Pure, tested with node.
  */
-import { parseQuery, queryWord } from './query.ts'
+import { parseQuery, queryWord, termText } from './query.ts'
 import type { Field, Query, Term } from './query.ts'
 
 /** A field whose words are chips. */
@@ -33,17 +33,7 @@ function termsOf(q: string): Array<Term> | null {
   return 'error' in parsed ? null : parsed.terms
 }
 
-function wordOf(t: Term): string {
-  const word =
-    t.field === 'text'
-      ? /\s/.test(t.value)
-        ? `"${t.value}"`
-        : t.value
-      : queryWord(t.field, t.value)
-  return t.negate ? `-${word}` : word
-}
-
-const textOf = (terms: Array<Term>) => terms.map(wordOf).join(' ')
+const textOf = (terms: Array<Term>) => terms.map(termText).join(' ')
 
 const isFree = (t: Term) => t.field === 'text' && !t.negate
 
@@ -59,7 +49,9 @@ const DATE_WORDS: Record<string, string | undefined> = {
 function periodText(value: string): string {
   const word = DATE_WORDS[value.toLowerCase()]
   if (word) return word
-  let m = /^(\d{4})$/.exec(value)
+  let m = /^last(\d+)months$/i.exec(value)
+  if (m) return `近 ${Number(m[1])} 個月`
+  m = /^(\d{4})$/.exec(value)
   if (m) return `${m[1]} 年`
   m = /^(\d{4})-?[qQ]([1-4])$/.exec(value)
   if (m) return `${m[1]} 年第 ${m[2]} 季`
@@ -68,7 +60,8 @@ function periodText(value: string): string {
   return value.replaceAll('-', '/')
 }
 
-function dateText(value: string): string {
+/** A date word in the user's words: `2026-01..2026-03` is 2026 年 1 月到2026 年 3 月. */
+export function dateText(value: string): string {
   const dots = value.indexOf('..')
   if (dots < 0) return periodText(value)
   const from = value.slice(0, dots)
@@ -128,7 +121,7 @@ export function filterParts(q: string): FilterParts {
     chips: parsed.terms
       .filter((t) => !isFree(t))
       .map((t) => ({
-        word: wordOf(t),
+        word: termText(t),
         label: t.negate ? `不含${labelOf(t)}` : labelOf(t),
       })),
     error: null,
@@ -168,7 +161,7 @@ export function toggleWord(q: string, field: ChipField, value: string): string {
 /** The query without a chip's word. */
 export function dropWord(q: string, word: string): string {
   const terms = termsOf(q) ?? []
-  const at = terms.findIndex((t) => wordOf(t) === word)
+  const at = terms.findIndex((t) => termText(t) === word)
   return textOf(terms.filter((_, i) => i !== at))
 }
 

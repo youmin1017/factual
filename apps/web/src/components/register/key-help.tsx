@@ -898,6 +898,21 @@ const standardBasics: Array<KeyGroup> = [
   },
 ]
 
+/** Standard mode on a page that only shows (the reports): nothing to edit or tick. */
+const readingBasics: Array<KeyGroup> = [
+  {
+    title: '移動',
+    entries: [
+      ['↑ ↓ ← →', '移動格子'],
+      ['Tab / Shift-Tab', '下一格 / 上一格'],
+      ['Home / End', '這一列的第一格 / 最後一格'],
+      ['Ctrl-Home / Ctrl-End', '第一列 / 最後一列'],
+      ['PageUp / PageDown', '捲一頁'],
+      [':', '打開指令列，指令列在下面「指令」'],
+    ],
+  },
+]
+
 /** What the register adds in standard mode. */
 export const registerStandard: Array<Entry> = [
   ['右鍵 → 新增卡費繳款', '金額帶入最近一期帳單還沒繳的部分，可以再改'],
@@ -1174,6 +1189,63 @@ export const payeeStandard: Array<Entry> = [
   ['右鍵', '合併勾選的、看交易、展開發票公司'],
 ]
 
+/** The 報表 page (ADR-238). */
+export const reportKeys: Array<KeyGroup> = [
+  {
+    title: '移動',
+    entries: [
+      ['j k', '下一行、上一行（方向鍵也可以）；上面的圖畫游標所在的那一行'],
+      ['h l', '前一期、後一期（0 到名稱，$ 到最右邊）'],
+      ['gg G', '第一行、最後一行'],
+      ['Ctrl-d Ctrl-u', '往下、往上半頁（Ctrl-f Ctrl-b 一頁）'],
+      ['Ctrl-e Ctrl-y', '畫面往下、往上捲一行，游標留在畫面裡'],
+      ['gt gT', '下一個、上一個報表'],
+    ],
+  },
+  {
+    title: '看細節',
+    entries: [
+      [
+        'gx Enter',
+        '看這個數字的交易：這一行、這一期，並保留篩選（Ctrl-o 回來）；在名稱、平均、合計欄是整段期間',
+      ],
+      [
+        'za zo zc',
+        '展開、收合子類別或整個區塊；在子類別上 zc 收合上一層（zR 全部展開，zM 只留最上層）',
+      ],
+      [
+        '/',
+        '篩選，和帳戶明細一樣：cat: label: acct: payee: amt: 和文字；date: 是報表的期間',
+      ],
+    ],
+  },
+  {
+    title: '指令',
+    entries: [
+      [':activity', '收支'],
+      [':networth', '淨值：每一期結束時所有帳戶的餘額'],
+      [':budget', '預算與實際：分配了多少、花了多少'],
+      [':month :quarter :year', '一欄是一個月、一季、一年'],
+      [
+        ':by category :by label :by payee :by account',
+        '收支的一行是一個類別、標籤、收付款對象或帳戶',
+      ],
+      [':filter cat:飲食 date:thisyear', '篩選；不寫就跳到篩選列'],
+      [':nofilter', '取消篩選，期間留著'],
+      [':q', '離開'],
+    ],
+  },
+]
+
+/** What the 報表 page adds in standard mode. */
+export const reportStandard: Array<Entry> = [
+  ['點一格', '上面的圖換成那一行，左上角是那一期的數字'],
+  ['連點兩下、Enter', '看那個數字的交易'],
+  ['點左邊的箭頭、空白鍵', '展開或收合子類別'],
+  ['右鍵', '看交易、展開、收合'],
+  ['Ctrl-F', '篩選；date: 是報表的期間'],
+]
+
 /** What the 發票 page adds in standard mode. */
 export const invoiceStandard: Array<Entry> = [
   ['點「交易」', '從候選交易、新增交易、不記錄裡選；金額不同的交易排在最後'],
@@ -1260,6 +1332,7 @@ const paneNames: Record<Pane, string> = {
   invoices: '發票',
   carriers: '載具',
   payees: '收付款對象',
+  reports: '報表',
   main: '其他頁面',
 }
 
@@ -1289,6 +1362,7 @@ export function KeyHelp({
   groups = registerKeys,
   standard = false,
   extra = [],
+  reading = false,
 }: {
   open: boolean
   onClose: () => void
@@ -1299,6 +1373,8 @@ export function KeyHelp({
   standard?: boolean
   /** What the page adds in standard mode. */
   extra?: Array<Entry>
+  /** The page only shows: its keys say nothing of editing. */
+  reading?: boolean
 }) {
   // The page's commands, typed the same in both modes (ADR-155 (7)).
   const commands = groups
@@ -1308,7 +1384,7 @@ export function KeyHelp({
   const shown: Array<KeyGroup> = standard
     ? [
         ...(extra.length > 0 ? [{ title: '這一頁', entries: extra }] : []),
-        ...standardBasics,
+        ...(reading ? readingBasics : standardBasics),
         ...(commands.length > 0 ? [{ title: '指令', entries: commands }] : []),
       ]
     : groups
@@ -1338,7 +1414,7 @@ export function KeyHelp({
           <DialogTitle>快捷鍵</DialogTitle>
           <DialogDescription>
             {standard
-              ? '一般模式的滑鼠和按鍵；改完一格就自動儲存。按 Esc 關閉。'
+              ? `一般模式的滑鼠和按鍵${reading ? '' : '；改完一格就自動儲存'}。按 Esc 關閉。`
               : '和 Vim 一樣，數字可以放在動作前面。按 ? 或 Esc 關閉。'}
           </DialogDescription>
         </DialogHeader>

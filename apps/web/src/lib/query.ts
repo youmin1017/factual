@@ -8,9 +8,10 @@ import type { Transaction } from './register'
 // words of different fields must all hold, free words must all be found.
 // Fields that look at entries (`cat`, `acct`, `amt`, `label`) are held by
 // one entry together; the others look at the transaction. Pure, tested
-// with node; the reports read the same queries later.
+// with node; the reports read the same queries (`report.ts`).
 //
-//   cat:飲食          the category, a path or a name, with what is under it
+//   cat:飲食          the category, a path or a name, with what is under it;
+//                     cat:/其他 only the one at the top, not 飲食/其他
 //   label:車          categories with the label, a parent's counting below it
 //   kind:expense      categories of a kind: expense or income
 //   acct:台新         an account, by name
@@ -19,7 +20,8 @@ import type { Transaction } from './register'
 //   date:2026-11      a day, month, quarter (2026Q3) or year, a range of
 //                     them (2026-01..2026-03, 2026-11.., ..2026-03; the end
 //                     included), or today yesterday thismonth lastmonth
-//                     thisyear lastyear
+//                     thisyear lastyear last6months last12months (any
+//                     number, this month the last of them)
 //   amt:>500          the amount: >, >=, <, <=, = (default); a number with
 //                     its sign compares the signed amount, without one the
 //                     size (hledger's rule)
@@ -215,6 +217,17 @@ export function queryWord(
   return `${field}:${/[\s"]/.test(value) || value === '' ? `"${value.replaceAll('"', '')}"` : value}`
 }
 
+/** A term written as a query has it, quoted when it has to be. */
+export function termText(t: Term): string {
+  const word =
+    t.field === 'text'
+      ? /\s/.test(t.value)
+        ? `"${t.value}"`
+        : t.value
+      : queryWord(t.field, t.value)
+  return t.negate ? `-${word}` : word
+}
+
 // ---------- dates
 
 function pad(n: number): string {
@@ -225,7 +238,8 @@ function iso(y: number, m: number, d: number): string {
   return `${y}-${pad(m)}-${pad(d)}`
 }
 
-function lastDay(y: number, m: number): number {
+/** The last day of a month (1-12). */
+export function lastDay(y: number, m: number): number {
   return new Date(Date.UTC(y, m, 0)).getUTCDate()
 }
 
@@ -257,7 +271,17 @@ function period(text: string, today: Date): DateRange | null {
     case 'lastyear':
       return { from: iso(y0 - 1, 1, 1), to: iso(y0 - 1, 12, 31) }
   }
-  let m = /^(\d{4})$/.exec(text)
+  let m = /^last(\d{1,3})months$/i.exec(text)
+  if (m) {
+    const n = Number(m[1])
+    if (n < 1) return null
+    const first = new Date(y0, m0 - n, 1)
+    return {
+      from: iso(first.getFullYear(), first.getMonth() + 1, 1),
+      to: iso(y0, m0, lastDay(y0, m0)),
+    }
+  }
+  m = /^(\d{4})$/.exec(text)
   if (m) {
     const y = Number(m[1])
     return { from: iso(y, 1, 1), to: iso(y, 12, 31) }
@@ -316,26 +340,37 @@ export function parseAmountTest(text: string): AmountTest | null {
   }
 }
 
+/**
+ * The amounts in minor units a test holds for, both ends included; null
+ * for an open end.
+ */
+export function amountRange(
+  t: AmountTest,
+  minorUnits: number,
+): { min: number | null; max: number | null } {
+  const value = Math.round(t.value * 10 ** minorUnits)
+  switch (t.op) {
+    case '<':
+      return { min: null, max: value - 1 }
+    case '<=':
+      return { min: null, max: value }
+    case '>':
+      return { min: value + 1, max: null }
+    case '>=':
+      return { min: value, max: null }
+    case '=':
+      return { min: value, max: value }
+  }
+}
+
 function amountHolds(
   t: AmountTest,
   minor: number,
   minorUnits: number,
 ): boolean {
-  const scale = 10 ** minorUnits
-  const value = Math.round(t.value * scale)
+  const { min, max } = amountRange(t, minorUnits)
   const a = t.signed ? minor : Math.abs(minor)
-  switch (t.op) {
-    case '<':
-      return a < value
-    case '<=':
-      return a <= value
-    case '>':
-      return a > value
-    case '>=':
-      return a >= value
-    case '=':
-      return a === value
-  }
+  return (min === null || a >= min) && (max === null || a <= max)
 }
 
 // ---------- matching
@@ -371,15 +406,17 @@ const lower = (s: string) => s.toLowerCase()
 
 /**
  * The categories `value` names: a category whose path or name it is, with
- * everything under it; else every category whose path has it in it.
+ * everything under it; else every category whose path has it in it. With a
+ * `/` before it, the whole path only.
  */
 export function categoriesNamed(
   value: string,
   categories: QueryContext['categories'],
 ): Set<string> {
-  const v = lower(value).replace(/\/+$/, '')
+  const whole = value.startsWith('/')
+  const v = lower(value).replace(/^\/|\/+$/g, '')
   const roots = [...categories.values()].filter(
-    (c) => lower(c.path) === v || lower(c.name) === v,
+    (c) => lower(c.path) === v || (!whole && lower(c.name) === v),
   )
   const out = new Set<string>()
   if (roots.length > 0) {
@@ -390,8 +427,24 @@ export function categoriesNamed(
     }
     return out
   }
+  if (whole) return out
   for (const [id, c] of categories) if (lower(c.path).includes(v)) out.add(id)
   return out
+}
+
+/**
+ * The word for one category and what is under it, by its path; with a `/`
+ * when another category is called the same (其他 and 飲食/其他).
+ */
+export function categoryWord(
+  path: string,
+  categories: QueryContext['categories'],
+): string {
+  const p = lower(path)
+  const other = [...categories.values()].some(
+    (c) => lower(c.name) === p && lower(c.path) !== p,
+  )
+  return queryWord('cat', other ? `/${path}` : path)
 }
 
 export function matcher(query: Query, ctx: QueryContext): Matcher {
@@ -801,6 +854,7 @@ function dateWords(today: Date): Array<[word: string, hint: string]> {
     ['lastmonth', '上個月'],
     ['thisyear', '今年'],
     ['lastyear', '去年'],
+    ['last12months', '近 12 個月'],
     ['today', '今天'],
     ['yesterday', '昨天'],
     [`${y}-${pad(m)}`, '本月'],

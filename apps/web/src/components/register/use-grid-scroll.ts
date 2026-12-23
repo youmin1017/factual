@@ -15,7 +15,8 @@ import type { LineBox } from '#/lib/scroll'
 // left. A grid marks the lines its cursor moves between with
 // `data-line={index}` (the cursor's row) and its head row with `data-head`,
 // both inside the scroller; anything taller under a line (a settings line,
-// a field) is revealed by naming it in `target`.
+// a field) is revealed by naming it in `target`. A grid wider than its view
+// (the reports) also says where the cursor's column is, in `across`.
 
 const ROW_HEIGHT = 32
 
@@ -51,6 +52,7 @@ export function useGridScroll(
     target,
     scrollTo,
     missing,
+    across,
   }: {
     /** The cursor's line (its `data-line`). */
     line: number
@@ -69,6 +71,11 @@ export function useGridScroll(
      * grid's line far away); it is then shown below the heads.
      */
     missing?: () => void
+    /**
+     * Where the cursor's column is, shown to the right of the columns that
+     * stay in view (`pinned` px); null while it is on one of those.
+     */
+    across?: { left: number; width: number; pinned: number } | null
   },
 ): {
   /** Half a view of lines (<C-d>, <C-u>). */
@@ -112,6 +119,19 @@ export function useGridScroll(
     // `move` and the callbacks are read from the ref.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scrollRef, line, target])
+
+  const { left, width, pinned } = across ?? {}
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el || left === undefined || width === undefined) return
+    const next = revealTop(
+      { scrollTop: el.scrollLeft, clientHeight: el.clientWidth },
+      left,
+      width,
+      pinned ?? 0,
+    )
+    if (Math.abs(next - el.scrollLeft) >= 1) el.scrollLeft = next
+  }, [scrollRef, left, width, pinned])
 
   const room = () => {
     const el = scrollRef.current
