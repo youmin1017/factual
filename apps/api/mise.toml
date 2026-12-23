@@ -18,7 +18,7 @@ FACTUAL_HTTP_ADDR = ":{{env.FACTUAL_API_PORT}}"
 FACTUAL_DATABASE_URL = "postgres://factual:factual@localhost:{{env.FACTUAL_DB_PORT}}/factual?sslmode=disable"
 # Origin of the web dev server; identity providers redirect back to
 # <FACTUAL_PUBLIC_URL>/api/auth/oidc/callback. Cookies are not Secure over http.
-FACTUAL_PUBLIC_URL = "http://localhost:{{env.FACTUAL_WEB_PORT}}"
+FACTUAL_PUBLIC_URL = "{{ get_env(name='PORTLESS_URL', default='http://localhost:' ~ env.FACTUAL_WEB_PORT) }}"
 # Dev-only key for OIDC client secrets and the flow cookie; every deployment
 # needs its own (openssl rand -base64 32).
 FACTUAL_ENCRYPTION_KEY = "SQeEjaShvZuovCLhHE3qew8DIzf+TVZDs1oBVfTYOPs="

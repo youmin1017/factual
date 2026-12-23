@@ -84,7 +84,7 @@ mise run dev        # 在 dekit 主控台啟動 DB、API :8080、web :3000(q q �
 
 API 啟動時會自動套用尚未執行的 migration。第一次啟動會建立管理員帳號,帳號密碼是 `apps/api/mise.toml` 裡的 `FACTUAL_BOOTSTRAP_ADMIN_*`(僅供本機開發)。開發時 API 文件在 <http://localhost:8080/api/docs>。
 
-本機 port 只寫在根目錄 `mise.toml` 的 `[env]`(`FACTUAL_API_PORT` 8080、`FACTUAL_WEB_PORT` 3000、`FACTUAL_DB_PORT` 5432),API、Vite、`docker-compose.yml` 與 `dekit.yaml` 都從這裡讀。和別的專案撞 port 時,在根目錄不進 git 的 `mise.local.toml` 的 `[env]` 寫同名變數覆寫(在 shell 設定不會生效);改完 `mise run dev:down` 再 `mise run dev`。第三方登入的回呼網址是 `http://localhost:<FACTUAL_WEB_PORT>/api/auth/oidc/callback`。
+本機 port 只寫在根目錄 `mise.toml` 的 `[env]`(`FACTUAL_API_PORT` 8080、`FACTUAL_WEB_PORT` 3000、`FACTUAL_DB_PORT` 5432),API、Vite、`docker-compose.yml` 與 `dekit.yaml` 都從這裡讀。和別的專案撞 port 時用 `mise run pdev`:自動找空的 port,網頁是 `http://factual.localhost:1355`。要固定用別的 port,在 shell 或根目錄不進 git 的 `mise.local.toml` 的 `[env]` 寫同名變數;改完 `mise run dev:down` 再 `mise run dev`。第三方登入的回呼網址是 `http://localhost:<FACTUAL_WEB_PORT>/api/auth/oidc/callback`,用 `pdev` 時是 `http://factual.localhost:1355/api/auth/oidc/callback`。
 
 ### 常用指令
 

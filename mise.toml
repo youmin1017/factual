@@ -17,12 +17,12 @@ config_roots = ["apps/api", "apps/web"]
 
 # Local ports. The API, web and database settings, docker-compose.yml and
 # dekit.yaml all read these. To run beside another project that uses the same
-# ports, set others in the [env] of a git-ignored mise.local.toml next to this
-# file (a variable set in the shell does not override these).
+# ports, `mise run pdev`. Override in the shell or in the [env] of a git-ignored
+# mise.local.toml next to this file.
 [env]
-FACTUAL_API_PORT = "8080"
-FACTUAL_WEB_PORT = "3000"
-FACTUAL_DB_PORT = "5432"
+FACTUAL_API_PORT = "{{ get_env(name='FACTUAL_API_PORT', default='8080') }}"
+FACTUAL_WEB_PORT = "{{ get_env(name='FACTUAL_WEB_PORT', default='3000') }}"
+FACTUAL_DB_PORT = "{{ get_env(name='FACTUAL_DB_PORT', default='5432') }}"
 
 [tools]
 node = "24"
@@ -43,6 +43,20 @@ depends = ["//apps/api:setup"]
 description = "Start DB, API and web in the dekit console (q q stops all, d detaches)"
 raw = true # the console is an interactive TUI
 run = "dekit"
+
+# For running several projects at once: all of them use 3000 and 8080, so this
+# takes free ports instead and gives them a name. mise installs portless for this
+# task only. 1355 is the proxy's port, shared by all projects. A port written in
+# mise.local.toml would win over the free one.
+[tasks.pdev]
+description = "dev on free ports, as http://factual.localhost:1355"
+raw = true
+tools = { "npm:portless" = "0.19.0" }
+run = [
+  "dekit down || true", # a stack that still runs would keep its old ports
+  "portless proxy start --port 1355 --no-tls",
+  "portless run --name api.factual --port-var FACTUAL_API_PORT portless run --name factual --port-var FACTUAL_WEB_PORT dekit",
+]
 
 [tasks."dev:down"]
 description = "Stop the dev stack started by dev"
