@@ -10,13 +10,13 @@ import { say } from '#/components/phone/toast'
 import { Button } from '#/components/ui/button'
 import { ledgerChanged } from '#/lib/budget'
 import { formatAmount } from '#/lib/money'
-import { reviewInput, reviewParts } from '#/lib/phone-review'
 import {
   categoryCells,
   categoryChoices,
   entryAccounts,
 } from '#/lib/quick-entry'
 import { isoDate } from '#/lib/register'
+import { reviewInput, reviewParts } from '#/lib/review'
 import type { Account, Budget } from '#/lib/budget'
 import type { Context, Row, Transaction } from '#/lib/register'
 
@@ -50,7 +50,13 @@ export function ReviewSheet({
       }}
       title={tx?.payeeName || tx?.note || '分帳'}
       description={
-        tx?.needsReview ? '別人記的分帳，看過沒問題就確認。' : undefined
+        !tx
+          ? undefined
+          : reviewParts(tx, ctx).payment
+            ? '別人記的分帳，是你付的錢：選了付款帳戶就確認。'
+            : tx.needsReview
+              ? '別人記的分帳，看過沒問題就確認。'
+              : undefined
       }
     >
       {tx && (
@@ -90,6 +96,8 @@ function Review({
   const [busy, setBusy] = useState(false)
   const money = (n: number) => formatAmount(n, budget.minorUnits)
   const changed = paidFrom !== null || Object.keys(chosen).length > 0
+  // It waits until the account that paid is named (ADR-239).
+  const unnamed = payment !== null && paidFrom === null
   const today = isoDate(new Date())
   // Whom it is with: the friend's or the group's own account.
   const party = tx.entries
@@ -109,7 +117,13 @@ function Review({
       if (error) return setProblem(error)
       await ledgerChanged(queryClient, budget.id)
       onClose()
-      say(tx.needsReview ? '已確認' : '已儲存')
+      say(
+        unnamed
+          ? '已儲存，還要選付款帳戶才算確認'
+          : tx.needsReview
+            ? '已確認'
+            : '已儲存',
+      )
     } catch {
       setProblem(OFFLINE)
     } finally {
@@ -164,10 +178,20 @@ function Review({
         <FormError>{problem}</FormError>
         <Button
           className="h-12 w-full text-base"
-          disabled={busy || (!changed && !tx.needsReview)}
-          onClick={() => void save()}
+          disabled={busy || (!changed && !unnamed && !tx.needsReview)}
+          onClick={() =>
+            unnamed && !changed ? setPicking('account') : void save()
+          }
         >
-          {busy ? '儲存中…' : tx.needsReview ? '確認' : '儲存'}
+          {busy
+            ? '儲存中…'
+            : unnamed
+              ? changed
+                ? '儲存'
+                : '選付款帳戶'
+              : tx.needsReview
+                ? '確認'
+                : '儲存'}
         </Button>
         {party && (
           <Link

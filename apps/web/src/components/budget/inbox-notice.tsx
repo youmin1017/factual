@@ -34,7 +34,7 @@ export function InboxNotice({
       key: 'review',
       text: `${s.review} 筆待確認`,
       q: 'is:review',
-      hint: '別人記的分帳、估計金額的排程：看過後在明細用 :review 確認',
+      hint: '別人記的分帳、估計金額的排程：看過沒問題就在明細按「確認」',
     },
   ].filter((x) => !!x)
   return (

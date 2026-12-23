@@ -73,7 +73,7 @@ func addAccountTools(srv *mcp.Server, m *mcpCaller) {
 		"Delete accounts that have no transactions besides their opening balance (close the others instead). All are deleted or none.", true),
 		answer(m.deleteAccounts))
 	mcp.AddTool(srv, writes("review_transactions", "Confirm transactions to review",
-		"Confirm transactions that wait for review (待確認: posted by a schedule with an estimated amount, or written for the caller from a shared expense someone else recorded), as :review does: they stay as they are and stop asking. Read them first with get_register (needsReview); change any that is wrong with update_transaction, which confirms it too.", false),
+		"Confirm transactions that wait for review (待確認: posted by a schedule with an estimated amount, or written for the caller from a shared expense someone else recorded), as :review does: they stay as they are and stop asking. Read them first with get_register (needsReview); change any that is wrong with update_transaction, which confirms it too. One the caller paid (an entry on 待確認付款) is not confirmed until update_transaction says which account paid (paidFrom): ask when it is not known.", false),
 		answer(m.reviewTransactions))
 }
 
@@ -321,5 +321,5 @@ func (m *mcpCaller) reviewTransactions(ctx context.Context, in reviewIn) (any, e
 	if err := m.call(ctx, "POST", "/budgets/"+b.Id.String()+"/transactions/reviewed", nil, body, &out); err != nil {
 		return nil, err
 	}
-	return map[string]any{"confirmed": out.Reviewed, "note": "ids that needed no review were passed over"}, nil
+	return map[string]any{"confirmed": out.Reviewed, "note": "ids that needed no review, or still wait for the account that paid (paidFrom of update_transaction), were passed over"}, nil
 }

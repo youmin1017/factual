@@ -842,13 +842,23 @@ export function toInput(row: Row, ctx: Context): TransactionInput {
       lineEntries(l, row.accountId, ctx, row.cleared),
     )
   } else if (row.locked === 'foreign' && row.base) {
-    entries = row.base.entries.map((e) => ({
-      accountId: e.accountId,
-      categoryId: e.categoryId,
-      amount: e.amount,
-      memo: e.memo,
-      cleared: e.accountId === row.accountId ? row.cleared : e.cleared,
-    }))
+    // On an account the transaction was not on: the one that paid what
+    // waited for its account (`payFrom`, ADR-239).
+    const named = !row.base.entries.some((e) => e.accountId === row.accountId)
+    entries = row.base.entries.map((e) => {
+      const paid =
+        named &&
+        e.categoryId === null &&
+        ctx.accounts.get(e.accountId)?.splitting === 'suspense'
+      return {
+        accountId: paid ? row.accountId : e.accountId,
+        categoryId: e.categoryId,
+        amount: e.amount,
+        memo: e.memo,
+        cleared:
+          paid || e.accountId === row.accountId ? row.cleared : e.cleared,
+      }
+    })
   } else if (row.transferTo) {
     const other = ctx.accounts.get(row.transferTo)
     const crossing = Boolean(me && other && me.onBudget !== other.onBudget)

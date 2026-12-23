@@ -159,6 +159,29 @@ func (q *Queries) GetTransactionOwners(ctx context.Context, ids []uuid.UUID) ([]
 	return items, nil
 }
 
+const keepPaymentWaiting = `-- name: KeepPaymentWaiting :exec
+update transactions t
+   set needs_review = true
+ where t.budget_id = $1 and t.id = $2
+   and exists (
+        select 1
+          from entries e
+          join accounts a on a.id = e.account_id
+         where e.transaction_id = t.id and a.kind = 'suspense')
+`
+
+type KeepPaymentWaitingParams struct {
+	BudgetID uuid.UUID
+	ID       uuid.UUID
+}
+
+// Saving reviews a transaction, but not one whose payment still waits for
+// its account (ADR-239).
+func (q *Queries) KeepPaymentWaiting(ctx context.Context, arg KeepPaymentWaitingParams) error {
+	_, err := q.db.Exec(ctx, keepPaymentWaiting, arg.BudgetID, arg.ID)
+	return err
+}
+
 const listAccountRefs = `-- name: ListAccountRefs :many
 select id, on_budget, (closed_at is not null)::boolean as closed,
        (kind not in ('friend', 'suspense'))::boolean as by_hand,
@@ -610,9 +633,14 @@ func (q *Queries) ListTransactionShapes(ctx context.Context, ids []uuid.UUID) ([
 }
 
 const markReviewed = `-- name: MarkReviewed :execrows
-update transactions
+update transactions t
    set needs_review = false, updated_at = now()
- where budget_id = $1 and id = any($2::uuid[]) and needs_review
+ where t.budget_id = $1 and t.id = any($2::uuid[]) and t.needs_review
+   and not exists (
+        select 1
+          from entries e
+          join accounts a on a.id = e.account_id
+         where e.transaction_id = t.id and a.kind = 'suspense')
 `
 
 type MarkReviewedParams struct {
@@ -620,6 +648,8 @@ type MarkReviewedParams struct {
 	Ids      []uuid.UUID
 }
 
+// One whose payment waits for its account (the suspense account, ADR-038)
+// is not confirmed until the account is named (ADR-239).
 func (q *Queries) MarkReviewed(ctx context.Context, arg MarkReviewedParams) (int64, error) {
 	result, err := q.db.Exec(ctx, markReviewed, arg.BudgetID, arg.Ids)
 	if err != nil {

@@ -37,7 +37,7 @@ import (
 )
 
 // mcpVersion is the connector's version as MCP clients see it.
-const mcpVersion = "1.4.0"
+const mcpVersion = "1.5.0"
 
 const mcpInstructions = `Factual is a self-hosted envelope budget: income goes to a pool (資金池), allocations move it into envelopes (預算, one per expense category or pooled parent), and an envelope's balance carries over from month to month. 可動用 (available) is an envelope's balance less what its schedules and goals hold. Amounts are integers in the budget's minor units (minorUnits from list_budgets; TWD has 0, so 1200 is NT$1,200); negative activity is spending. Every budget tool takes budgetId and defaults to the caller's default budget. get_summary gives where the budget stands today and get_months how income and spending went month by month; get_report adds up any range by month, quarter or year (income and spending by category, label, payee or account; net worth; allocated against spent).`
 

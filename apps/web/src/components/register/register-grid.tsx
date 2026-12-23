@@ -94,6 +94,14 @@ import {
   validateRow,
   withSplits,
 } from '#/lib/register'
+import {
+  onPaymentSide,
+  payFrom,
+  payingAccounts,
+  paymentOf,
+  waitingFor,
+  waitingHint,
+} from '#/lib/review'
 import { nextOccurrences } from '#/lib/schedule-rule'
 import {
   installmentBlocked,
@@ -124,6 +132,7 @@ import type {
   SplitLine,
   Transaction,
 } from '#/lib/register'
+import type { Waiting } from '#/lib/review'
 import type { ScheduleInput } from '#/lib/schedules'
 import type { Suggestion } from './cell-editor'
 
@@ -233,6 +242,7 @@ const changingKeys = new Set<Key>([
   'O',
   'p',
   'P',
+  'A',
   'x',
   'u',
   '<C-r>',
@@ -924,6 +934,7 @@ export function RegisterGrid({
     const reason = editable(row, 'account')
     if (reason) return say(reason, 'error')
     if (row.planned) return say('預定的交易請到排程頁改帳戶', 'error')
+    if (paymentOf(row, ctx)) return nameAccount(row, clear)
     setEdit(clear ? '' : accountName(row.accountId))
     setPick(0)
     setNavigated(false)
@@ -1023,6 +1034,10 @@ export function RegisterGrid({
       .slice(from, to + 1)
       .filter((r) => !seen.has(r.id) && Boolean(seen.add(r.id)))
       .map((r) => r.key)
+  }
+
+  function rowsOf(keys: Array<string>): Array<Row> {
+    return rows.filter((r) => keys.includes(r.key))
   }
 
   /** The keys of the transactions with these ids: the first row of each. */
@@ -1514,7 +1529,7 @@ export function RegisterGrid({
     bulkKeys.current = usable
     const skipped = keys.length - usable.length
     // Visual mode's selection runs to the cursor: it stays where it is.
-    if (standard) {
+    if (standard || col !== columns[cursor.col]) {
       setCursor({ row: firstIndex(usable), col: columns.indexOf(col) })
     }
     setCaretPoint(null)
@@ -1632,6 +1647,10 @@ export function RegisterGrid({
       if (col === 'date' || col === 'outflow' || col === 'inflow') {
         return '分帳產生的交易：日期和金額請到分帳頁修改'
       }
+      // Only what the user paid is theirs to say the account of (ADR-239).
+      if (col === 'account') {
+        return paymentOf(row, ctx) ? null : '分帳產生的交易：帳戶請到分帳頁修改'
+      }
     } else if (row.base) {
       const kept = splittingProblem(row, ctx)
       if (kept) return kept
@@ -1660,8 +1679,11 @@ export function RegisterGrid({
     switch (col) {
       case 'date':
         return formatDate(row.date)
-      case 'account':
-        return accountName(row.accountId)
+      case 'account': {
+        // On what waits for its account: the one named, none yet.
+        const payment = paymentOf(row, ctx)
+        return accountName(payment ? payment.accountId : row.accountId)
+      }
       case 'payee':
         return row.transferTo ? `@${accountName(row.transferTo)}` : row.payee
       case 'note':
@@ -1695,11 +1717,43 @@ export function RegisterGrid({
     }
     const reason = editable(row, col)
     if (reason) return say(reason, 'error')
+    if (col === 'account' && paymentOf(row, ctx)) return nameAccount(row, clear)
     setEdit(clear ? '' : cellText(row, col))
     setPick(0)
     setNavigated(false)
     setBulk(false)
     setMode('insert')
+  }
+
+  /**
+   * Asks which account what the user paid was from (ADR-239): in the cell
+   * of the payment's own line where accounts are a column, else on the
+   * detail line under the transaction.
+   */
+  function nameAccount(row: Row, clear = false) {
+    const payment = paymentOf(row, ctx)
+    if (!payment) return
+    const col = columns.indexOf('account')
+    const line = rows.findIndex((r) => r.id === row.id && onPaymentSide(r, ctx))
+    if (col >= 0 && line >= 0) {
+      setCursor({ row: line, col })
+      setOnDetail(null)
+    } else {
+      const index = rows.findIndex((r) => r.key === row.key)
+      setCursor((c) => ({ ...c, row: index }))
+      setExpanded((m) => new Set(m).add(row.key))
+      setOnDetail(row.key)
+      setDetailCell(0)
+    }
+    setCaretPoint(null)
+    setEdit(clear ? '' : accountName(payment.accountId))
+    setPick(0)
+    setNavigated(false)
+    setBulk(false)
+    setMode('insert')
+    say(
+      `${payment.amount < 0 ? '你付的' : '你收到的'} ${formatAmount(Math.abs(payment.amount), ctx.minorUnits)} 是哪個帳戶？打名稱或用 ↓ 選，Enter 採用${standard ? '就確認' : '，:w 儲存並確認'}`,
+    )
   }
 
   /** Open accounts a row can be on, or transfer to. */
@@ -1715,13 +1769,15 @@ export function RegisterGrid({
     // option is offered, that one first.
     const own = bulk ? null : cellText(current, column)
     if (column === 'account') {
-      const accounts = openAccounts(null, atDetail ? undefined : shown).map(
-        (a) => ({
-          value: a.name,
-          label: a.name,
-          hint: a.onBudget ? '預算內' : '預算外',
-        }),
-      )
+      const accounts = (
+        paymentOf(current, ctx)
+          ? payingAccounts(ctx)
+          : openAccounts(null, atDetail ? undefined : shown)
+      ).map((a) => ({
+        value: a.name,
+        label: a.name,
+        hint: a.onBudget ? '預算內' : '預算外',
+      }))
       return rankCell(accounts, edit, own, (a) => a.value)
     }
     if (column === 'payee') {
@@ -1805,6 +1861,14 @@ export function RegisterGrid({
         break
       }
       case 'account': {
+        if (paymentOf(row, ctx)) {
+          // Left without one, it goes on waiting.
+          if (value === '') break
+          const from = payingAccounts(ctx).find((a) => a.name === value)
+          if (!from) return `找不到預算內的帳戶「${value}」`
+          Object.assign(patch, payFrom(row, from.id, ctx))
+          break
+        }
         const account = openAccounts(null, atDetail ? undefined : shown).find(
           (a) => a.name === value,
         )
@@ -1955,8 +2019,12 @@ export function RegisterGrid({
     const highlighted = options[Math.min(pick, options.length - 1)].value
     // Picked with Ctrl-n/Ctrl-p or the arrows, even before anything is typed.
     if (navigated) return highlighted
-    // A row needs an account; for the other cells nothing typed clears them.
-    if (edit === '') return column === 'account' ? highlighted : edit
+    // A row needs an account, though what was paid is never guessed; for
+    // the other cells nothing typed clears them.
+    if (edit === '') {
+      const waits = !!current && !!paymentOf(current, ctx)
+      return column === 'account' && !waits ? highlighted : edit
+    }
     if (column === 'category') {
       return findCategory(edit, ctx.categories.values()) ? edit : highlighted
     }
@@ -2272,13 +2340,14 @@ export function RegisterGrid({
    * Reads the register again after the server changed it, keeping every
    * unsaved change (they are laid over it as drafts are).
    */
-  async function refresh() {
+  async function refresh(): Promise<Array<Row>> {
     const fresh = await reload()
     const kept = rows.filter((r) => rowStatus(r, ctx) !== 'clean')
     const next = visible(initialRows(fresh, view.accounts, kept).rows, rows)
     history.current = { undo: [], redo: [] }
     setRows(next)
     setCursor((c) => ({ ...c, row: clamp(c.row, next.length) }))
+    return next
   }
 
   const seenStamp = useRef(stamp)
@@ -2342,12 +2411,33 @@ export function RegisterGrid({
     }
   }
 
-  /** :review: confirms transactions a schedule posted with an estimate. */
+  /**
+   * 確認 (`A`, `:review`, a line's button; ADR-239): the transactions among
+   * these rows that wait to be looked over are fine as they are, at once.
+   * One the user paid is asked the account of first; one changed here is
+   * confirmed by saving it.
+   */
   async function review(targets: Array<Row>) {
-    const ids = [
-      ...new Set(targets.filter((r) => r.base?.needsReview).map((r) => r.id)),
-    ]
-    if (ids.length === 0) return say('這裡沒有待確認的交易（標著 ? 的那些）')
+    const seen = new Set<string>()
+    const waiting = targets.filter(
+      (r) => waitingFor(r, ctx) && !seen.has(r.id) && Boolean(seen.add(r.id)),
+    )
+    if (waiting.length === 0) {
+      return say('這裡沒有待確認的交易（標著 ? 的那些）')
+    }
+    const unnamed = waiting.filter((r) => waitingFor(r, ctx) === 'account')
+    if (unnamed.length === waiting.length) {
+      return unnamed.length > 1 && columns.includes('account')
+        ? startBulk(
+            unnamed.map((r) => r.key),
+            'account',
+          )
+        : nameAccount(unnamed[0])
+    }
+    const ids = waiting
+      .filter((r) => !unnamed.includes(r) && rowStatus(r, ctx) === 'clean')
+      .map((r) => r.id)
+    if (ids.length === 0) return say('改過的交易，:w 儲存時就一起確認')
     setSaving(true)
     try {
       const { data, error } = await api.POST(
@@ -2355,8 +2445,20 @@ export function RegisterGrid({
         { params: { path: { budgetId } }, body: { ids } },
       )
       if (error) return say(messageFor(error.code, error.message), 'error')
-      await refresh()
-      say(`已確認 ${data.reviewed} 筆交易的金額`)
+      const next = await refresh()
+      // Through a filtered list, on to the next one that waits.
+      if (match) {
+        const waits = (r: Row) =>
+          waitingFor(r, ctx) !== null && rowStatus(r, ctx) === 'clean'
+        const below = next.findIndex((r, i) => i >= cursor.row && waits(r))
+        const at = below >= 0 ? below : next.findIndex(waits)
+        if (at >= 0) setCursor((c) => ({ ...c, row: at }))
+      }
+      say(
+        `已確認 ${data.reviewed} 筆${
+          unnamed.length > 0 ? `；還有 ${unnamed.length} 筆要先選付款帳戶` : ''
+        }`,
+      )
     } catch {
       say('無法連線至伺服器', 'error')
     } finally {
@@ -2836,7 +2938,10 @@ export function RegisterGrid({
             invoiceNumbers(invoiceOf(current) ?? '').length > 1
           )
             return setPeek(current.key)
-          const text = cellText(current, column)
+          const text =
+            column === 'account'
+              ? accountName(current.accountId)
+              : cellText(current, column)
           say(text ? `${labels[column]}：${text}` : `${labels[column]}是空的`)
         })
       case '/':
@@ -2885,6 +2990,11 @@ export function RegisterGrid({
           return done(() => {
             endVisual()
             toggleCleared(range)
+          })
+        case 'A':
+          return done(() => {
+            endVisual()
+            void review(rowsOf(transactionKeys(range)))
           })
         case 'c':
         case 's':
@@ -2951,6 +3061,8 @@ export function RegisterGrid({
         return done(() => paste(false))
       case 'x':
         return done(() => toggleCleared(counted))
+      case 'A':
+        return done(() => void review(rowsOf(transactionKeys(counted))))
       case 'u':
         return done(undo)
       case '<C-r>':
@@ -3319,6 +3431,7 @@ export function RegisterGrid({
     const n = chosen.length
     const some = n > 0
     const planned = chosen.some((r) => r.planned)
+    const waiting = chosen.filter((r) => waitingFor(r, ctx))
     // A menu action ends a visual selection, as its key would.
     const act = (run: () => void) => () => {
       if (mode === 'visual') endVisual()
@@ -3333,6 +3446,18 @@ export function RegisterGrid({
     }
     return (
       <>
+        {waiting.length > 0 && (
+          <>
+            <ContextMenuItem onSelect={act(() => void review(waiting))}>
+              {waiting.every((r) => waitingFor(r, ctx) === 'account')
+                ? '選付款帳戶'
+                : '確認'}
+              {waiting.length > 1 ? ` ${waiting.length} 筆` : ''}
+              {shortcut('A', '')}
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+          </>
+        )}
         <ContextMenuItem
           disabled={!some}
           onSelect={act(() => copyToClipboard(keys))}
@@ -3395,7 +3520,6 @@ export function RegisterGrid({
                 </ContextMenuItem>
               </>
             )}
-            <ContextMenuItem onSelect={cmd('review')}>確認金額</ContextMenuItem>
             <ContextMenuItem onSelect={cmd('schedule')}>
               用這筆建立排程
             </ContextMenuItem>
@@ -3446,6 +3570,20 @@ export function RegisterGrid({
 
   // ---------- render
 
+  /**
+   * The line of each waiting transaction that has its button: the
+   * payment's own when its account is asked for, else the first shown.
+   */
+  const confirmOn = new Map<string, string>()
+  for (const r of rows) {
+    const waits = waitingFor(r, ctx)
+    if (
+      waits &&
+      (!confirmOn.has(r.id) || (waits === 'account' && onPaymentSide(r, ctx)))
+    )
+      confirmOn.set(r.id, r.key)
+  }
+
   const options = suggestions()
   const problem = current ? problems.get(current.id) : undefined
   /** On a card's row: which statement it is billed in. */
@@ -3459,12 +3597,24 @@ export function RegisterGrid({
     current && keptBalance !== null
       ? `${formatDate(current.date)}${isAdjustment(current) ? '結束時' : '開始時'}的餘額固定是 ${formatAmount(keptBalance, ctx.minorUnits)}：補記更早的交易不會改變它，金額由系統計算`
       : null
+  /** On a row that waits to be looked over: why, and what confirms it. */
+  const waitHint =
+    current && mode === 'normal'
+      ? waitingHint(
+          current,
+          ctx,
+          { changed: statuses[cursor.row] !== 'clean', standard },
+          (v) => formatAmount(v, ctx.minorUnits),
+        )
+      : null
   const line =
     mode === 'command'
       ? null
       : (message ??
         (problem ? { text: problem.message, tone: 'error' as const } : null) ??
-        (billing ? { text: billing, tone: 'info' as const } : null) ??
+        (billing && !waitHint
+          ? { text: billing, tone: 'info' as const }
+          : null) ??
         (keeping ? { text: keeping, tone: 'info' as const } : null))
 
   return (
@@ -3478,6 +3628,14 @@ export function RegisterGrid({
           addLabel="新增交易"
           unit="筆"
           actions={[
+            ...(rows.some((r) => ticked.has(r.id) && waitingFor(r, ctx))
+              ? [
+                  {
+                    label: '確認',
+                    run: () => void review(rowsOf(targetKeys())),
+                  },
+                ]
+              : []),
             { label: '複製', run: () => copyToClipboard(targetKeys()) },
             { label: '核對', run: () => toggleClearedRows(targetKeys()) },
             {
@@ -3738,6 +3896,24 @@ export function RegisterGrid({
                           !rows[v.index + 1].planned
                         }
                         status={statuses[v.index]}
+                        waits={
+                          statuses[v.index] === 'clean'
+                            ? waitingFor(row, ctx)
+                            : null
+                        }
+                        onConfirm={
+                          confirmOn.get(row.id) === row.key
+                            ? () => {
+                                if (mode === 'insert' && !commitCell(edit))
+                                  return
+                                if (mode === 'visual') endVisual()
+                                setMode('normal')
+                                setCursor((c) => ({ ...c, row: v.index }))
+                                gridRef.current?.focus({ preventScroll: true })
+                                void review([row])
+                              }
+                            : undefined
+                        }
                         problem={problems.get(row.id)}
                         balance={balances[v.index]}
                         selected={
@@ -3823,7 +3999,11 @@ export function RegisterGrid({
                               ? 'amount'
                               : undefined
                         }
-                        width={layout.widths[column]}
+                        width={
+                          atDetail
+                            ? DETAIL_WIDTHS[detailCell]
+                            : layout.widths[column]
+                        }
                         options={feed.waiting ? [] : options}
                         pick={takenIndex(options)}
                         onChange={(value) => {
@@ -3935,17 +4115,32 @@ export function RegisterGrid({
           // Only the basics; `?` lists every key.
           <Hints
             text={
-              standard
-                ? '點格子編輯 · Enter 下一列 · Tab 下一格 · Esc 取消 · 右鍵更多動作 · : 指令 · 改完自動儲存'
-                : selection
-                  ? `已選 ${selection.to - selection.from + 1} 列 · d 刪除 · y 複製 · c 修改 · ? 快捷鍵`
-                  : 'hjkl 移動 · i 編輯 · o 新增 · x 核對 · :w 儲存 · ? 快捷鍵'
+              waitHint
+                ? waitHint
+                : standard
+                  ? '點格子編輯 · Enter 下一列 · Tab 下一格 · Esc 取消 · 右鍵更多動作 · : 指令 · 改完自動儲存'
+                  : selection
+                    ? `已選 ${selection.to - selection.from + 1} 列 · ${
+                        rows
+                          .slice(selection.from, selection.to + 1)
+                          .some((r) => waitingFor(r, ctx))
+                          ? 'A 確認 · '
+                          : ''
+                      }d 刪除 · y 複製 · c 修改 · ? 快捷鍵`
+                    : 'hjkl 移動 · i 編輯 · o 新增 · x 核對 · :w 儲存 · ? 快捷鍵'
             }
           />
         )}
       </div>
     </div>
   )
+}
+
+/** What a line that waits says of itself, on its mark and its button. */
+const waitingTitles: Record<Waiting, string> = {
+  account: '別人記的分帳，是你付的錢：選是哪個帳戶付的',
+  shared: '別人記的分帳：沒問題就確認，也可以先改類別或備註',
+  estimate: '排程用估計金額記的：金額對就確認，不對就直接改',
 }
 
 function RowView({
@@ -3962,6 +4157,8 @@ function RowView({
   history,
   layout,
   status,
+  waits,
+  onConfirm,
   problem,
   balance,
   selected,
@@ -3993,6 +4190,10 @@ function RowView({
   history: boolean
   layout: Layout
   status: RowStatus
+  /** What it waits for before it is confirmed (ADR-239); null for nothing. */
+  waits: Waiting | null
+  /** Its button's; absent on the line of the transaction without one. */
+  onConfirm?: () => void
   problem: RowProblem | undefined
   balance: number
   selected: boolean
@@ -4016,15 +4217,13 @@ function RowView({
 }) {
   const marker = problem
     ? '!'
-    : status === 'clean' && row.base?.needsReview
+    : waits
       ? '?'
       : { clean: '', new: '+', changed: '~', deleted: '-' }[status]
   /** An untouched 預定 row (ADR-085): dimmed, not in the balance yet. */
   const planned = row.planned && status === 'clean'
-  /** An estimated amount: a 預定 one, or one posted that waits for :review. */
-  const estimate =
-    (planned && row.planned?.estimate) ||
-    (status === 'clean' && row.base?.needsReview)
+  /** An estimated amount: a 預定 one, or one posted and not confirmed yet. */
+  const estimate = (planned && row.planned?.estimate) || waits === 'estimate'
   const money = (value: number) =>
     `${estimate ? '~' : ''}${formatAmount(value, ctx.minorUnits)}`
   const transfer = row.transferTo ? ctx.accounts.get(row.transferTo) : undefined
@@ -4061,6 +4260,24 @@ function RowView({
     onTick && 'cursor-text',
   )
 
+  /** 確認, or asking for the account that paid (ADR-239). */
+  const confirm = waits && onConfirm && (
+    <button
+      type="button"
+      tabIndex={-1}
+      title={waitingTitles[waits]}
+      // The line's own click edits; this one only confirms.
+      onMouseDown={(e) => {
+        e.preventDefault()
+        e.stopPropagation()
+      }}
+      onClick={onConfirm}
+      className="h-5 shrink-0 cursor-pointer rounded border border-kraft/60 bg-kraft/10 px-1.5 text-xs text-kraft-ink hover:bg-kraft/25"
+    >
+      {waits === 'account' ? '選付款帳戶' : '確認'}
+    </button>
+  )
+
   function content(c: Column, col: number): React.ReactNode {
     switch (c) {
       case 'date':
@@ -4084,9 +4301,13 @@ function RowView({
             // A long name cut off is shown whole on hover.
             title={ctx.accounts.get(row.accountId)?.name}
           >
-            <span className="truncate">
-              {ctx.accounts.get(row.accountId)?.name ?? ''}
-            </span>
+            {waits === 'account' && confirm ? (
+              confirm
+            ) : (
+              <span className="truncate">
+                {ctx.accounts.get(row.accountId)?.name ?? ''}
+              </span>
+            )}
           </span>
         )
       case 'payee':
@@ -4124,6 +4345,11 @@ function RowView({
                 → {movedTo}
               </span>
             )}
+            {/* Its account is asked for in the account's own cell. */}
+            {confirm &&
+              !(waits === 'account' && layout.columns.includes('account')) && (
+                <span className="ml-auto flex shrink-0 pl-1">{confirm}</span>
+              )}
           </span>
         )
       case 'note':
@@ -4298,8 +4524,8 @@ function RowView({
           problem?.message ??
           (planned
             ? `預定：${row.planned?.occurrence} 這一期，還沒入帳（:post 入帳、:skip 略過，或直接改）`
-            : marker === '?'
-              ? '排程用估計金額記的，確認後 :review（或直接改金額）'
+            : waits
+              ? waitingTitles[waits]
               : undefined)
         }
       >
@@ -4433,7 +4659,12 @@ function DetailRow({
   /** A cell clicked: `enter` on a double click. */
   onPick: (cell: number, enter: boolean) => void
 }) {
-  const now = ctx.accounts.get(row.accountId)?.name ?? ''
+  // What the user paid of a shared expense is asked its account here
+  // (ADR-239), the friend's or group's own being theirs to keep.
+  const payment = paymentOf(row, ctx)
+  const now =
+    ctx.accounts.get((payment ? payment.accountId : row.accountId) ?? '')
+      ?.name ?? '還沒選'
   const was = row.base?.entries.some((e) => e.accountId === row.accountId)
   const from = row.key.split(':').at(-1)
   const before =
@@ -4465,7 +4696,7 @@ function DetailRow({
         className="absolute inset-y-0 border-l-2 border-kraft/60"
         style={{ left: lefts[0] - 64 }}
       />
-      {label('帳戶', lefts[0])}
+      {label(payment ? '付款帳戶' : '帳戶', lefts[0])}
       <span
         role="gridcell"
         className="absolute inset-y-0 flex cursor-text items-center gap-2 px-2"

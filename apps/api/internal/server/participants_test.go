@@ -160,7 +160,41 @@ func TestParticipantsTransactions(t *testing.T) {
 		}
 		edit.Entries = append(edit.Entries, in)
 	}
+	// Without the account that paid it goes on waiting, whether it is
+	// confirmed or saved with another category (ADR-239).
+	review := func(ids ...uuid.UUID) int32 {
+		t.Helper()
+		rec := ming.do(http.MethodPost, budgetPath(mb, "/transactions/reviewed"), api.TransactionIds{Ids: ids})
+		wantStatus(t, rec, http.StatusOK)
+		var out api.Reviewed
+		decode(t, rec, &out)
+		return out.Reviewed
+	}
+	waits := func() bool {
+		t.Helper()
+		return sharedTransaction(t, ming, mb, theirAccount, taxi.Id).NeedsReview
+	}
+	if n := review(x.Id); n != 0 || !waits() {
+		t.Fatalf("confirmed %d without the account that paid", n)
+	}
+	unnamed := edit
+	unnamed.Entries = append([]api.EntryInput{}, edit.Entries...)
+	for i, e := range unnamed.Entries {
+		if e.AccountId == mingBank.Id {
+			unnamed.Entries[i].AccountId = suspense
+		}
+	}
+	wantStatus(t, save(ming, mb, []api.TransactionInput{unnamed}), http.StatusOK)
+	if !waits() {
+		t.Fatal("a category confirmed a payment without its account")
+	}
 	wantStatus(t, save(ming, mb, []api.TransactionInput{edit}), http.StatusOK)
+	if waits() {
+		t.Fatal("naming the account did not confirm it")
+	}
+	if n := review(d.Id); n != 1 {
+		t.Fatalf("confirmed %d of the dinner", n)
+	}
 	moved := edit
 	moved.Entries = append([]api.EntryInput{}, edit.Entries...)
 	moved.Entries[0].Amount--

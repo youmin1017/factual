@@ -432,6 +432,10 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 				if err := rememberCategory(ctx, q, budgetID, caller.UUID, u); err != nil {
 					return err
 				}
+				// Saved without the account that paid, it still waits (ADR-239).
+				if err := q.KeepPaymentWaiting(ctx, db.KeepPaymentWaitingParams{BudgetID: budgetID, ID: u.Id}); err != nil {
+					return err
+				}
 			}
 			if o := u.Occurrence; o != nil {
 				_, err := q.SetTransactionOccurrence(ctx, db.SetTransactionOccurrenceParams{

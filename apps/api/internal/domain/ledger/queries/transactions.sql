@@ -126,9 +126,28 @@ update transactions set schedule_id = $2, occurrence_date = $3
  where id = $1 and schedule_id is null;
 
 -- name: MarkReviewed :execrows
-update transactions
+-- One whose payment waits for its account (the suspense account, ADR-038)
+-- is not confirmed until the account is named (ADR-239).
+update transactions t
    set needs_review = false, updated_at = now()
- where budget_id = sqlc.arg(budget_id) and id = any(sqlc.arg(ids)::uuid[]) and needs_review;
+ where t.budget_id = sqlc.arg(budget_id) and t.id = any(sqlc.arg(ids)::uuid[]) and t.needs_review
+   and not exists (
+        select 1
+          from entries e
+          join accounts a on a.id = e.account_id
+         where e.transaction_id = t.id and a.kind = 'suspense');
+
+-- name: KeepPaymentWaiting :exec
+-- Saving reviews a transaction, but not one whose payment still waits for
+-- its account (ADR-239).
+update transactions t
+   set needs_review = true
+ where t.budget_id = sqlc.arg(budget_id) and t.id = sqlc.arg(id)
+   and exists (
+        select 1
+          from entries e
+          join accounts a on a.id = e.account_id
+         where e.transaction_id = t.id and a.kind = 'suspense');
 
 -- name: SetDayOrder :exec
 -- Where a transaction stands within its day (ADR-178); nothing else of it

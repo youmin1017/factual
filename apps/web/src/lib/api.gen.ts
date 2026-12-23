@@ -1180,9 +1180,11 @@ export interface paths {
     /**
      * Confirm transactions that need review (:review)
      * @description Clears `needsReview` on the transactions given (a schedule posted
-     *     them with an estimated amount, ADR-085). Ids that are not in the
-     *     budget or need no review are ignored. Saving a transaction through
-     *     the batch endpoint confirms it too.
+     *     them with an estimated amount, ADR-085, or someone else recorded the
+     *     shared expense). Ids that are not in the budget or need no review are
+     *     ignored, as are those whose payment waits for its account (on the
+     *     suspense account, ADR-239). Saving a transaction through the batch
+     *     endpoint confirms it too, once that account is named.
      */
     post: operations['markReviewed']
     delete?: never

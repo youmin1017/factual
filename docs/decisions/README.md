@@ -272,5 +272,6 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 236 | What the budget comes to stands beside its lines | [budget](budget.md) | current |
 | 237 | A register opens on its latest posted row | [editor](editor.md) | current |
 | 238 | A report is the register's query, a kind and a period length; the server sums it and a chart stands on the table's columns | [reports](reports.md) | current |
+| 239 | A waiting transaction is confirmed on its own line, and one the user paid not before its account is named | [splitting](splitting.md) | current |
 
 <!-- index:end -->

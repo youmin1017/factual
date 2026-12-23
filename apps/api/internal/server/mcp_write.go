@@ -57,6 +57,8 @@ type updateTransactionIn struct {
 	Amount   *int64  `json:"amount,omitempty" jsonschema:"a new amount: the change in account's balance (for a transfer the other side follows); not for a transaction divided over several categories"`
 	Account  string  `json:"account,omitempty" jsonschema:"whose balance amount is: needed for a transfer, by id or name"`
 	Cleared  *bool   `json:"cleared,omitempty" jsonschema:"mark it cleared (on the statement) or not"`
+	// ADR-239.
+	PaidFrom string `json:"paidFrom,omitempty" jsonschema:"for a shared expense someone else recorded that the caller paid, still on 待確認付款: the budget's own account that paid, by id or name; this confirms it"`
 	// ADR-209, ADR-217.
 	InvoiceNumbers *[]string `json:"invoiceNumbers,omitempty" jsonschema:"all the numbers of the e-invoices it paid for, e.g. [XY12345678] (an empty list takes them off; left out, they stay)"`
 }
@@ -109,7 +111,7 @@ func addWriteTools(srv *mcp.Server, m *mcpCaller) {
 		answer(m.addTransactions))
 
 	mcp.AddTool(srv, writes("update_transaction", "Change a transaction",
-		"Change a transaction's date, payee, note, category, amount, cleared state or e-invoice number (put an invoice from list_invoices on the transaction it paid for); what is left out stays. A transaction made from a shared expense can only change its category, cleared state and invoice number here (the rest on the splitting pages).", false),
+		"Change a transaction's date, payee, note, category, amount, cleared state or e-invoice number (put an invoice from list_invoices on the transaction it paid for); what is left out stays. A transaction made from a shared expense can only change its category, cleared state and invoice number here, and name the account that paid (paidFrom) while it is on 待確認付款; the rest is changed on the splitting pages.", false),
 		answer(m.updateTransaction))
 
 	mcp.AddTool(srv, writes("delete_transactions", "Delete transactions",
@@ -443,6 +445,19 @@ func (m *mcpCaller) updateTransaction(ctx context.Context, in updateTransactionI
 		default:
 			return nil, toolError{"the transaction is divided over categories: change its parts on the register page"}
 		}
+	}
+	if in.PaidFrom != "" {
+		a, err := n.findAccount(in.PaidFrom)
+		if err != nil {
+			return nil, err
+		}
+		waits := slices.IndexFunc(input.Entries, func(e api.EntryInput) bool {
+			return e.CategoryId == nil && n.accounts[e.AccountId].Kind == api.AccountKindSuspense
+		})
+		if waits < 0 {
+			return nil, toolError{"nothing of this transaction waits for its account on 待確認付款"}
+		}
+		input.Entries[waits].AccountId = a.Id
 	}
 	if in.InvoiceNumbers != nil {
 		numbers := slices.Clone(*in.InvoiceNumbers)

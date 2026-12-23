@@ -90,6 +90,7 @@ import {
   registerGroups,
   registerQuery,
 } from '#/lib/register-view'
+import { waitingFor } from '#/lib/review'
 import { cn } from '#/lib/utils'
 import type { EntryMode } from '#/components/phone/quick-entry'
 import type { Account, Budget, Category } from '#/lib/budget'
@@ -744,7 +745,13 @@ function Lines({
       if (!data) return say(apiErrorMessage(error), 'error')
       setTicked(new Set())
       await ledgerChanged(queryClient, budget.id)
-      say(`已確認 ${data.reviewed} 筆`)
+      // One the user paid waits until its account is named (ADR-239).
+      const unnamed = targets.filter(
+        (r) => waitingFor(r, ctx) === 'account',
+      ).length
+      say(
+        `已確認 ${data.reviewed} 筆${unnamed > 0 ? `，${unnamed} 筆要先點開選付款帳戶` : ''}`,
+      )
     } catch {
       say(OFFLINE, 'error')
     } finally {
@@ -779,7 +786,7 @@ function Lines({
 
   const tickedRows = rows.filter((r) => ticked.has(r.key))
   const allCleared = tickedRows.every((r) => r.cleared !== 'uncleared')
-  const waiting = tickedRows.filter((r) => r.base?.needsReview)
+  const waiting = tickedRows.filter((r) => waitingFor(r, ctx))
   const categorized = tickedRows.filter(
     (r) => categoryMode(r, ctx) === 'required',
   )
@@ -858,17 +865,23 @@ function Lines({
               selecting={selecting}
               selected={ticked.has(row.key)}
               start={
-                row.base?.needsReview
+                waitingFor(row, ctx) === 'account'
                   ? {
-                      label: '確認',
+                      label: '選帳戶',
                       className: 'bg-kraft text-primary-foreground',
-                      onAction: () => void confirm([row]),
+                      onAction: () => open(row),
                     }
-                  : {
-                      label: row.cleared === 'cleared' ? '取消核對' : '核對',
-                      className: 'bg-positive text-background',
-                      onAction: () => clear(row),
-                    }
+                  : waitingFor(row, ctx)
+                    ? {
+                        label: '確認',
+                        className: 'bg-kraft text-primary-foreground',
+                        onAction: () => void confirm([row]),
+                      }
+                    : {
+                        label: row.cleared === 'cleared' ? '取消核對' : '核對',
+                        className: 'bg-positive text-background',
+                        onAction: () => clear(row),
+                      }
               }
               end={
                 row.base?.sharedExpenseId
@@ -1050,6 +1063,7 @@ function Line({
         : row.anchor
           ? '餘額調整'
           : row.note || category?.name || '（沒有收付款對象）')
+  const waits = waitingFor(row, ctx)
   // Of a shared expense the category is on the caller's share, not here.
   const share = row.base?.sharedExpenseId
     ? row.base.entries.find((e) => e.categoryId)?.categoryId
@@ -1072,7 +1086,9 @@ function Line({
             <ArrowLeftRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
           )}
           <span className="truncate">{name}</span>
-          {row.base?.needsReview && <Tag strong>待確認</Tag>}
+          {waits && (
+            <Tag strong>{waits === 'account' ? '選付款帳戶' : '待確認'}</Tag>
+          )}
           {history && <Tag>期初前</Tag>}
         </div>
         {detail.length > 0 && (

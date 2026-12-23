@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -291,5 +292,29 @@ func TestMCPLinkUnconfirmed(t *testing.T) {
 	}
 	if paidFrom != f.card.Id || strings.Join(tx.InvoiceNumbers, " ") != "AG00000001" {
 		t.Errorf("linked = %+v", tx)
+	}
+
+	// Another one, without an invoice: it is confirmed by naming the account
+	// (ADR-239), not before.
+	taxi.Id = uuid.New()
+	if code, probs := saveShared(ming, listFriends(t, ming)[me.Id], []api.SharedExpenseInput{taxi}); code != http.StatusOK {
+		t.Fatalf("ming's second = %d %+v", code, probs)
+	}
+	id := sharedTransaction(t, admin, f.budget, accountByID(t, admin, f.budget, *friend.AccountId), taxi.Id).Id.String()
+	var confirmed struct {
+		Confirmed int `json:"confirmed"`
+	}
+	call(t, s, "review_transactions", map[string]any{"ids": []string{id}}, &confirmed)
+	if confirmed.Confirmed != 0 {
+		t.Errorf("confirmed %d without the account that paid", confirmed.Confirmed)
+	}
+	call(t, s, "update_transaction", map[string]any{"id": id, "paidFrom": "玉山卡"}, &map[string]any{})
+	tx = sharedTransaction(t, admin, f.budget, accountByID(t, admin, f.budget, *friend.AccountId), taxi.Id)
+	onCard := slices.ContainsFunc(tx.Entries, func(e api.Entry) bool { return e.AccountId == f.card.Id && e.Amount == -600 })
+	if tx.NeedsReview || !onCard {
+		t.Errorf("after naming the account: %+v", tx)
+	}
+	if text, isErr := callText(t, s, "update_transaction", map[string]any{"id": id, "paidFrom": "玉山卡"}); !isErr {
+		t.Errorf("named twice = %s", text)
 	}
 }
