@@ -1028,6 +1028,49 @@ export const connectorStandard: Array<Entry> = [
   ['右鍵', '新增權杖、複製連線指令'],
 ]
 
+/** The 手機通知 page (ADR-241): the phones' tokens. */
+export const phoneTokenKeys: Array<KeyGroup> = [
+  {
+    title: '移動',
+    entries: [
+      ['j k', '下一個、上一個'],
+      ['h l', '左右一欄'],
+      ['gg G', '第一個、最後一個'],
+      ['Ctrl-d Ctrl-u', '往下、往上半頁（Ctrl-f Ctrl-b 一頁）'],
+      ['Ctrl-e Ctrl-y', '畫面往下、往上捲一行，游標留在畫面裡'],
+      ['V', '選取幾個（d 一起撤銷）'],
+    ],
+  },
+  {
+    title: '修改',
+    entries: [
+      [
+        'o O',
+        '新增一個權杖：填手機的名稱，:w 後產生，標頭的值自動複製（只顯示這一次）',
+      ],
+      ['i c Enter', '改名稱'],
+      ['dd', '撤銷（:w 才撤銷；再 dd 取消）'],
+      ['yy', '在剛建立的權杖上：再複製一次標頭的值'],
+      ['u Ctrl-r', '復原、重做（撤銷後的權杖不能復原）'],
+    ],
+  },
+  {
+    title: '指令',
+    entries: [
+      [':w', '儲存'],
+      [':e!', '放棄未儲存的變更'],
+      [':q', '離開'],
+    ],
+  },
+]
+
+/** What the 手機通知 page adds in standard mode. */
+export const phoneTokenStandard: Array<Entry> = [
+  ['點名稱', '改名稱'],
+  ['Delete', '撤銷勾選的權杖'],
+  ['右鍵', '新增權杖、複製標頭的值'],
+]
+
 /** The 發票 page (ADR-212). */
 export const invoiceKeys: Array<KeyGroup> = [
   {
@@ -1348,6 +1391,7 @@ const paneNames: Record<Pane, string> = {
   providers: '第三方登入',
   users: '使用者',
   connector: 'MCP',
+  phone: '手機通知',
   invoices: '發票',
   carriers: '載具',
   payees: '收付款對象',

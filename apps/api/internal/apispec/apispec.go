@@ -28,9 +28,19 @@ const (
 	// Permitted operations need a user whose instance role grants the
 	// operation's Permission (`x-auth: permission:<name>`, ADR-131).
 	Permitted Access = "permission"
+	// Token operations take no session but an access token made for the
+	// operation's Purpose (`x-auth: token:<purpose>`, ADR-241).
+	Token Access = "token"
 )
 
-const permissionPrefix = "permission:"
+const (
+	permissionPrefix = "permission:"
+	tokenPrefix      = "token:"
+)
+
+// purposes are what access tokens for Token operations are made for; the
+// connector's token opens /api/mcp only, which is not in the spec.
+var purposes = map[string]bool{"phone": true}
 
 // Operation is one API operation.
 type Operation struct {
@@ -43,6 +53,9 @@ type Operation struct {
 	// Permission is what the caller's instance role must grant, for
 	// Permitted operations.
 	Permission roles.Permission
+	// Purpose is what the caller's access token must be made for, for Token
+	// operations.
+	Purpose string
 	// Budget is the permission the caller's role in the budget of the path
 	// must grant, from `x-budget: read | write | manage`; "" for operations
 	// outside a budget.
@@ -65,7 +78,7 @@ func Operations(spec *openapi3.T) ([]Operation, error) {
 	var errs []error
 	for path, item := range spec.Paths.Map() {
 		for method, op := range item.Operations() {
-			access, permission, err := operationAccess(op)
+			access, permission, purpose, err := operationAccess(op)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("%s %s: %w", method, path, err))
 				continue
@@ -82,6 +95,7 @@ func Operations(spec *openapi3.T) ([]Operation, error) {
 				Summary:     op.Summary,
 				Access:      access,
 				Permission:  permission,
+				Purpose:     purpose,
 				Budget:      budget,
 			})
 		}
@@ -118,23 +132,29 @@ func operationBudget(op *openapi3.Operation, path string, access Access) (string
 	return p, nil
 }
 
-func operationAccess(op *openapi3.Operation) (Access, roles.Permission, error) {
+func operationAccess(op *openapi3.Operation) (Access, roles.Permission, string, error) {
 	v, ok := op.Extensions["x-auth"]
 	if !ok {
-		return "", "", errors.New("declares no x-auth")
+		return "", "", "", errors.New("declares no x-auth")
 	}
 	text, _ := v.(string)
 	switch {
 	case text == string(Public):
-		return Public, "", nil
+		return Public, "", "", nil
 	case text == string(Authenticated):
-		return Authenticated, "", nil
+		return Authenticated, "", "", nil
 	case strings.HasPrefix(text, permissionPrefix):
 		p := roles.Permission(strings.TrimPrefix(text, permissionPrefix))
 		if !roles.Known(p) {
-			return "", "", fmt.Errorf("x-auth names an unknown permission %q", p)
+			return "", "", "", fmt.Errorf("x-auth names an unknown permission %q", p)
 		}
-		return Permitted, p, nil
+		return Permitted, p, "", nil
+	case strings.HasPrefix(text, tokenPrefix):
+		p := strings.TrimPrefix(text, tokenPrefix)
+		if !purposes[p] {
+			return "", "", "", fmt.Errorf("x-auth names an unknown token purpose %q", p)
+		}
+		return Token, "", p, nil
 	}
-	return "", "", fmt.Errorf("x-auth must be public, authenticated or permission:<name>, got %v", v)
+	return "", "", "", fmt.Errorf("x-auth must be public, authenticated, permission:<name> or token:<purpose>, got %v", v)
 }

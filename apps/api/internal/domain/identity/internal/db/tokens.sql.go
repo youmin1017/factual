@@ -25,8 +25,8 @@ func (q *Queries) AccessTokenIDExists(ctx context.Context, id uuid.UUID) (bool, 
 }
 
 const createAccessToken = `-- name: CreateAccessToken :exec
-insert into access_tokens (id, user_id, name, token_hash, created_at, can_write)
-values ($1, $2, $3, $4, $5, $6)
+insert into access_tokens (id, user_id, name, token_hash, created_at, can_write, purpose)
+values ($1, $2, $3, $4, $5, $6, $7)
 `
 
 type CreateAccessTokenParams struct {
@@ -36,6 +36,7 @@ type CreateAccessTokenParams struct {
 	TokenHash []byte
 	CreatedAt time.Time
 	CanWrite  bool
+	Purpose   string
 }
 
 func (q *Queries) CreateAccessToken(ctx context.Context, arg CreateAccessTokenParams) error {
@@ -46,6 +47,7 @@ func (q *Queries) CreateAccessToken(ctx context.Context, arg CreateAccessTokenPa
 		arg.TokenHash,
 		arg.CreatedAt,
 		arg.CanWrite,
+		arg.Purpose,
 	)
 	return err
 }
@@ -135,6 +137,7 @@ select t.id,
        t.user_id,
        t.last_used_at,
        t.can_write,
+       t.purpose,
        t.expires_at,
        coalesce(u.username, '')::text       as username,
        u.display_name,
@@ -151,6 +154,7 @@ type GetAccessTokenByHashRow struct {
 	UserID           uuid.UUID
 	LastUsedAt       pgtype.Timestamptz
 	CanWrite         bool
+	Purpose          string
 	ExpiresAt        pgtype.Timestamptz
 	Username         string
 	DisplayName      string
@@ -167,6 +171,7 @@ func (q *Queries) GetAccessTokenByHash(ctx context.Context, tokenHash []byte) (G
 		&i.UserID,
 		&i.LastUsedAt,
 		&i.CanWrite,
+		&i.Purpose,
 		&i.ExpiresAt,
 		&i.Username,
 		&i.DisplayName,
@@ -235,7 +240,7 @@ func (q *Queries) GetOAuthGrantByRefresh(ctx context.Context, refreshHash []byte
 }
 
 const listAccessTokens = `-- name: ListAccessTokens :many
-select t.id, t.name, t.created_at, t.last_used_at, t.can_write, t.client_id,
+select t.id, t.name, t.created_at, t.last_used_at, t.can_write, t.purpose, t.client_id,
        c.redirect_uris as client_redirect_uris,
        c.metadata_url  as client_metadata_url
   from access_tokens t
@@ -251,6 +256,7 @@ type ListAccessTokensRow struct {
 	CreatedAt          time.Time
 	LastUsedAt         pgtype.Timestamptz
 	CanWrite           bool
+	Purpose            string
 	ClientID           pgtype.UUID
 	ClientRedirectUris []string
 	ClientMetadataUrl  pgtype.Text
@@ -271,6 +277,7 @@ func (q *Queries) ListAccessTokens(ctx context.Context, userID uuid.UUID) ([]Lis
 			&i.CreatedAt,
 			&i.LastUsedAt,
 			&i.CanWrite,
+			&i.Purpose,
 			&i.ClientID,
 			&i.ClientRedirectUris,
 			&i.ClientMetadataUrl,
@@ -467,7 +474,8 @@ func (q *Queries) TouchAccessToken(ctx context.Context, arg TouchAccessTokenPara
 }
 
 const updateAccessToken = `-- name: UpdateAccessToken :execrows
-update access_tokens set name = $3, can_write = $4 where id = $1 and user_id = $2
+update access_tokens set name = $3, can_write = ($4::boolean and purpose = 'connector')
+ where id = $1 and user_id = $2
 `
 
 type UpdateAccessTokenParams struct {
@@ -477,6 +485,7 @@ type UpdateAccessTokenParams struct {
 	CanWrite bool
 }
 
+// A phone's token never writes (ADR-241).
 func (q *Queries) UpdateAccessToken(ctx context.Context, arg UpdateAccessTokenParams) (int64, error) {
 	result, err := q.db.Exec(ctx, updateAccessToken,
 		arg.ID,

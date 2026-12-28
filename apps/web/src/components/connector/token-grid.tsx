@@ -20,10 +20,12 @@ import {
   mcpCommand,
   mergeSaved,
   newTokenLine,
+  phoneHeader,
   tokenAccessText,
   tokenBatch,
   tokenCellText,
   tokenColumns,
+  tokenExamples,
   tokenLabels,
   tokenLines,
   tokenProblem,
@@ -37,20 +39,31 @@ import { useStandardMode } from '#/lib/preferences'
 import { plainWords, rebaseLines } from '#/lib/standard'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret } from '../register/cell-editor'
-import { KeyHelp, connectorKeys, connectorStandard } from '../register/key-help'
+import {
+  KeyHelp,
+  connectorKeys,
+  connectorStandard,
+  phoneTokenKeys,
+  phoneTokenStandard,
+} from '../register/key-help'
 import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
-import type { AccessToken, TokenColumn, TokenLine } from '#/lib/connector'
+import type {
+  AccessToken,
+  TokenColumn,
+  TokenLine,
+  TokenPurpose,
+} from '#/lib/connector'
 import type { GridLayout } from '#/lib/grid-layout'
-import type { Key, Keymap } from '#/lib/keymap'
+import type { Key, Keymap, Pane } from '#/lib/keymap'
 
-// The MCP page's grid (ADR-190): the caller's tokens and OAuth
-// connections, edited as every list is (ADR-116): `o` makes a token, `i`
+// The grid of the MCP page (ADR-190), the caller's tokens and OAuth
+// connections, and of the 手機通知 page (ADR-241), the phones' tokens: one
+// grid, `pages` saying what differs. Edited as every list is (ADR-116): `o` makes a token, `i`
 // renames, `x` lets it write or only read, `dd` revokes at :w; standard
 // mode (ADR-155) ticks, clicks and saves as it goes. Saved through
 // `POST /me/tokens/batch`. A new token is shown once, above the grid, and
-// its Claude Code command goes to the clipboard; nothing is kept in a
-// draft.
+// what it is pasted as goes to the clipboard; nothing is kept in a draft.
 
 const ROW_HEIGHT = 32
 const GUTTER = 28
@@ -62,7 +75,10 @@ const widths: Record<TokenColumn, number> = {
   created: 104,
   used: 104,
 }
-const stretch: Partial<Record<TokenColumn, number>> = { name: 0.6, kind: 0.4 }
+const stretch: Record<TokenPurpose, Partial<Record<TokenColumn, number>>> = {
+  connector: { name: 0.6, kind: 0.4 },
+  phone: { name: 1 },
+}
 
 /** How narrow a column may get before the grid scrolls sideways. */
 const narrowest: Partial<Record<TokenColumn, number>> = {
@@ -75,12 +91,16 @@ const narrowest: Partial<Record<TokenColumn, number>> = {
 
 type Layout = GridLayout<TokenColumn>
 
-const layoutOf = (room: number, gutter: number): Layout =>
+const layoutOf = (
+  purpose: TokenPurpose,
+  room: number,
+  gutter: number,
+): Layout =>
   gridLayout({
-    columns: tokenColumns,
+    columns: tokenColumns[purpose],
     widths,
     narrowest,
-    stretch,
+    stretch: stretch[purpose],
     gutter,
     room,
   })
@@ -97,29 +117,93 @@ interface Range {
   to: number
 }
 
-/** The `:` commands of the page, from its `?` reference. */
-const COMMANDS = commandsOf(connectorKeys)
+/** The name is the first column of both pages. */
+const nameCol = 0
 
-const nameCol = tokenColumns.indexOf('name')
-const writeCol = tokenColumns.indexOf('write')
+/** What the two pages say and copy differently. */
+const pages: Record<
+  TokenPurpose,
+  {
+    pane: Pane
+    label: string
+    keys: typeof connectorKeys
+    standard: typeof connectorStandard
+    /** The `:` commands of the page, from its `?` reference. */
+    commands: ReturnType<typeof commandsOf>
+    /** A new token as it is shown, and as it is copied. */
+    shown: (token: string) => string
+    copied: (token: string) => string
+    copyLabel: string
+    copiedText: string
+    /** What revoking takes away. */
+    lost: string
+    hints: { vim: string; standard: string; visual: string }
+  }
+> = {
+  connector: {
+    pane: 'connector',
+    label: '權杖和連線',
+    keys: connectorKeys,
+    standard: connectorStandard,
+    commands: commandsOf(connectorKeys),
+    shown: (token) => token,
+    copied: (token) => mcpCommand(window.location.origin, token),
+    copyLabel: '複製連線指令',
+    copiedText: '已複製 Claude Code 的連線指令，貼到終端機執行',
+    lost: '用它連線的工具就不能再讀寫',
+    hints: {
+      vim: 'o 新增權杖 · i 改名 · x 切換記帳 · dd 撤銷 · :w 儲存 · ? 快捷鍵',
+      standard: '點名稱改名 · 點「可以記帳」切換 · 右鍵更多動作 · 改完自動儲存',
+      visual: 'x 切換記帳 · d 撤銷 · ? 快捷鍵',
+    },
+  },
+  phone: {
+    pane: 'phone',
+    label: '手機通知的權杖',
+    keys: phoneTokenKeys,
+    standard: phoneTokenStandard,
+    commands: commandsOf(phoneTokenKeys),
+    shown: phoneHeader,
+    copied: phoneHeader,
+    copyLabel: '複製標頭的值',
+    copiedText:
+      '已複製，貼到 MacroDroid 的 HTTP Request，標頭 Authorization 的值',
+    lost: '用它的手機就不能再傳通知',
+    hints: {
+      vim: 'o 新增權杖 · i 改名 · dd 撤銷 · :w 儲存 · ? 快捷鍵',
+      standard: '點名稱改名 · 右鍵更多動作 · 改完自動儲存',
+      visual: 'd 撤銷 · ? 快捷鍵',
+    },
+  },
+}
 
 export function TokenGrid({
+  purpose,
   tokens,
   keymap,
   reload,
+  onSaved,
   onQuit,
 }: {
+  /** Which page it is: it shows and makes the tokens for this only. */
+  purpose: TokenPurpose
   /** The caller's tokens and connections, as last loaded. */
   tokens: Array<AccessToken>
   keymap: Keymap
   /** Fetches them again (after another tab's change). */
   reload: () => Promise<Array<AccessToken>>
+  /** After a save: all of them as they are now, for the next visit. */
+  onSaved: (tokens: Array<AccessToken>) => void
   onQuit: () => void
 }) {
+  const page = pages[purpose]
+  const columns = tokenColumns[purpose]
   const standard = useStandardMode()
   const [room, setRoom] = useState(0)
-  const layout = layoutOf(room, standard ? STANDARD_GUTTER : GUTTER)
-  const [lines, setLines] = useState<Array<TokenLine>>(() => tokenLines(tokens))
+  const layout = layoutOf(purpose, room, standard ? STANDARD_GUTTER : GUTTER)
+  const [lines, setLines] = useState<Array<TokenLine>>(() =>
+    tokenLines(tokens, purpose),
+  )
   const [cursor, setCursor] = useState({ row: 0, col: 0 })
   const [mode, setMode] = useState<Mode>('normal')
   const [edit, setEdit] = useState('')
@@ -160,7 +244,7 @@ export function TokenGrid({
   const states = lines.map(tokenStatus)
   const dirty = states.filter((s) => s !== 'clean').length
   const current = lines.at(cursor.row)
-  const column = tokenColumns[cursor.col]
+  const column = columns[cursor.col]
   const selection: Range | null =
     mode === 'visual'
       ? {
@@ -264,7 +348,7 @@ export function TokenGrid({
   function moveTo(row: number, col: number) {
     setCursor({
       row: clamp(row),
-      col: Math.max(0, Math.min(col, tokenColumns.length - 1)),
+      col: Math.max(0, Math.min(col, columns.length - 1)),
     })
   }
 
@@ -289,7 +373,7 @@ export function TokenGrid({
 
   /** `o`: a new token, its name open. */
   function addToken(at = lines.length === 0 ? 0 : cursor.row + 1) {
-    const line = newTokenLine(crypto.randomUUID())
+    const line = newTokenLine(crypto.randomUUID(), purpose)
     const index = Math.max(0, Math.min(at, lines.length))
     change(lines.toSpliced(index, 0, line))
     opened.current = { id: line.id, from: cursor }
@@ -297,9 +381,10 @@ export function TokenGrid({
     setEdit('')
     setCaretPoint(null)
     setMode('insert')
+    const example = tokenExamples[purpose]
     tell(
-      '替權杖取個名稱，例如 Claude Code；Enter 之後 :w 產生',
-      '替權杖取個名稱，例如 Claude Code；按 Enter 產生',
+      `替權杖取個名稱，例如 ${example}；Enter 之後 :w 產生`,
+      `替權杖取個名稱，例如 ${example}；按 Enter 產生`,
     )
   }
 
@@ -341,8 +426,8 @@ export function TokenGrid({
     setCursor((c) => ({ ...c, row: clamp(c.row, next.length) }))
     if (mark.size === 0) return say(`已取消新增 ${gone.size} 個`)
     tell(
-      `${mark.size} 個會在 :w 時撤銷，用它連線的工具就不能再讀寫；再 dd 取消`,
-      `已撤銷 ${mark.size} 個，用它連線的工具就不能再讀寫`,
+      `${mark.size} 個會在 :w 時撤銷，${page.lost}；再 dd 取消`,
+      `已撤銷 ${mark.size} 個，${page.lost}`,
     )
   }
 
@@ -365,8 +450,8 @@ export function TokenGrid({
     )
   }
 
-  /** `yy`: the Claude Code command with the token, while it is known. */
-  async function copyCommand(line: TokenLine | undefined) {
+  /** `yy`: the token as it is pasted (a Claude Code command, a phone's header), while it is known. */
+  async function copySecret(line: TokenLine | undefined) {
     if (!line) return
     const token = secrets.get(line.id)
     if (!token)
@@ -377,11 +462,9 @@ export function TokenGrid({
         'error',
       )
     try {
-      await navigator.clipboard.writeText(
-        mcpCommand(window.location.origin, token),
-      )
+      await navigator.clipboard.writeText(page.copied(token))
       setCopied(line.id)
-      say('已複製 Claude Code 的連線指令，貼到終端機執行')
+      say(page.copiedText)
     } catch {
       say('無法寫入剪貼簿；請手動選取上面的權杖', 'error')
     }
@@ -405,7 +488,7 @@ export function TokenGrid({
 
   /** Enter or `i` on a cell: the name is typed, 可以記帳 switched; the rest say what they are. */
   function actOnCell(index: number, col: number, clear = false) {
-    const c = tokenColumns[col]
+    const c = columns[col]
     const line = lines.at(index)
     if (c === 'name') return startEdit(index, clear)
     if (c === 'write' && line) return toggleWrite([line.id])
@@ -496,8 +579,9 @@ export function TokenGrid({
         (l) =>
           tokenStatus(l) !== 'clean' && sent.get(l.id) !== JSON.stringify(l),
       )
-      const next = mergeSaved(data.tokens, left)
+      const next = mergeSaved(data.tokens, purpose, left)
       setLines(next)
+      onSaved(data.tokens)
       setProblems(found)
       setCursor((c) => {
         const at = latest.current[c.row]?.id
@@ -511,12 +595,10 @@ export function TokenGrid({
           for (const c of data.created) more.set(c.id, c.token)
           return more
         })
-        // A new token is shown this once: its command goes to the clipboard.
+        // A new token is shown this once, and goes to the clipboard.
         const first = data.created[0]
         try {
-          await navigator.clipboard.writeText(
-            mcpCommand(window.location.origin, first.token),
-          )
+          await navigator.clipboard.writeText(page.copied(first.token))
           setCopied(first.id)
         } catch {
           // The token is shown above the grid to copy by hand.
@@ -525,7 +607,7 @@ export function TokenGrid({
       const gone = sending.filter((l) => l.deleted).length
       const made = data.created.length
       const done = [
-        made ? `${made} 個新權杖（連線指令已複製，權杖只顯示這一次）` : '',
+        made ? `${made} 個新權杖（已複製，權杖只顯示這一次）` : '',
         gone ? `撤銷 ${gone} 個` : '',
         sending.length - made - gone ? '設定' : '',
       ]
@@ -543,7 +625,7 @@ export function TokenGrid({
   }
 
   async function discard() {
-    const fresh = tokenLines(await reload())
+    const fresh = tokenLines(await reload(), purpose)
     change(fresh)
     setProblems(new Map())
     setCursor((c) => ({ ...c, row: clamp(c.row, fresh.length) }))
@@ -565,7 +647,10 @@ export function TokenGrid({
       else onQuit()
     } else if (cmd === 'q!') onQuit()
     else if (cmd === 'e!') await discard()
-    else if (cmd === 'write' || cmd === 'readonly') {
+    else if (
+      purpose === 'connector' &&
+      (cmd === 'write' || cmd === 'readonly')
+    ) {
       const set = linesOf(ids).filter(
         (l) => !l.deleted && l.write !== (cmd === 'write'),
       )
@@ -605,7 +690,7 @@ export function TokenGrid({
     if (p.op) {
       const op = p.op + k
       if (op === 'dd') return done(() => deleteLines(counted))
-      if (op === 'yy') return done(() => void copyCommand(current))
+      if (op === 'yy') return done(() => void copySecret(current))
       if (op === 'gg')
         return done(() => moveTo(p.count ? count - 1 : 0, cursor.col))
       const dir = p.op === '<C-w>' ? windowDirection(k) : null
@@ -634,7 +719,7 @@ export function TokenGrid({
       case '^':
         return done(() => moveTo(cursor.row, 0))
       case '$':
-        return done(() => moveTo(cursor.row, tokenColumns.length - 1))
+        return done(() => moveTo(cursor.row, columns.length - 1))
       case 'G':
         return done(() =>
           moveTo(p.count ? count - 1 : lines.length - 1, cursor.col),
@@ -677,6 +762,8 @@ export function TokenGrid({
           void save()
         })
       case 'x':
+        // A phone's token has nothing to switch.
+        if (purpose === 'phone') break
         return done(() => {
           toggleWrite(selection ? idsIn(selection) : counted)
           if (visual) setMode('normal')
@@ -991,7 +1078,7 @@ export function TokenGrid({
             改名稱{keys('i', 'Enter')}
           </ContextMenuItem>
         )}
-        {live.length > 0 && (
+        {purpose === 'connector' && live.length > 0 && (
           <ContextMenuItem onSelect={act(() => toggleWrite(ids))}>
             {live.every((l) => l.write) ? '改成只能讀取' : '允許記帳'}
             {count}
@@ -1001,9 +1088,10 @@ export function TokenGrid({
         {one && !isOAuthLine(one) && (
           <ContextMenuItem
             disabled={!secrets.has(one.id)}
-            onSelect={act(() => copyCommand(one))}
+            onSelect={act(() => copySecret(one))}
           >
-            複製 Claude Code 連線指令{keys('yy')}
+            {page.copyLabel}
+            {keys('yy')}
           </ContextMenuItem>
         )}
         {chosen.length > 0 && (
@@ -1027,7 +1115,7 @@ export function TokenGrid({
     )
   }
 
-  const feed = useKeyFeed(keymap, 'connector', (k) => {
+  const feed = useKeyFeed(keymap, page.pane, (k) => {
     if (mode === 'insert') return runInsert(k)
     if (mode === 'command') return runCommandKey(k)
     return runNormal(k)
@@ -1048,20 +1136,23 @@ export function TokenGrid({
       {shown.length > 0 && (
         <div className="space-y-2 rounded-md border border-kraft/60 bg-kraft/10 px-3 py-2 text-sm">
           <p className="text-xs text-kraft-ink">
-            新的權杖只會顯示這一次，離開這一頁就看不到了；連線指令已複製到剪貼簿。
+            新的權杖只會顯示這一次，離開這一頁就看不到了
+            {purpose === 'phone'
+              ? '；貼到 MacroDroid 的 HTTP Request，標頭 Authorization 的值。'
+              : '；連線指令已複製到剪貼簿。'}
           </p>
           {shown.map((l) => (
             <div key={l.id} className="flex min-w-0 items-center gap-2">
               <span className="shrink-0 font-medium">{l.name}</span>
               <code className="min-w-0 truncate font-mono text-xs">
-                {secrets.get(l.id)}
+                {page.shown(secrets.get(l.id) ?? '')}
               </code>
               <button
                 type="button"
                 className="ml-auto inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-xs hover:bg-accent"
                 onMouseDown={(e) => {
                   e.preventDefault()
-                  if (e.button === 0) void copyCommand(l)
+                  if (e.button === 0) void copySecret(l)
                 }}
               >
                 {copied === l.id ? (
@@ -1069,7 +1160,7 @@ export function TokenGrid({
                 ) : (
                   <CopyIcon className="size-3.5" />
                 )}
-                複製連線指令
+                {page.copyLabel}
               </button>
             </div>
           ))}
@@ -1089,7 +1180,9 @@ export function TokenGrid({
           ticked={ticked.size}
           unit="個"
           actions={[
-            { label: '切換記帳', run: () => toggleWrite(targetIds()) },
+            ...(purpose === 'connector'
+              ? [{ label: '切換記帳', run: () => toggleWrite(targetIds()) }]
+              : []),
             {
               label: '撤銷',
               run: () => deleteLines(targetIds()),
@@ -1104,9 +1197,9 @@ export function TokenGrid({
         ref={gridRef}
         tabIndex={0}
         role="grid"
-        aria-label="權杖和連線"
+        aria-label={page.label}
         aria-rowcount={lines.length}
-        data-pane="connector"
+        data-pane={page.pane}
         data-editor
         onKeyDown={
           mode === 'normal'
@@ -1166,7 +1259,7 @@ export function TokenGrid({
                   ) : (
                     <span />
                   )}
-                  {tokenColumns.map((c) => (
+                  {columns.map((c) => (
                     <span
                       key={c}
                       role="columnheader"
@@ -1182,8 +1275,9 @@ export function TokenGrid({
 
                 {lines.length === 0 && (
                   <p className="px-4 py-6 text-sm text-muted-foreground">
-                    還沒有權杖或連線。用 OAuth
-                    連線的工具允許後會出現在這裡；要用權杖連線的，
+                    {purpose === 'phone'
+                      ? '還沒有手機在傳通知。'
+                      : '還沒有權杖或連線。用 OAuth 連線的工具允許後會出現在這裡；要用權杖連線的，'}
                     {standard ? (
                       '按「新增權杖」'
                     ) : (
@@ -1240,6 +1334,7 @@ export function TokenGrid({
                     <TokenRow
                       key={l.id}
                       line={l}
+                      columns={columns}
                       index={index}
                       layout={layout}
                       problem={problems.get(l.id)}
@@ -1251,7 +1346,7 @@ export function TokenGrid({
                       }}
                       onWrite={() => {
                         if (!leaveCell()) return
-                        setCursor({ row: index, col: writeCol })
+                        setCursor({ row: index, col: columns.indexOf('write') })
                         toggleWrite([l.id])
                         gridRef.current?.focus({ preventScroll: true })
                       }}
@@ -1302,11 +1397,11 @@ export function TokenGrid({
 
       <KeyHelp
         standard={standard}
-        extra={connectorStandard}
+        extra={page.standard}
         open={help}
         onClose={() => setHelp(false)}
         keymap={keymap}
-        groups={connectorKeys}
+        groups={page.keys}
       />
 
       <div className="flex h-8 shrink-0 items-center font-mono text-sm">
@@ -1315,7 +1410,7 @@ export function TokenGrid({
             value={command}
             onChange={setCommand}
             onKeyDown={feed.onTextKeyDown}
-            commands={COMMANDS}
+            commands={page.commands}
           />
         ) : saving ? (
           <span className="text-muted-foreground">儲存中…</span>
@@ -1335,10 +1430,10 @@ export function TokenGrid({
           <Hints
             text={
               selection
-                ? `已選 ${selection.to - selection.from + 1} 個 · x 切換記帳 · d 撤銷 · ? 快捷鍵`
+                ? `已選 ${selection.to - selection.from + 1} 個 · ${page.hints.visual}`
                 : standard
-                  ? '點名稱改名 · 點「可以記帳」切換 · 右鍵更多動作 · 改完自動儲存'
-                  : 'o 新增權杖 · i 改名 · x 切換記帳 · dd 撤銷 · :w 儲存 · ? 快捷鍵'
+                  ? page.hints.standard
+                  : page.hints.vim
             }
           />
         )}
@@ -1349,6 +1444,7 @@ export function TokenGrid({
 
 function TokenRow({
   line,
+  columns,
   index,
   layout,
   problem,
@@ -1358,6 +1454,7 @@ function TokenRow({
   onPick,
 }: {
   line: TokenLine
+  columns: Array<TokenColumn>
   index: number
   layout: Layout
   problem: string | undefined
@@ -1445,7 +1542,7 @@ function TokenRow({
         )}
         {marker}
       </span>
-      {tokenColumns.map((c, col) => {
+      {columns.map((c, col) => {
         switch (c) {
           case 'name':
             return (

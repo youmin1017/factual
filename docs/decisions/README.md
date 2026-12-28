@@ -217,7 +217,7 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 181 | The phone's registers, budget and splitting pages, and 和朋友分 | [phone](phone.md) | partly superseded by [ADR-182](phone.md); partly superseded by [ADR-234](phone.md) |
 | 182 | No status line on the phone | [phone](phone.md) | partly superseded by [ADR-234](phone.md) |
 | 183 | Slash blocks are dropped | [editor](editor.md) | current |
-| 184 | A read-only Claude connector: personal access tokens and an MCP server at /api/mcp | [connector](connector.md) | partly superseded by [ADR-190](connector.md) |
+| 184 | A read-only Claude connector: personal access tokens and an MCP server at /api/mcp | [connector](connector.md) | partly superseded by [ADR-190](connector.md); partly superseded by [ADR-241](connector.md) |
 | 185 | The Claude connector writes | [connector](connector.md) | partly superseded by [ADR-190](connector.md); partly superseded by [ADR-191](connector.md); partly superseded by [ADR-233](connector.md) |
 | 186 | OAuth 2.1 for the Claude connector | [connector](connector.md) | partly superseded by [ADR-187](connector.md); partly superseded by [ADR-188](connector.md); partly superseded by [ADR-190](connector.md) |
 | 187 | OAuth clients known by their client ID metadata document | [connector](connector.md) | partly superseded by [ADR-188](connector.md) |
@@ -274,5 +274,7 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 238 | A report is the register's query, a kind and a period length; the server sums it and a chart stands on the table's columns | [reports](reports.md) | current |
 | 239 | A waiting transaction is confirmed on its own line, and one the user paid not before its account is named | [splitting](splitting.md) | current |
 | 240 | The connector sets an account's balance, not the difference | [connector](connector.md) | current |
+| 241 | An access token is made for one purpose; a phone's only sends notifications | [connector](connector.md) | current |
+| 242 | A phone's notifications wait on the server until Claude records them | [connector](connector.md) | current |
 
 <!-- index:end -->

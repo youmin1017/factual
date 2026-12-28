@@ -46,11 +46,11 @@ func (h *Handlers) GetRegister(ctx context.Context, req api.GetRegisterRequestOb
 func (h *Handlers) GetScopeRegister(ctx context.Context, req api.GetScopeRegisterRequestObject) (api.GetScopeRegisterResponseObject, error) {
 	var onBudget pgtype.Bool
 	switch req.Params.Scope {
-	case api.OnBudget:
+	case api.RegisterScopeOnBudget:
 		onBudget = pgtype.Bool{Bool: true, Valid: true}
-	case api.OffBudget:
+	case api.RegisterScopeOffBudget:
 		onBudget = pgtype.Bool{Bool: false, Valid: true}
-	case api.All:
+	case api.RegisterScopeAll:
 	default:
 		return nil, apperr.BadRequest("invalid_scope", "scope is all, onBudget or offBudget")
 	}
@@ -307,6 +307,9 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 	if err := h.s.checkInvoiceNumbers(ctx, budgetID, b.Upserts, b.Deletes, invoiceOf, &probs); err != nil {
 		return nil, err
 	}
+	if err := h.s.checkPhoneNotifications(ctx, reqctx.Caller(ctx).UserID, b, &probs); err != nil {
+		return nil, err
+	}
 	if len(probs) > 0 {
 		return api.SaveTransactions422JSONResponse{Errors: probs}, nil
 	}
@@ -418,6 +421,9 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 				if err != nil {
 					return err
 				}
+			}
+			if err := recordPhoneNotifications(ctx, q, caller.UUID, u); err != nil {
+				return err
 			}
 			for _, e := range billedIn[u.Id] {
 				err := q.RestoreEntryStatement(ctx, db.RestoreEntryStatementParams{

@@ -3,10 +3,12 @@ package identity
 // Personal access tokens (ADR-184): a user's named bearer tokens for the
 // Claude connector at /api/mcp. Like sessions, only a token's SHA-256 is
 // kept; the token itself is returned once, when it is made. A token stands
-// for its user as a session does, but only at /api/mcp (the server checks
-// it there and nowhere else), and only while the user may log in. A token
-// may write or only read (ADR-185); an OAuth authorization (ADR-186,
-// oauth.go) is a token row as well, with its client and an expiry.
+// for its user as a session does, but only for its purpose (ADR-241): the
+// connector's at /api/mcp, a phone's for sending its notifications (the
+// server asks for the purpose at each and accepts tokens nowhere else), and
+// only while the user may log in. A connector's token may write or only
+// read (ADR-185); an OAuth authorization (ADR-186, oauth.go) is a token row
+// as well, with its client and an expiry.
 
 import (
 	"context"
@@ -28,7 +30,15 @@ import (
 // recognized for what it is.
 const TokenPrefix = "fct_"
 
-// ErrNoToken is returned for an unknown token or one whose user may not log in.
+// The purposes a token is made for (ADR-241), as `x-auth: token:<purpose>`
+// names them.
+const (
+	ConnectorToken = string(api.Connector)
+	PhoneToken     = string(api.Phone)
+)
+
+// ErrNoToken is returned for an unknown token, one made for another purpose
+// or one whose user may not log in.
 var ErrNoToken = errors.New("no valid access token")
 
 const maxTokenName = 200
@@ -40,10 +50,10 @@ type TokenCaller struct {
 	Write bool
 }
 
-// AuthenticateToken resolves a bearer token to its user, recording when it
-// was last used (at most once a minute). An OAuth access token past its
-// hour is no token (the client renews it).
-func (s *Service) AuthenticateToken(ctx context.Context, token string) (TokenCaller, error) {
+// AuthenticateToken resolves a bearer token made for the purpose to its
+// user, recording when it was last used (at most once a minute). An OAuth
+// access token past its hour is no token (the client renews it).
+func (s *Service) AuthenticateToken(ctx context.Context, token, purpose string) (TokenCaller, error) {
 	if !strings.HasPrefix(token, TokenPrefix) {
 		return TokenCaller{}, ErrNoToken
 	}
@@ -53,6 +63,9 @@ func (s *Service) AuthenticateToken(ctx context.Context, token string) (TokenCal
 	}
 	if err != nil {
 		return TokenCaller{}, err
+	}
+	if row.Purpose != purpose {
+		return TokenCaller{}, ErrNoToken
 	}
 	now := s.now().UTC()
 	// A disabled user's tokens stop working with their sessions; a
@@ -92,7 +105,9 @@ func (s *Service) listTokens(ctx context.Context, q *db.Queries, userID uuid.UUI
 	}
 	out := make([]api.AccessToken, 0, len(rows))
 	for _, r := range rows {
-		t := api.AccessToken{Id: r.ID, Name: r.Name, CreatedAt: r.CreatedAt, Write: r.CanWrite}
+		t := api.AccessToken{
+			Id: r.ID, Name: r.Name, Purpose: api.AccessTokenPurpose(r.Purpose), CreatedAt: r.CreatedAt, Write: r.CanWrite,
+		}
 		if r.LastUsedAt.Valid {
 			t.LastUsedAt = &r.LastUsedAt.Time
 		}
@@ -121,8 +136,10 @@ func (h *Handlers) SaveMyTokens(ctx context.Context, req api.SaveMyTokensRequest
 		return nil, err
 	}
 	mine := make(map[uuid.UUID]bool, len(saved))
+	purposeOf := make(map[uuid.UUID]string, len(saved))
 	for _, t := range saved {
 		mine[t.ID] = true
+		purposeOf[t.ID] = t.Purpose
 	}
 
 	var probs []api.BatchProblem
@@ -144,10 +161,11 @@ func (h *Handlers) SaveMyTokens(ctx context.Context, req api.SaveMyTokensRequest
 		}
 	}
 	type plan struct {
-		id    uuid.UUID
-		name  string
-		write bool
-		made  bool
+		id      uuid.UUID
+		name    string
+		write   bool
+		purpose string
+		made    bool
 	}
 	var plans []plan
 	for _, u := range b.Upserts {
@@ -174,7 +192,20 @@ func (h *Handlers) SaveMyTokens(ctx context.Context, req api.SaveMyTokensRequest
 				continue
 			}
 		}
-		plans = append(plans, plan{id: u.Id, name: name, write: u.Write, made: !mine[u.Id]})
+		purpose := ConnectorToken
+		if mine[u.Id] {
+			purpose = purposeOf[u.Id]
+		}
+		if u.Purpose != nil {
+			if mine[u.Id] && string(*u.Purpose) != purpose {
+				add(u.Id, "purpose", "token_purpose_fixed", "what a token is for is fixed when it is made")
+				continue
+			}
+			purpose = string(*u.Purpose)
+		}
+		plans = append(plans, plan{
+			id: u.Id, name: name, write: u.Write && purpose == ConnectorToken, purpose: purpose, made: !mine[u.Id],
+		})
 	}
 	if len(probs) > 0 {
 		return api.SaveMyTokens422JSONResponse{Errors: probs}, nil
@@ -203,7 +234,7 @@ func (h *Handlers) SaveMyTokens(ctx context.Context, req api.SaveMyTokensRequest
 			// Made in the order sent, so the list keeps that order.
 			err := q.CreateAccessToken(ctx, db.CreateAccessTokenParams{
 				ID: p.id, UserID: me, Name: p.name, TokenHash: hashToken(token),
-				CreatedAt: now.Add(time.Duration(i) * time.Microsecond), CanWrite: p.write,
+				CreatedAt: now.Add(time.Duration(i) * time.Microsecond), CanWrite: p.write, Purpose: p.purpose,
 			})
 			if err != nil {
 				return err

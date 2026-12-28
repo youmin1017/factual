@@ -1,8 +1,11 @@
 import type { Schemas } from './api'
 
-// The MCP page (ADR-190): the caller's personal access tokens and
-// OAuth authorizations for the Claude connector at /api/mcp (ADR-184..188)
-// as one grid. A token's name is typed, `x` (or the 可以記帳 tick) lets it
+// The caller's access tokens (ADR-184..190), on a page for each thing they
+// open (ADR-241): the MCP page has the connector's, with the OAuth
+// authorizations made by connecting from Claude, and the 手機通知 page the
+// phones', which can only send notifications. Both are the same lines,
+// saved the same way; a page shows its own purpose's and makes only those.
+// On the MCP page a token's name is typed, `x` (or the 可以記帳 tick) lets it
 // write or only read (ADR-185), `o` makes a new token and `dd` revokes one
 // at :w (a new one simply goes); an authorization is made only by
 // connecting from Claude and is renamed, switched and revoked the same way.
@@ -11,16 +14,15 @@ import type { Schemas } from './api'
 
 export type AccessToken = Schemas['AccessToken']
 export type AccessTokenBatch = Schemas['AccessTokenBatch']
+export type TokenPurpose = Schemas['AccessTokenPurpose']
 
 export type TokenColumn = 'name' | 'kind' | 'write' | 'created' | 'used'
 
-export const tokenColumns: Array<TokenColumn> = [
-  'name',
-  'kind',
-  'write',
-  'created',
-  'used',
-]
+/** A page's columns: a phone's tokens are all alike, with nothing to switch. */
+export const tokenColumns: Record<TokenPurpose, Array<TokenColumn>> = {
+  connector: ['name', 'kind', 'write', 'created', 'used'],
+  phone: ['name', 'created', 'used'],
+}
 
 export const tokenLabels: Record<TokenColumn, string> = {
   name: '名稱',
@@ -35,6 +37,8 @@ export interface TokenLine {
   /** The token's id (chosen here for a new one). */
   id: string
   name: string
+  /** What it opens: the connector, or sending a phone's notifications. */
+  purpose: TokenPurpose
   /** May record transactions, allocate and add shared expenses. */
   write: boolean
   /** The saved token; null for one not saved yet. */
@@ -45,19 +49,36 @@ export interface TokenLine {
 
 export type TokenStatus = 'clean' | 'new' | 'changed' | 'deleted'
 
-export function tokenLines(saved: Array<AccessToken>): Array<TokenLine> {
-  return saved.map((t) => ({
-    id: t.id,
-    name: t.name,
-    write: t.write,
-    base: t,
-    deleted: false,
-  }))
+/** The saved tokens made for `purpose`, as its page's lines. */
+export function tokenLines(
+  saved: Array<AccessToken>,
+  purpose: TokenPurpose,
+): Array<TokenLine> {
+  return saved
+    .filter((t) => t.purpose === purpose)
+    .map((t) => ({
+      id: t.id,
+      name: t.name,
+      purpose: t.purpose,
+      write: t.write,
+      base: t,
+      deleted: false,
+    }))
 }
 
-/** A new token: allowed to write, which is what it is usually made for. */
-export function newTokenLine(id: string): TokenLine {
-  return { id, name: '', write: true, base: null, deleted: false }
+/**
+ * A new token: the connector's is allowed to write, which is what it is
+ * usually made for; a phone's never is.
+ */
+export function newTokenLine(id: string, purpose: TokenPurpose): TokenLine {
+  return {
+    id,
+    name: '',
+    purpose,
+    write: purpose === 'connector',
+    base: null,
+    deleted: false,
+  }
 }
 
 /** Whether the line is an OAuth authorization rather than a personal token. */
@@ -78,21 +99,28 @@ export function tokenChanged(line: TokenLine): boolean {
   return tokenStatus(line) !== 'clean'
 }
 
+/** A name to take after: what a token of the purpose is given to. */
+export const tokenExamples: Record<TokenPurpose, string> = {
+  connector: 'Claude Code',
+  phone: '我的手機',
+}
+
 /** Why the line cannot be saved, or null. */
 export function tokenProblem(line: TokenLine): string | null {
   if (line.deleted) return null
   const name = line.name.trim()
-  if (!name) return '請替權杖取個名稱，例如 Claude Code'
+  if (!name) return `請替權杖取個名稱，例如 ${tokenExamples[line.purpose]}`
   if ([...name].length > 200) return '名稱太長了（最多 200 個字）'
   return null
 }
 
 /** The batch's problem codes, as the page says them. */
 export const tokenProblemMessages: Record<string, string> = {
-  name_required: '請替權杖取個名稱，例如 Claude Code',
+  name_required: '請替權杖取個名稱',
   name_too_long: '名稱太長了（最多 200 個字）',
   not_found: '找不到，可能已在別處撤銷',
   duplicate_id: '這一列重複出現',
+  token_purpose_fixed: '權杖的用途建立後不能改，請新增一個',
 }
 
 /** What :w sends for the lines changed. */
@@ -100,7 +128,12 @@ export function tokenBatch(lines: Array<TokenLine>): AccessTokenBatch {
   return {
     upserts: lines
       .filter((l) => !l.deleted && tokenChanged(l))
-      .map((l) => ({ id: l.id, name: l.name.trim(), write: l.write })),
+      .map((l) => ({
+        id: l.id,
+        name: l.name.trim(),
+        write: l.write,
+        ...(l.base ? {} : { purpose: l.purpose }),
+      })),
     deletes: lines.filter((l) => l.deleted && l.base).map((l) => l.id),
   }
 }
@@ -119,7 +152,24 @@ export function mcpCommand(origin: string, token?: string): string {
   return token ? `${add} --header "Authorization: Bearer ${token}"` : add
 }
 
-/** What a line is: a token, or a connection from a site. */
+/** Where a phone sends its notifications on this site (ADR-242). */
+export function phoneUrl(origin: string): string {
+  return `${origin}/api/phone-notifications`
+}
+
+/** The value of the Authorization header a phone's token goes into. */
+export function phoneHeader(token: string): string {
+  return `Bearer ${token}`
+}
+
+/**
+ * The body MacroDroid sends: the app, the title and the text, a line each.
+ * As text/plain: MacroDroid does not escape what it puts in, so a quote or
+ * a line break in a notification would break JSON.
+ */
+export const phoneBody = '{not_app_name}\n{not_title}\n{notification}'
+
+/** What a line of the MCP page is: a token, or a connection from a site. */
 export function tokenKindText(line: TokenLine): string {
   return line.base?.client ? `連線・${line.base.client}` : '權杖'
 }
@@ -153,16 +203,17 @@ export function tokenCellText(line: TokenLine, col: TokenColumn): string {
 }
 
 /**
- * The lines after a save: what the server answered, with the lines still
+ * A page's lines after a save: what the server answered, with the lines still
  * unsaved (typed in, refused, changed meanwhile) laid over it, new ones
  * first, in the order they stood.
  */
 export function mergeSaved(
   saved: Array<AccessToken>,
+  purpose: TokenPurpose,
   unsaved: Array<TokenLine>,
 ): Array<TokenLine> {
   const left = new Map(unsaved.map((l) => [l.id, l]))
-  const fresh = tokenLines(saved).map((l) => {
+  const fresh = tokenLines(saved, purpose).map((l) => {
     const mine = left.get(l.id)
     return mine ? { ...mine, base: l.base } : l
   })

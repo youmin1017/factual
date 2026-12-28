@@ -28,6 +28,7 @@ import { Route as AppSettingsEditorRouteImport } from './routes/_app/settings/ed
 import { Route as AppSettingsHolidaysRouteImport } from './routes/_app/settings/holidays'
 import { Route as AppSettingsInvoicesRouteImport } from './routes/_app/settings/invoices'
 import { Route as AppSettingsOidcProvidersRouteImport } from './routes/_app/settings/oidc-providers'
+import { Route as AppSettingsPhoneNotificationsRouteImport } from './routes/_app/settings/phone-notifications'
 import { Route as AppSettingsUsersRouteImport } from './routes/_app/settings/users'
 import { Route as AppBBudgetIdIndexRouteImport } from './routes/_app/b/$budgetId/index'
 import { Route as AppBBudgetIdGoalsRouteImport } from './routes/_app/b/$budgetId/goals'
@@ -133,6 +134,12 @@ const AppSettingsOidcProvidersRoute =
     path: '/settings/oidc-providers',
     getParentRoute: () => AppRoute,
   } as any)
+const AppSettingsPhoneNotificationsRoute =
+  AppSettingsPhoneNotificationsRouteImport.update({
+    id: '/settings/phone-notifications',
+    path: '/settings/phone-notifications',
+    getParentRoute: () => AppRoute,
+  } as any)
 const AppSettingsUsersRoute = AppSettingsUsersRouteImport.update({
   id: '/settings/users',
   path: '/settings/users',
@@ -199,6 +206,7 @@ export interface FileRoutesByFullPath {
   '/settings/holidays': typeof AppSettingsHolidaysRoute
   '/settings/invoices': typeof AppSettingsInvoicesRoute
   '/settings/oidc-providers': typeof AppSettingsOidcProvidersRoute
+  '/settings/phone-notifications': typeof AppSettingsPhoneNotificationsRoute
   '/settings/users': typeof AppSettingsUsersRoute
   '/friends/': typeof AppFriendsIndexRoute
   '/b/$budgetId/goals': typeof AppBBudgetIdGoalsRoute
@@ -227,6 +235,7 @@ export interface FileRoutesByTo {
   '/settings/holidays': typeof AppSettingsHolidaysRoute
   '/settings/invoices': typeof AppSettingsInvoicesRoute
   '/settings/oidc-providers': typeof AppSettingsOidcProvidersRoute
+  '/settings/phone-notifications': typeof AppSettingsPhoneNotificationsRoute
   '/settings/users': typeof AppSettingsUsersRoute
   '/friends': typeof AppFriendsIndexRoute
   '/b/$budgetId/goals': typeof AppBBudgetIdGoalsRoute
@@ -258,6 +267,7 @@ export interface FileRoutesById {
   '/_app/settings/holidays': typeof AppSettingsHolidaysRoute
   '/_app/settings/invoices': typeof AppSettingsInvoicesRoute
   '/_app/settings/oidc-providers': typeof AppSettingsOidcProvidersRoute
+  '/_app/settings/phone-notifications': typeof AppSettingsPhoneNotificationsRoute
   '/_app/settings/users': typeof AppSettingsUsersRoute
   '/_app/friends/': typeof AppFriendsIndexRoute
   '/_app/b/$budgetId/goals': typeof AppBBudgetIdGoalsRoute
@@ -289,6 +299,7 @@ export interface FileRouteTypes {
     | '/settings/holidays'
     | '/settings/invoices'
     | '/settings/oidc-providers'
+    | '/settings/phone-notifications'
     | '/settings/users'
     | '/friends/'
     | '/b/$budgetId/goals'
@@ -317,6 +328,7 @@ export interface FileRouteTypes {
     | '/settings/holidays'
     | '/settings/invoices'
     | '/settings/oidc-providers'
+    | '/settings/phone-notifications'
     | '/settings/users'
     | '/friends'
     | '/b/$budgetId/goals'
@@ -347,6 +359,7 @@ export interface FileRouteTypes {
     | '/_app/settings/holidays'
     | '/_app/settings/invoices'
     | '/_app/settings/oidc-providers'
+    | '/_app/settings/phone-notifications'
     | '/_app/settings/users'
     | '/_app/friends/'
     | '/_app/b/$budgetId/goals'
@@ -503,6 +516,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSettingsOidcProvidersRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/settings/phone-notifications': {
+      id: '/_app/settings/phone-notifications'
+      path: '/settings/phone-notifications'
+      fullPath: '/settings/phone-notifications'
+      preLoaderRoute: typeof AppSettingsPhoneNotificationsRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/settings/users': {
       id: '/_app/settings/users'
       path: '/settings/users'
@@ -608,6 +628,7 @@ interface AppRouteChildren {
   AppSettingsHolidaysRoute: typeof AppSettingsHolidaysRoute
   AppSettingsInvoicesRoute: typeof AppSettingsInvoicesRoute
   AppSettingsOidcProvidersRoute: typeof AppSettingsOidcProvidersRoute
+  AppSettingsPhoneNotificationsRoute: typeof AppSettingsPhoneNotificationsRoute
   AppSettingsUsersRoute: typeof AppSettingsUsersRoute
   AppFriendsIndexRoute: typeof AppFriendsIndexRoute
 }
@@ -625,6 +646,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppSettingsHolidaysRoute: AppSettingsHolidaysRoute,
   AppSettingsInvoicesRoute: AppSettingsInvoicesRoute,
   AppSettingsOidcProvidersRoute: AppSettingsOidcProvidersRoute,
+  AppSettingsPhoneNotificationsRoute: AppSettingsPhoneNotificationsRoute,
   AppSettingsUsersRoute: AppSettingsUsersRoute,
   AppFriendsIndexRoute: AppFriendsIndexRoute,
 }

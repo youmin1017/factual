@@ -115,7 +115,7 @@ func New(d Deps) (*echo.Echo, error) {
 
 	g := e.Group("")
 	rules := accessRules(ops)
-	g.Use(crossSiteGuard, s.session, checkAccess(rules), s.checkBudget(rules), loginRateLimit())
+	g.Use(crossSiteGuard, s.session, s.checkAccess(rules), s.checkBudget(rules), loginRateLimit())
 	// Registers and month responses are JSON that compresses about fivefold;
 	// the fastest level keeps nearly all of that (20 MB in ~90 ms) while the
 	// default level takes twice as long for 10% less.

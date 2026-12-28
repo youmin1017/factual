@@ -1,5 +1,5 @@
 -- name: ListAccessTokens :many
-select t.id, t.name, t.created_at, t.last_used_at, t.can_write, t.client_id,
+select t.id, t.name, t.created_at, t.last_used_at, t.can_write, t.purpose, t.client_id,
        c.redirect_uris as client_redirect_uris,
        c.metadata_url  as client_metadata_url
   from access_tokens t
@@ -9,11 +9,13 @@ select t.id, t.name, t.created_at, t.last_used_at, t.can_write, t.client_id,
  order by t.created_at desc, t.id;
 
 -- name: CreateAccessToken :exec
-insert into access_tokens (id, user_id, name, token_hash, created_at, can_write)
-values ($1, $2, $3, $4, $5, $6);
+insert into access_tokens (id, user_id, name, token_hash, created_at, can_write, purpose)
+values ($1, $2, $3, $4, $5, $6, $7);
 
 -- name: UpdateAccessToken :execrows
-update access_tokens set name = $3, can_write = $4 where id = $1 and user_id = $2;
+-- A phone's token never writes (ADR-241).
+update access_tokens set name = $3, can_write = (sqlc.arg(can_write)::boolean and purpose = 'connector')
+ where id = $1 and user_id = $2;
 
 -- name: DeleteAccessToken :execrows
 delete from access_tokens where id = $1 and user_id = $2;
@@ -26,6 +28,7 @@ select t.id,
        t.user_id,
        t.last_used_at,
        t.can_write,
+       t.purpose,
        t.expires_at,
        coalesce(u.username, '')::text       as username,
        u.display_name,

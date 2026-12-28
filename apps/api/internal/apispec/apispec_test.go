@@ -31,7 +31,12 @@ func TestOperationAccess(t *testing.T) {
 	if err != nil || ops[0].Access != Authenticated || ops[0].Permission != "" {
 		t.Fatalf("authenticated = %+v, %v", ops, err)
 	}
-	for _, bad := range []any{nil, "admin", "permission:everything", "permission:", 3} {
+	ops, err = Operations(specWith("token:phone"))
+	if err != nil || ops[0].Access != Token || ops[0].Purpose != "phone" {
+		t.Fatalf("token = %+v, %v", ops, err)
+	}
+	// The connector's token opens no operation of the spec (ADR-241).
+	for _, bad := range []any{nil, "admin", "permission:everything", "permission:", 3, "token", "token:", "token:connector"} {
 		if _, err := Operations(specWith(bad)); err == nil {
 			t.Errorf("x-auth %v was accepted", bad)
 		} else if bad == "permission:everything" && !strings.Contains(err.Error(), "unknown permission") {

@@ -16,7 +16,9 @@ info:
     Access control: every operation declares exactly one `x-auth`:
     `public`, `authenticated` (any logged-in user) or
     `permission:<name>` (a user whose instance role grants that permission:
-    manage_users, manage_providers, manage_holidays, invite; ADR-131). The
+    manage_users, manage_providers, manage_holidays, invite; ADR-131), or
+    `token:<purpose>` (not a session but an access token made for that
+    purpose, as `Authorization: Bearer fct_…`: phone; ADR-241). The
     API does not start otherwise. Operations inside a budget
     also declare `x-budget: read | write | manage`, the permission the
     caller's role in that budget must grant. Errors use the `Error` envelope.
@@ -30,6 +32,7 @@ tags:
   - name: splitting
   - name: users
   - name: invoices
+  - name: phone
 paths:
   /healthz:
     $ref: './system.yaml#/paths/health'
@@ -152,6 +155,11 @@ paths:
     $ref: './invoices.yaml#/paths/source'
   /invoice-source/sync:
     $ref: './invoices.yaml#/paths/sync'
+
+  /phone-notifications:
+    $ref: './phone.yaml#/paths/notifications'
+  /phone-notifications/batch:
+    $ref: './phone.yaml#/paths/batch'
 
   /budgets/{budgetId}/schedules:
     $ref: './schedules.yaml#/paths/schedules'

@@ -14,6 +14,7 @@ import {
   LogOutIcon,
   PlugIcon,
   ReceiptTextIcon,
+  SmartphoneIcon,
   StoreIcon,
   SunMoonIcon,
   TargetIcon,
@@ -177,6 +178,11 @@ export function PhoneMore() {
           to="/settings/connector"
           icon={<PlugIcon />}
           label="連接 Claude（MCP）"
+        />
+        <RowLink
+          to="/settings/phone-notifications"
+          icon={<SmartphoneIcon />}
+          label="手機通知"
         />
       </div>
 

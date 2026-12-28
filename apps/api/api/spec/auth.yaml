@@ -335,8 +335,9 @@ paths:
       tags: [auth]
       summary: The logged-in user's personal access tokens
       description: |
-        Tokens for the Claude connector at /api/mcp (ADR-184): their names
-        and when they were made and last used, never the tokens themselves.
+        Tokens for the Claude connector at /api/mcp (ADR-184) and for the
+        phones that send notifications (ADR-241): their names and when they
+        were made and last used, never the tokens themselves.
       x-auth: authenticated
       responses:
         '200':
@@ -771,9 +772,17 @@ schemas:
         type: boolean
         description: Whether FACTUAL_ENCRYPTION_KEY is set; OIDC login needs it.
 
+  AccessTokenPurpose:
+    type: string
+    enum: [connector, phone]
+    description: >-
+      What a token opens (ADR-241), fixed when it is made: the connector at
+      /api/mcp, or only sending a phone's notifications
+      (POST /phone-notifications).
+
   AccessToken:
     type: object
-    required: [id, name, createdAt, lastUsedAt, write, client]
+    required: [id, name, purpose, createdAt, lastUsedAt, write, client]
     properties:
       id:
         type: string
@@ -781,9 +790,11 @@ schemas:
       name:
         type: string
         description: What the token is for, e.g. Claude Code.
+      purpose:
+        $ref: '#/schemas/AccessTokenPurpose'
       write:
         type: boolean
-        description: May record transactions, allocate and add shared expenses through the connector (ADR-185); else it only reads.
+        description: May record transactions, allocate and add shared expenses through the connector (ADR-185); else it only reads. Never for a phone's.
       client:
         type: string
         nullable: true
@@ -828,6 +839,13 @@ schemas:
         maxLength: 200
       write:
         type: boolean
+        description: Has no meaning for a phone's token.
+      purpose:
+        allOf:
+          - $ref: '#/schemas/AccessTokenPurpose'
+        description: >-
+          For a new token (connector when left out); another one than a saved
+          token has is refused (`token_purpose_fixed`).
 
   OAuthRequest:
     type: object

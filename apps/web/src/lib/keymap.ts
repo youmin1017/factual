@@ -41,6 +41,7 @@ export const panes = [
   'providers',
   'users',
   'connector',
+  'phone',
   'invoices',
   'carriers',
   'payees',

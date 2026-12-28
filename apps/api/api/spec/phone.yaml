@@ -1,0 +1,225 @@
+# Phone notifications (ADR-241, ADR-242): what an automation app on the
+# caller's phone (MacroDroid) sends, for recording transactions from.
+# Part of the API spec; spec/root.yaml lists every path. Bundled into
+# ../openapi.yaml by `mise run gen`.
+paths:
+  notifications:
+    get:
+      operationId: listPhoneNotifications
+      tags: [phone]
+      summary: The notifications the caller's phone sent, newest first
+      x-auth: authenticated
+      parameters:
+        - name: show
+          in: query
+          description: Those that wait (neither recorded nor dismissed; the default), recorded, dismissed or all.
+          schema:
+            type: string
+            enum: [waiting, recorded, dismissed, all]
+            default: waiting
+        - name: contains
+          in: query
+          description: Only those with this text in the app, title or text.
+          schema:
+            type: string
+            maxLength: 200
+        - name: before
+          in: query
+          description: Only those received before this moment (the receivedAt of the last one, for the next page).
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: The notifications and how many wait
+          content:
+            application/json:
+              schema:
+                $ref: '#/schemas/PhoneNotifications'
+        '400':
+          $ref: './common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './common.yaml#/responses/Unauthorized'
+    post:
+      operationId: sendPhoneNotification
+      tags: [phone]
+      summary: Send a notification the phone got (MacroDroid's HTTP Request)
+      description: |
+        Called by the phone, with a token made for it on 設定 → 手機通知
+        (`Authorization: Bearer fct_…`); a login session or a connector's
+        token is refused, and the phone's token opens nothing else.
+
+        As `text/plain`, the first line is the app, the second the title and
+        the rest the text: what MacroDroid pastes into a body is not escaped,
+        so a quote or a line break in a notification would break JSON. One
+        line alone is the text. As
+        `application/json` for a sender that escapes.
+
+        The same notification again within two minutes (an app updating it,
+        a retry) is counted on the first (`times`), not kept twice.
+        Notifications are deleted after 90 days. Errors:
+        `notification_empty` (400).
+      x-auth: token:phone
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              type: string
+              maxLength: 10000
+            example: |-
+              玉山銀行
+              消費通知
+              您的信用卡於 12/28 12:30 消費 NT$350
+          application/json:
+            schema:
+              $ref: '#/schemas/PhoneNotificationInput'
+      responses:
+        '200':
+          description: Kept
+          content:
+            application/json:
+              schema:
+                $ref: '#/schemas/PhoneNotificationReceipt'
+        '400':
+          $ref: './common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './common.yaml#/responses/Unauthorized'
+
+  batch:
+    post:
+      operationId: savePhoneNotifications
+      tags: [phone]
+      summary: Dismiss notifications, or bring them back
+      description: |
+        All or nothing, with problems per notification. One is recorded by
+        saving a transaction with its id (`phoneNotificationIds` of
+        `POST /budgets/{budgetId}/transactions/batch`).
+      x-auth: authenticated
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/schemas/PhoneNotificationBatch'
+      responses:
+        '204':
+          description: Saved
+        '400':
+          $ref: './common.yaml#/responses/BadRequest'
+        '401':
+          $ref: './common.yaml#/responses/Unauthorized'
+        '422':
+          description: Nothing was saved; the notifications listed have problems
+          content:
+            application/json:
+              schema:
+                $ref: './common.yaml#/schemas/BatchErrors'
+
+schemas:
+  PhoneNotificationInput:
+    type: object
+    properties:
+      app:
+        type: string
+        maxLength: 200
+        description: The app that showed it.
+      title:
+        type: string
+        maxLength: 1000
+      text:
+        type: string
+        maxLength: 10000
+
+  PhoneNotificationReceipt:
+    type: object
+    required: [id, receivedAt, times]
+    properties:
+      id:
+        type: string
+        format: uuid
+      receivedAt:
+        type: string
+        format: date-time
+      times:
+        type: integer
+        format: int32
+        description: How many times it was sent, this one included.
+
+  PhoneNotificationStatus:
+    type: string
+    enum: [waiting, recorded, dismissed]
+
+  PhoneNotification:
+    type: object
+    required: [id, app, title, text, receivedAt, times, status, transactionId, budgetId]
+    description: A notification as the phone sent it. Its words are the sender's, not the user's.
+    properties:
+      id:
+        type: string
+        format: uuid
+      app:
+        type: string
+      title:
+        type: string
+      text:
+        type: string
+      receivedAt:
+        type: string
+        format: date-time
+      times:
+        type: integer
+        format: int32
+        description: How many times the same one came within two minutes.
+      status:
+        $ref: '#/schemas/PhoneNotificationStatus'
+      transactionId:
+        type: string
+        format: uuid
+        nullable: true
+        description: The transaction recorded from it; it waits again when that is deleted.
+      budgetId:
+        type: string
+        format: uuid
+        nullable: true
+        description: The budget of that transaction.
+
+  PhoneNotifications:
+    type: object
+    required: [items, waiting]
+    properties:
+      items:
+        type: array
+        items:
+          $ref: '#/schemas/PhoneNotification'
+      waiting:
+        type: integer
+        format: int32
+        description: How many wait in all.
+
+  PhoneNotificationBatch:
+    type: object
+    required: [dismiss, restore]
+    properties:
+      dismiss:
+        type: array
+        maxItems: 500
+        description: Not to be recorded; one already recorded is refused (`notification_recorded`).
+        items:
+          type: string
+          format: uuid
+      restore:
+        type: array
+        maxItems: 500
+        description: Waiting again, dismissed or recorded before (its transaction stays).
+        items:
+          type: string
+          format: uuid

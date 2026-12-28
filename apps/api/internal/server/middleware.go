@@ -75,13 +75,34 @@ func accessRules(ops []apispec.Operation) map[string]apispec.Operation {
 	return rules
 }
 
+// maxTokenBody is the most a request with an access token may send: these
+// come from automations, not the app.
+const maxTokenBody = 64 << 10
+
 // checkAccess enforces the matched route's `x-auth`. Routes without a rule
 // are not API operations (e.g. echo's not-found route) and pass through.
-func checkAccess(rules map[string]apispec.Operation) echo.MiddlewareFunc {
+// An operation for access tokens takes its caller from the token alone,
+// whatever session came with the request (ADR-241).
+func (s *server) checkAccess(rules map[string]apispec.Operation) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
 			op, ok := rules[routeKey(c.Request().Method, c.Path())]
 			if !ok || op.Access == apispec.Public {
+				return next(c)
+			}
+			if op.Access == apispec.Token {
+				req := c.Request()
+				caller, _, err := s.tokenCaller(req, op.Purpose)
+				if errors.Is(err, identity.ErrNoToken) {
+					return apperr.New(http.StatusUnauthorized, "token_required",
+						"an access token made for this is required (Authorization: Bearer fct_…)")
+				}
+				if err != nil {
+					return err
+				}
+				req = req.WithContext(reqctx.WithPrincipal(req.Context(), caller.Principal))
+				req.Body = http.MaxBytesReader(c.Response(), req.Body, maxTokenBody)
+				c.SetRequest(req)
 				return next(c)
 			}
 			p, ok := reqctx.PrincipalFrom(c.Request().Context())

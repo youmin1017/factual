@@ -447,8 +447,9 @@ export interface paths {
     }
     /**
      * The logged-in user's personal access tokens
-     * @description Tokens for the Claude connector at /api/mcp (ADR-184): their names
-     *     and when they were made and last used, never the tokens themselves.
+     * @description Tokens for the Claude connector at /api/mcp (ADR-184) and for the
+     *     phones that send notifications (ADR-241): their names and when they
+     *     were made and last used, never the tokens themselves.
      */
     get: operations['listMyTokens']
     put?: never
@@ -1286,6 +1287,62 @@ export interface paths {
     put?: never
     /** Fetch a period now (:sync, or the 發票 page opening a due period, ADR-214) */
     post: operations['syncInvoices']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/phone-notifications': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /** The notifications the caller's phone sent, newest first */
+    get: operations['listPhoneNotifications']
+    put?: never
+    /**
+     * Send a notification the phone got (MacroDroid's HTTP Request)
+     * @description Called by the phone, with a token made for it on 設定 → 手機通知
+     *     (`Authorization: Bearer fct_…`); a login session or a connector's
+     *     token is refused, and the phone's token opens nothing else.
+     *
+     *     As `text/plain`, the first line is the app, the second the title and
+     *     the rest the text: what MacroDroid pastes into a body is not escaped,
+     *     so a quote or a line break in a notification would break JSON. One
+     *     line alone is the text. As
+     *     `application/json` for a sender that escapes.
+     *
+     *     The same notification again within two minutes (an app updating it,
+     *     a retry) is counted on the first (`times`), not kept twice.
+     *     Notifications are deleted after 90 days. Errors:
+     *     `notification_empty` (400).
+     */
+    post: operations['sendPhoneNotification']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/phone-notifications/batch': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Dismiss notifications, or bring them back
+     * @description All or nothing, with problems per notification. One is recorded by
+     *     saving a transaction with its id (`phoneNotificationIds` of
+     *     `POST /budgets/{budgetId}/transactions/batch`).
+     */
+    post: operations['savePhoneNotifications']
     delete?: never
     options?: never
     head?: never
@@ -2333,12 +2390,18 @@ export interface components {
        */
       editorKeymapVersion?: string
     }
+    /**
+     * @description What a token opens (ADR-241), fixed when it is made: the connector at /api/mcp, or only sending a phone's notifications (POST /phone-notifications).
+     * @enum {string}
+     */
+    AccessTokenPurpose: 'connector' | 'phone'
     AccessToken: {
       /** Format: uuid */
       id: string
       /** @description What the token is for, e.g. Claude Code. */
       name: string
-      /** @description May record transactions, allocate and add shared expenses through the connector (ADR-185); else it only reads. */
+      purpose: components['schemas']['AccessTokenPurpose']
+      /** @description May record transactions, allocate and add shared expenses through the connector (ADR-185); else it only reads. Never for a phone's. */
       write: boolean
       /** @description For an OAuth authorization (ADR-186), the host the client was sent back to (e.g. claude.ai); null for a personal access token. */
       client: string | null
@@ -2351,7 +2414,10 @@ export interface components {
       /** Format: uuid */
       id: string
       name: string
+      /** @description Has no meaning for a phone's token. */
       write: boolean
+      /** @description For a new token (connector when left out); another one than a saved token has is refused (`token_purpose_fixed`). */
+      purpose?: components['schemas']['AccessTokenPurpose']
     }
     AccessTokenBatch: {
       /** @description New tokens (an id not saved yet) and changed ones (name, write); an OAuth authorization can be changed but not made here. */
@@ -3361,6 +3427,8 @@ export interface components {
       dayOrder?: number
       /** @description The e-invoices it paid for (ADR-209, ADR-217): each two letters and eight digits (spaces, hyphens and lower case are tidied away). Empty takes them off; left out, the transaction keeps those it has. A number already on another transaction of the budget is refused (`invoice_taken`). */
       invoiceNumbers?: string[]
+      /** @description The caller's phone notifications it is recorded from (ADR-242), added to those it has: they no longer wait. One recorded on another transaction is refused (`notification_recorded`). */
+      phoneNotificationIds?: string[]
     }
     DayOrder: {
       /** Format: uuid */
@@ -3641,6 +3709,65 @@ export interface components {
       key?: string
       /** Format: date */
       expiresOn?: string | null
+    }
+    /** @enum {string} */
+    PhoneNotificationStatus: 'waiting' | 'recorded' | 'dismissed'
+    /** @description A notification as the phone sent it. Its words are the sender's, not the user's. */
+    PhoneNotification: {
+      /** Format: uuid */
+      id: string
+      app: string
+      title: string
+      text: string
+      /** Format: date-time */
+      receivedAt: string
+      /**
+       * Format: int32
+       * @description How many times the same one came within two minutes.
+       */
+      times: number
+      status: components['schemas']['PhoneNotificationStatus']
+      /**
+       * Format: uuid
+       * @description The transaction recorded from it; it waits again when that is deleted.
+       */
+      transactionId: string | null
+      /**
+       * Format: uuid
+       * @description The budget of that transaction.
+       */
+      budgetId: string | null
+    }
+    PhoneNotifications: {
+      items: components['schemas']['PhoneNotification'][]
+      /**
+       * Format: int32
+       * @description How many wait in all.
+       */
+      waiting: number
+    }
+    PhoneNotificationInput: {
+      /** @description The app that showed it. */
+      app?: string
+      title?: string
+      text?: string
+    }
+    PhoneNotificationReceipt: {
+      /** Format: uuid */
+      id: string
+      /** Format: date-time */
+      receivedAt: string
+      /**
+       * Format: int32
+       * @description How many times it was sent, this one included.
+       */
+      times: number
+    }
+    PhoneNotificationBatch: {
+      /** @description Not to be recorded; one already recorded is refused (`notification_recorded`). */
+      dismiss: string[]
+      /** @description Waiting again, dismissed or recorded before (its transaction stays). */
+      restore: string[]
     }
     /**
      * @description How the schedule counts in its envelope's target (ADR-086): not at
@@ -6489,6 +6616,101 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['Error']
+        }
+      }
+    }
+  }
+  listPhoneNotifications: {
+    parameters: {
+      query?: {
+        /** @description Those that wait (neither recorded nor dismissed; the default), recorded, dismissed or all. */
+        show?: 'waiting' | 'recorded' | 'dismissed' | 'all'
+        /** @description Only those with this text in the app, title or text. */
+        contains?: string
+        /** @description Only those received before this moment (the receivedAt of the last one, for the next page). */
+        before?: string
+        limit?: number
+      }
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description The notifications and how many wait */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PhoneNotifications']
+        }
+      }
+      400: components['responses']['BadRequest']
+      401: components['responses']['Unauthorized']
+    }
+  }
+  sendPhoneNotification: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        /**
+         * @example 玉山銀行
+         *     消費通知
+         *     您的信用卡於 12/28 12:30 消費 NT$350
+         */
+        'text/plain': string
+        'application/json': components['schemas']['PhoneNotificationInput']
+      }
+    }
+    responses: {
+      /** @description Kept */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PhoneNotificationReceipt']
+        }
+      }
+      400: components['responses']['BadRequest']
+      401: components['responses']['Unauthorized']
+    }
+  }
+  savePhoneNotifications: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PhoneNotificationBatch']
+      }
+    }
+    responses: {
+      /** @description Saved */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      400: components['responses']['BadRequest']
+      401: components['responses']['Unauthorized']
+      /** @description Nothing was saved; the notifications listed have problems */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['BatchErrors']
         }
       }
     }

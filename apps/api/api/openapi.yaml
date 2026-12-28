@@ -13,7 +13,9 @@ info:
     Access control: every operation declares exactly one `x-auth`:
     `public`, `authenticated` (any logged-in user) or
     `permission:<name>` (a user whose instance role grants that permission:
-    manage_users, manage_providers, manage_holidays, invite; ADR-131). The
+    manage_users, manage_providers, manage_holidays, invite; ADR-131), or
+    `token:<purpose>` (not a session but an access token made for that
+    purpose, as `Authorization: Bearer fct_…`: phone; ADR-241). The
     API does not start otherwise. Operations inside a budget
     also declare `x-budget: read | write | manage`, the permission the
     caller's role in that budget must grant. Errors use the `Error` envelope.
@@ -27,6 +29,7 @@ tags:
   - name: splitting
   - name: users
   - name: invoices
+  - name: phone
 paths:
   /healthz:
     get:
@@ -575,8 +578,9 @@ paths:
         - auth
       summary: The logged-in user's personal access tokens
       description: |
-        Tokens for the Claude connector at /api/mcp (ADR-184): their names
-        and when they were made and last used, never the tokens themselves.
+        Tokens for the Claude connector at /api/mcp (ADR-184) and for the
+        phones that send notifications (ADR-241): their names and when they
+        were made and last used, never the tokens themselves.
       x-auth: authenticated
       responses:
         '200':
@@ -1846,6 +1850,132 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /phone-notifications:
+    get:
+      operationId: listPhoneNotifications
+      tags:
+        - phone
+      summary: The notifications the caller's phone sent, newest first
+      x-auth: authenticated
+      parameters:
+        - name: show
+          in: query
+          description: Those that wait (neither recorded nor dismissed; the default), recorded, dismissed or all.
+          schema:
+            type: string
+            enum:
+              - waiting
+              - recorded
+              - dismissed
+              - all
+            default: waiting
+        - name: contains
+          in: query
+          description: Only those with this text in the app, title or text.
+          schema:
+            type: string
+            maxLength: 200
+        - name: before
+          in: query
+          description: Only those received before this moment (the receivedAt of the last one, for the next page).
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: The notifications and how many wait
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneNotifications'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      operationId: sendPhoneNotification
+      tags:
+        - phone
+      summary: Send a notification the phone got (MacroDroid's HTTP Request)
+      description: |
+        Called by the phone, with a token made for it on 設定 → 手機通知
+        (`Authorization: Bearer fct_…`); a login session or a connector's
+        token is refused, and the phone's token opens nothing else.
+
+        As `text/plain`, the first line is the app, the second the title and
+        the rest the text: what MacroDroid pastes into a body is not escaped,
+        so a quote or a line break in a notification would break JSON. One
+        line alone is the text. As
+        `application/json` for a sender that escapes.
+
+        The same notification again within two minutes (an app updating it,
+        a retry) is counted on the first (`times`), not kept twice.
+        Notifications are deleted after 90 days. Errors:
+        `notification_empty` (400).
+      x-auth: token:phone
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              type: string
+              maxLength: 10000
+            example: |-
+              玉山銀行
+              消費通知
+              您的信用卡於 12/28 12:30 消費 NT$350
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PhoneNotificationInput'
+      responses:
+        '200':
+          description: Kept
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneNotificationReceipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /phone-notifications/batch:
+    post:
+      operationId: savePhoneNotifications
+      tags:
+        - phone
+      summary: Dismiss notifications, or bring them back
+      description: |
+        All or nothing, with problems per notification. One is recorded by
+        saving a transaction with its id (`phoneNotificationIds` of
+        `POST /budgets/{budgetId}/transactions/batch`).
+      x-auth: authenticated
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PhoneNotificationBatch'
+      responses:
+        '204':
+          description: Saved
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          description: Nothing was saved; the notifications listed have problems
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchErrors'
   /budgets/{budgetId}/schedules:
     parameters:
       - $ref: '#/components/parameters/BudgetId'
@@ -3522,11 +3652,18 @@ components:
             from (ADR-206). When sent and the saved mappings are no longer
             those (changed elsewhere since, as by the connector), nothing is
             saved and the answer is 409 `keymap_changed`.
+    AccessTokenPurpose:
+      type: string
+      enum:
+        - connector
+        - phone
+      description: 'What a token opens (ADR-241), fixed when it is made: the connector at /api/mcp, or only sending a phone''s notifications (POST /phone-notifications).'
     AccessToken:
       type: object
       required:
         - id
         - name
+        - purpose
         - createdAt
         - lastUsedAt
         - write
@@ -3538,9 +3675,11 @@ components:
         name:
           type: string
           description: What the token is for, e.g. Claude Code.
+        purpose:
+          $ref: '#/components/schemas/AccessTokenPurpose'
         write:
           type: boolean
-          description: May record transactions, allocate and add shared expenses through the connector (ADR-185); else it only reads.
+          description: May record transactions, allocate and add shared expenses through the connector (ADR-185); else it only reads. Never for a phone's.
         client:
           type: string
           nullable: true
@@ -3567,6 +3706,11 @@ components:
           maxLength: 200
         write:
           type: boolean
+          description: Has no meaning for a phone's token.
+        purpose:
+          allOf:
+            - $ref: '#/components/schemas/AccessTokenPurpose'
+          description: For a new token (connector when left out); another one than a saved token has is refused (`token_purpose_fixed`).
     AccessTokenBatch:
       type: object
       required:
@@ -5391,6 +5535,13 @@ components:
             type: string
             maxLength: 32
           description: 'The e-invoices it paid for (ADR-209, ADR-217): each two letters and eight digits (spaces, hyphens and lower case are tidied away). Empty takes them off; left out, the transaction keeps those it has. A number already on another transaction of the budget is refused (`invoice_taken`).'
+        phoneNotificationIds:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            format: uuid
+          description: 'The caller''s phone notifications it is recorded from (ADR-242), added to those it has: they no longer wait. One recorded on another transaction is refused (`notification_recorded`).'
     DayOrder:
       type: object
       required:
@@ -5919,6 +6070,118 @@ components:
           type: string
           format: date
           nullable: true
+    PhoneNotificationStatus:
+      type: string
+      enum:
+        - waiting
+        - recorded
+        - dismissed
+    PhoneNotification:
+      type: object
+      required:
+        - id
+        - app
+        - title
+        - text
+        - receivedAt
+        - times
+        - status
+        - transactionId
+        - budgetId
+      description: A notification as the phone sent it. Its words are the sender's, not the user's.
+      properties:
+        id:
+          type: string
+          format: uuid
+        app:
+          type: string
+        title:
+          type: string
+        text:
+          type: string
+        receivedAt:
+          type: string
+          format: date-time
+        times:
+          type: integer
+          format: int32
+          description: How many times the same one came within two minutes.
+        status:
+          $ref: '#/components/schemas/PhoneNotificationStatus'
+        transactionId:
+          type: string
+          format: uuid
+          nullable: true
+          description: The transaction recorded from it; it waits again when that is deleted.
+        budgetId:
+          type: string
+          format: uuid
+          nullable: true
+          description: The budget of that transaction.
+    PhoneNotifications:
+      type: object
+      required:
+        - items
+        - waiting
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PhoneNotification'
+        waiting:
+          type: integer
+          format: int32
+          description: How many wait in all.
+    PhoneNotificationInput:
+      type: object
+      properties:
+        app:
+          type: string
+          maxLength: 200
+          description: The app that showed it.
+        title:
+          type: string
+          maxLength: 1000
+        text:
+          type: string
+          maxLength: 10000
+    PhoneNotificationReceipt:
+      type: object
+      required:
+        - id
+        - receivedAt
+        - times
+      properties:
+        id:
+          type: string
+          format: uuid
+        receivedAt:
+          type: string
+          format: date-time
+        times:
+          type: integer
+          format: int32
+          description: How many times it was sent, this one included.
+    PhoneNotificationBatch:
+      type: object
+      required:
+        - dismiss
+        - restore
+      properties:
+        dismiss:
+          type: array
+          maxItems: 500
+          description: Not to be recorded; one already recorded is refused (`notification_recorded`).
+          items:
+            type: string
+            format: uuid
+        restore:
+          type: array
+          maxItems: 500
+          description: Waiting again, dismissed or recorded before (its transaction stays).
+          items:
+            type: string
+            format: uuid
     BudgetMode:
       type: string
       enum:

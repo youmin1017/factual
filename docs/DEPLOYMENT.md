@@ -69,7 +69,34 @@ claude mcp add --transport http factual https://money.example.com/api/mcp --head
 
 **其他 MCP 工具**（Cursor、VS Code 等）：在「設定 → MCP」建立權杖，在工具的 MCP 設定裡填上網址 `https://money.example.com/api/mcp`，並加上標頭 `Authorization: Bearer fct_…`。只支援 OAuth 的工具要支援 CIMD 才能連（本站不提供自動註冊）。
 
-權杖和授權都代表建立它的人，只在 `/api/mcp` 有效，看得到的和他在網頁上看得到的一樣；新權杖預設「可以記帳」，在「MCP」頁那一行按 `x`（標準模式點「可以記帳」）可改成「只能讀取」。用 OAuth 連進來的也列在同一頁，同樣可以改成只能讀取或撤銷。停用的使用者，權杖和授權也一起失效。反向代理要把 `Authorization` 標頭原樣轉給 App（Caddy 和上面的 nginx 設定都會）。
+給 MCP 工具的權杖和授權都代表建立它的人，只在 `/api/mcp` 有效，看得到的和他在網頁上看得到的一樣；新權杖預設「可以記帳」，在「MCP」頁那一行按 `x`（標準模式點「可以記帳」）可改成「只能讀取」。用 OAuth 連進來的也列在同一頁，同樣可以改成只能讀取或撤銷。停用的使用者，權杖和授權也一起失效。反向代理要把 `Authorization` 標頭原樣轉給 App（Caddy 和上面的 nginx 設定都會）。
+
+## 手機通知（MacroDroid）
+
+Android 手機可以用 MacroDroid 把銀行、信用卡和付款 App 的通知傳進來，再請 Claude 依通知記帳（MCP 工具 `list_phone_notifications`）。
+
+1. 在「設定 → 手機通知」建立權杖（用手機開這一頁最方便，網址和內容可以直接複製）。這種權杖只能傳通知，不能讀帳本，也不能連 MCP；MCP 用的權杖則不能傳通知。
+2. 在 MacroDroid 新增巨集，觸發條件選通知（Notification），只勾銀行、信用卡和付款的 App，內容排除「驗證碼」。
+3. 動作選 HTTP Request：
+   - 方法 `POST`，網址 `https://money.example.com/api/phone-notifications`
+   - 標頭 `Authorization`，值 `Bearer fct_…`
+   - 內容類型 `text/plain`，內容三行（App、標題、內文）：
+
+   ```
+   {not_app_name}
+   {not_title}
+   {notification}
+   ```
+
+內容用 `text/plain` 而不是 JSON：MacroDroid 會把通知原樣貼進去，遇到引號或換行 JSON 就壞了。會自己跳脫字元的工具可以改送 `application/json`：`{"app": "…", "title": "…", "text": "…"}`。
+
+可以先在電腦上試：
+
+```
+printf '測試銀行\n消費通知\n消費 NT$350' | curl -H 'Authorization: Bearer fct_…' -H 'Content-Type: text/plain' --data-binary @- https://money.example.com/api/phone-notifications
+```
+
+成功時回 200 和這則通知的 `id`；401 表示權杖不對或不是手機通知用的。兩分鐘內完全相同的通知只留一則並記次數（`times`）。通知只有本人看得到，保留 90 天。手機沒有網路時 MacroDroid 不一定會補傳，漏掉的要自己記。
 
 ## 環境變數
 

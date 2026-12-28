@@ -40,6 +40,8 @@ type newTransactionIn struct {
 	Splits     []splitIn `json:"splits,omitempty" jsonschema:"instead of category: the amount divided over several categories, the parts summing to amount"`
 	// ADR-209, ADR-217.
 	InvoiceNumbers []string `json:"invoiceNumbers,omitempty" jsonschema:"the numbers of the e-invoices (統一發票) it paid for, e.g. [XY12345678] (list_invoices): usually one, several when one payment had several invoices; a number is on one transaction only (record_invoices records invoices more simply)"`
+	// ADR-242.
+	PhoneNotifications []string `json:"phoneNotifications,omitempty" jsonschema:"the ids of the phone notifications it is recorded from (list_phone_notifications), which then no longer wait: all those of the same payment"`
 }
 
 type addTransactionsIn struct {
@@ -69,6 +71,8 @@ type updateTransactionIn struct {
 	PaidFrom string `json:"paidFrom,omitempty" jsonschema:"for a shared expense someone else recorded that the caller paid, still on 待確認付款: the budget's own account that paid, by id or name; this confirms it"`
 	// ADR-209, ADR-217.
 	InvoiceNumbers *[]string `json:"invoiceNumbers,omitempty" jsonschema:"all the numbers of the e-invoices it paid for, e.g. [XY12345678] (an empty list takes them off; left out, they stay)"`
+	// ADR-242.
+	PhoneNotifications []string `json:"phoneNotifications,omitempty" jsonschema:"the ids of phone notifications about this transaction (list_phone_notifications), added to those it has: they no longer wait"`
 }
 
 type deleteTransactionsIn struct {
@@ -123,7 +127,7 @@ func addWriteTools(srv *mcp.Server, m *mcpCaller) {
 		answer(m.setBalance))
 
 	mcp.AddTool(srv, writes("update_transaction", "Change a transaction",
-		"Change a transaction's date, payee, note, category, amount, cleared state or e-invoice number (put an invoice from list_invoices on the transaction it paid for); what is left out stays. A transaction made from a shared expense can only change its category, cleared state and invoice number here, and name the account that paid (paidFrom) while it is on 待確認付款; the rest is changed on the splitting pages.", false),
+		"Change a transaction's date, payee, note, category, amount, cleared state or e-invoice number (put an invoice from list_invoices on the transaction it paid for), or say which phone notifications it was (phoneNotifications); what is left out stays. A transaction made from a shared expense can only change its category, cleared state, invoice number and phone notifications here, and name the account that paid (paidFrom) while it is on 待確認付款; the rest is changed on the splitting pages.", false),
 		answer(m.updateTransaction))
 
 	mcp.AddTool(srv, writes("delete_transactions", "Delete transactions",
@@ -238,6 +242,13 @@ func transactionInput(n names, t newTransactionIn) (api.TransactionInput, error)
 	if len(t.InvoiceNumbers) > 0 {
 		numbers := slices.Clone(t.InvoiceNumbers)
 		in.InvoiceNumbers = &numbers
+	}
+	if len(t.PhoneNotifications) > 0 {
+		ids, err := phoneNotificationIDs(t.PhoneNotifications)
+		if err != nil {
+			return in, err
+		}
+		in.PhoneNotificationIds = &ids
 	}
 	state := cleared(t.Cleared)
 	category := func() (*uuid.UUID, error) {
@@ -522,6 +533,13 @@ func (m *mcpCaller) updateTransaction(ctx context.Context, in updateTransactionI
 	if in.InvoiceNumbers != nil {
 		numbers := slices.Clone(*in.InvoiceNumbers)
 		input.InvoiceNumbers = &numbers
+	}
+	if len(in.PhoneNotifications) > 0 {
+		ids, err := phoneNotificationIDs(in.PhoneNotifications)
+		if err != nil {
+			return nil, err
+		}
+		input.PhoneNotificationIds = &ids
 	}
 	if in.Cleared != nil {
 		for i, e := range input.Entries {

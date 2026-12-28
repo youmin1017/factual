@@ -49,7 +49,7 @@ type holidaysIn struct {
 
 func addMiscTools(srv *mcp.Server, m *mcpCaller, tool func(name, title, description string) *mcp.Tool, write bool) {
 	mcp.AddTool(srv, tool("list_notifications", "Notifications",
-		"The caller's notifications, newest first (the latest 50): shared expenses others recorded or changed, friend requests, group invites and answers, invoices fetched; and how many are unread."),
+		"Factual's own notifications to the caller, newest first (the latest 50; what the phone sent is list_phone_notifications): shared expenses others recorded or changed, friend requests, group invites and answers, invoices fetched; and how many are unread."),
 		answer(m.notifications))
 	mcp.AddTool(srv, tool("get_invoice_source", "E-invoice connection",
 		"Whether the caller's 發票存摺 is connected for fetching e-invoices: its state (ok, none, invalid, expired), the key's last four characters and the day it expires, when invoices were last fetched and why the last fetch failed, if it did. The key is set on the 發票 page."),

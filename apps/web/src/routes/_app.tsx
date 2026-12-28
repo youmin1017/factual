@@ -26,6 +26,7 @@ import {
   PlusIcon,
   ReceiptTextIcon,
   SettingsIcon,
+  SmartphoneIcon,
   StoreIcon,
   TargetIcon,
   UserIcon,
@@ -823,6 +824,9 @@ function SettingsNav({
           </NavItem>
           <NavItem to="/settings/connector" icon={<PlugIcon />}>
             MCP
+          </NavItem>
+          <NavItem to="/settings/phone-notifications" icon={<SmartphoneIcon />}>
+            手機通知
           </NavItem>
           <NavItem to="/settings/invoices" icon={<ReceiptTextIcon />}>
             發票

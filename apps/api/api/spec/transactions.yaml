@@ -488,6 +488,16 @@ schemas:
           takes them off; left out, the transaction keeps those it has. A
           number already on another transaction of the budget is refused
           (`invoice_taken`).
+      phoneNotificationIds:
+        type: array
+        maxItems: 50
+        items:
+          type: string
+          format: uuid
+        description: >-
+          The caller's phone notifications it is recorded from (ADR-242),
+          added to those it has: they no longer wait. One recorded on another
+          transaction is refused (`notification_recorded`).
 
   TransactionBatch:
     type: object

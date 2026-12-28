@@ -1,16 +1,11 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { CheckIcon, CopyIcon } from 'lucide-react'
-import { useState } from 'react'
-import { TokenGrid } from '#/components/connector/token-grid'
-import { tokensQuery } from '#/components/connector/tokens-query'
-import { PageLoading } from '#/components/loading'
+import { createFileRoute } from '@tanstack/react-router'
+import { CopyLine } from '#/components/connector/copy-line'
+import { TokenPage } from '#/components/connector/token-page'
 import { PageHead } from '#/components/page-title'
 import { PhoneConnector } from '#/components/phone/phone-connector'
 import { useIsMobile } from '#/hooks/use-mobile'
-import { apiErrorMessage } from '#/lib/apiError'
 import { mcpCommand, mcpUrl } from '#/lib/connector'
-import { useKeymap, useStandardMode } from '#/lib/preferences'
+import { useStandardMode } from '#/lib/preferences'
 
 export const Route = createFileRoute('/_app/settings/connector')({
   staticData: { crumb: 'MCP', section: '設定', wide: true, phone: true },
@@ -26,30 +21,10 @@ function ConnectorPage() {
 // and the caller's tokens and connections as a grid.
 function DesktopConnector() {
   const { user } = Route.useRouteContext()
-  const navigate = useNavigate()
-  const queryClient = useQueryClient()
-  const keymap = useKeymap()
   const standard = useStandardMode()
-  // The grid owns the lines once loaded; it saves them itself.
-  const tokens = useQuery({
-    ...tokensQuery(user.id),
-    staleTime: Infinity,
-    refetchOnWindowFocus: false,
-  })
   const origin = window.location.origin
-
-  if (tokens.isError) {
-    return (
-      <p className="text-sm text-destructive" role="alert">
-        {apiErrorMessage(tokens.error)}
-      </p>
-    )
-  }
-  if (!tokens.data) {
-    return <PageLoading />
-  }
   return (
-    <div className="flex h-full flex-col gap-4">
+    <TokenPage userId={user.id} purpose="connector">
       <PageHead
         title="MCP"
         hint={
@@ -87,41 +62,6 @@ function DesktopConnector() {
           ；權杖在下面新增
         </span>
       </div>
-      <TokenGrid
-        tokens={tokens.data}
-        keymap={keymap}
-        reload={() =>
-          queryClient.fetchQuery({ ...tokensQuery(user.id), staleTime: 0 })
-        }
-        onQuit={() => void navigate({ to: '/' })}
-      />
-    </div>
-  )
-}
-
-/** A line of text to copy, with its button. */
-function CopyLine({ text }: { text: string }) {
-  const [done, setDone] = useState(false)
-  return (
-    <span className="flex min-w-0 items-center gap-2">
-      <code className="min-w-0 truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
-        {text}
-      </code>
-      <button
-        type="button"
-        aria-label="複製"
-        className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
-        onClick={() =>
-          void navigator.clipboard.writeText(text).then(() => setDone(true))
-        }
-      >
-        {done ? (
-          <CheckIcon className="size-3.5 text-positive" />
-        ) : (
-          <CopyIcon className="size-3.5" />
-        )}
-        複製
-      </button>
-    </span>
+    </TokenPage>
   )
 }
