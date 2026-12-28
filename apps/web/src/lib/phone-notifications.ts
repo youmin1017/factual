@@ -1,8 +1,9 @@
 // The 手機通知 page (ADR-243): what the user's phone sent (ADR-242), a line
 // each, newest first, and what became of it: waiting to be recorded,
-// recorded on a transaction, or dismissed. Recording is done by saving a
-// transaction that names it, never here; a line only is dismissed, brought
-// back, or taken off its transaction. What `:w` waits to change is kept
+// recorded on a transaction, or deleted (the API's `dismissed`, ADR-244:
+// out of sight, found again with `is:deleted` until the 90 days are up).
+// Recording is done by saving a transaction that names it, never here; a
+// line only is deleted, brought back, or taken off its transaction. What `:w` waits to change is kept
 // beside the notifications (`Wants`), so new ones may arrive meanwhile.
 // Their words are other people's: shown as text, never read. Pure, tested
 // with node.
@@ -44,7 +45,7 @@ export const notificationLabels: Record<NotificationColumn, string> = {
 export const statusLabels: Record<NotificationStatus, string> = {
   waiting: '待記帳',
   recorded: '已記帳',
-  dismissed: '已忽略',
+  dismissed: '已刪除',
 }
 
 export interface NotificationLine {
@@ -117,7 +118,7 @@ export function stepped(
 }
 
 /**
- * `x`: those waiting are dismissed; when none of them waits, the dismissed
+ * `dd` (and `x`): those waiting are deleted; when none of them waits, the deleted
  * wait again. One recorded is left alone. The lines that changed, or why
  * none did.
  */
@@ -130,28 +131,30 @@ export function toggleDismissed(
     const next = waiting.filter((l) => l.base.status !== 'recorded')
     return next.length > 0
       ? next.map((l) => ({ ...l, status: 'dismissed' }))
-      : '取消記帳要先儲存，才能忽略（:w 儲存）'
+      : '取消記帳要先儲存，才能刪除（:w 儲存）'
   }
   const dismissed = lines.filter((l) => l.status === 'dismissed')
   if (dismissed.length > 0)
     return dismissed.map((l) => ({ ...l, status: 'waiting' }))
-  return lines.length > 0 ? '已經記帳的不能忽略' : '還沒有收到通知'
+  return lines.length > 0
+    ? '已經記帳的不能刪除（:unlink 取消記帳）'
+    : '還沒有收到通知'
 }
 
 /**
- * `dd`: what was changed is as saved again; of the others the dismissed
- * wait again, and so do the recorded, whose transactions stay. The lines
- * that changed, or why none did.
+ * `:unlink`: the recorded wait again, their transactions staying; when none
+ * of them is recorded, those taken off and not saved yet are put back. The
+ * lines that changed, or why none did.
  */
-export function takeBackNotifications(
+export function unlinkNotifications(
   lines: Array<NotificationLine>,
 ): Array<NotificationLine> | string {
-  const next = lines.flatMap((l) => {
-    if (isNotificationChanged(l)) return [{ ...l, status: l.base.status }]
-    return l.status === 'waiting' ? [] : [{ ...l, status: 'waiting' as const }]
-  })
-  if (next.length > 0) return next
-  return lines.length > 0 ? '還在等記帳，沒有要拿回的' : '還沒有收到通知'
+  const recorded = lines.filter((l) => l.status === 'recorded')
+  if (recorded.length > 0)
+    return recorded.map((l) => ({ ...l, status: 'waiting' }))
+  const off = lines.filter((l) => l.base.status === 'recorded')
+  if (off.length > 0) return off.map((l) => ({ ...l, status: 'recorded' }))
+  return lines.length > 0 ? '還沒有記帳' : '還沒有收到通知'
 }
 
 /** At most this many go into one request (the API's limit). */
@@ -276,6 +279,6 @@ export function notificationLink(
 
 /** The server's problem codes in the page's words. */
 export const notificationProblemMessages: Record<string, string> = {
-  not_found: '這則通知已經刪除了（只留 90 天）',
-  notification_recorded: '這則剛剛記帳了，不能忽略',
+  not_found: '這則通知超過 90 天，已經清掉了',
+  notification_recorded: '這則剛剛記帳了，不能刪除',
 }

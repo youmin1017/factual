@@ -10,8 +10,8 @@ import {
   recordHint,
   stepOf,
   stepped,
-  takeBackNotifications,
   toggleDismissed,
+  unlinkNotifications,
   wantsOf,
 } from './phone-notifications.ts'
 import { PHONE_STATES, parseQuery, phoneMatcher } from './query.ts'
@@ -72,7 +72,7 @@ assert.equal(
   'on one line',
 )
 assert.equal(notificationCellText(w, 'record', budgets), '待記帳')
-assert.equal(notificationCellText(d, 'record', budgets), '已忽略')
+assert.equal(notificationCellText(d, 'record', budgets), '已刪除')
 assert.match(notificationCellText(r, 'record', budgets), /^全聯 福利中心 .350/)
 assert.match(recordHint(r, budgets), /「家用」12\/27/)
 assert.equal(notificationName(waiting), '消費通知')
@@ -92,7 +92,7 @@ assert.deepEqual(notificationLink(recorded), {
 })
 assert.equal(notificationLink(waiting), null)
 
-// ---------- x and dd
+// ---------- dd and :unlink
 
 assert.deepEqual(changed(toggleDismissed([w])), [['w', 'dismissed']])
 assert.deepEqual(changed(toggleDismissed([d])), [['d', 'waiting']])
@@ -101,15 +101,12 @@ assert.deepEqual(changed(toggleDismissed([w, d, r])), [['w', 'dismissed']])
 assert.equal(typeof toggleDismissed([r]), 'string')
 assert.equal(typeof toggleDismissed([]), 'string')
 
-assert.deepEqual(changed(takeBackNotifications([w, d, r])), [
-  ['d', 'waiting'],
-  ['r', 'waiting'],
-])
-assert.equal(typeof takeBackNotifications([w]), 'string')
+assert.deepEqual(changed(unlinkNotifications([w, d, r])), [['r', 'waiting']])
+assert.equal(typeof unlinkNotifications([w, d]), 'string')
 {
   const off = { ...r, status: 'waiting' as const }
-  // As saved again, and not dismissed before it is saved.
-  assert.deepEqual(changed(takeBackNotifications([off])), [['r', 'recorded']])
+  // Put back until it is saved, and not dismissed before it is.
+  assert.deepEqual(changed(unlinkNotifications([off])), [['r', 'recorded']])
   assert.equal(typeof toggleDismissed([off]), 'string')
   assert.match(recordHint(off, budgets), /交易留著/)
 }
@@ -179,14 +176,18 @@ const found = (text: string) => {
   assert.ok(typeof m === 'function', JSON.stringify(m))
   return items.filter((n) => m(phoneFacts(n))).map((n) => n.id)
 }
-assert.deepEqual(found(''), ['w', 'd', 'r'])
-assert.deepEqual(found('台新'), ['w', 'd'])
+// The deleted are out of sight until they are asked for.
+assert.deepEqual(found(''), ['w', 'r'])
+assert.deepEqual(found('台新'), ['w'])
+assert.deepEqual(found('is:deleted'), ['d'])
+assert.deepEqual(found('台新 is:deleted'), ['d'])
+assert.deepEqual(found('-is:deleted'), ['w', 'r'])
 assert.deepEqual(found('台新 nt$350'), ['w'], 'every word, case ignored')
 assert.deepEqual(found('福利中心'), ['r'], 'the payee recorded')
 assert.deepEqual(found('-台新'), ['r'])
-assert.deepEqual(found('is:todo is:ignored'), ['w', 'd'], 'either state')
+assert.deepEqual(found('is:todo is:deleted'), ['w', 'd'], 'either state')
 assert.deepEqual(found('is:done'), ['r'])
-assert.deepEqual(found('date:today -is:done'), ['w', 'd'])
+assert.deepEqual(found('date:today -is:done'), ['w'])
 assert.deepEqual(found('date:yesterday'), [])
 {
   const q = parseQuery('cat:飲食')

@@ -12,6 +12,7 @@ import { apiErrorMessage } from '#/lib/apiError'
 import { phoneFacts } from '#/lib/phone-notifications'
 import { useKeymap, useStandardMode } from '#/lib/preferences'
 import { PHONE_STATES, parseQuery, phoneMatcher } from '#/lib/query'
+import type { PhoneNotification } from '#/lib/phone-notifications'
 
 interface NotificationsSearch {
   /** The filter; every notification without one. */
@@ -39,14 +40,21 @@ function NotificationsPage() {
   )
 }
 
+/** The keys go to the grid again. */
+function toGrid() {
+  document
+    .querySelector<HTMLElement>('[data-pane="notifications"]')
+    ?.focus({ preventScroll: true })
+}
+
 function read(q: string) {
   const parsed = parseQuery(q, new Date(), PHONE_STATES)
   return 'error' in parsed ? parsed : phoneMatcher(parsed)
 }
 
 // What the user's phone sent (ADR-242, ADR-243) and what became of it: to
-// see what Claude has left to record, dismiss what is none of the budget's
-// business, and find the transaction one was recorded on. The phones and
+// see what Claude has left to record, delete what is none of the budget's
+// business (ADR-244), and find the transaction one was recorded on. The phones and
 // their tokens are set up under 設定.
 function DesktopNotifications() {
   const { user, budgets } = Route.useRouteContext()
@@ -68,11 +76,15 @@ function DesktopNotifications() {
   }
 
   const items = list.data
-  const matcher = q ? read(q) : null
-  const match = typeof matcher === 'function' ? matcher : null
-  const error = matcher && 'error' in matcher ? matcher.error : null
+  // Without a filter, or with one that cannot be read, all but the deleted.
+  const matcher = read(q)
+  const error = 'error' in matcher ? matcher.error : null
+  const shows = (n: PhoneNotification) =>
+    typeof matcher === 'function'
+      ? matcher(phoneFacts(n))
+      : n.status !== 'dismissed'
   const waiting = items.filter((n) => n.status === 'waiting').length
-  const kept = match ? items.filter((n) => match(phoneFacts(n))).length : null
+  const deleted = items.filter((n) => n.status === 'dismissed').length
 
   /** Applies a query: it goes into the address, so it is kept and linked. */
   function onFilter(text: string): string | null {
@@ -94,16 +106,27 @@ function DesktopNotifications() {
             手機傳來的通知和它們記成了哪一筆。跟 Claude
             說「看一下手機通知幫我記帳」，待記帳的就會變成交易；
             {standard
-              ? '不用記的按 Delete 忽略，Enter 開啟記好的交易，改完自動儲存。'
-              : '不用記的按 x 忽略（再按一次恢復），gx 開啟記好的交易，dd 取消記帳（交易留著），:w 儲存。'}
-            通知保留 90 天，只有你看得到。
+              ? '不用記的按 Delete 刪除，Enter 開啟記好的交易，改完自動儲存。'
+              : '不用記的按 dd 刪除，gx 開啟記好的交易，:w 儲存。'}
+            刪除的平常不顯示，用 is:deleted 找得回來。通知保留 90
+            天，只有你看得到。
           </>
         }
         sub={
           <>
-            {kept !== null && `符合 ${kept} 則，`}
+            {q && !error && `符合 ${items.filter(shows).length} 則，`}
             {waiting > 0 ? `${waiting} 則待記帳` : '沒有待記帳的'}，共{' '}
-            {items.length} 則
+            {items.length - deleted} 則
+            {deleted > 0 && (
+              <Link
+                to="/phone-notifications"
+                search={{ q: 'is:deleted' }}
+                onClick={toGrid}
+                className="ml-2 text-foreground underline-offset-4 hover:underline"
+              >
+                已刪除 {deleted} 則
+              </Link>
+            )}
             <Link
               to="/settings/phone-notifications"
               className="ml-2 text-foreground underline-offset-4 hover:underline"
@@ -130,11 +153,7 @@ function DesktopNotifications() {
             payees: [],
           }}
           onApply={onFilter}
-          onLeave={() =>
-            document
-              .querySelector<HTMLElement>('[data-pane="notifications"]')
-              ?.focus({ preventScroll: true })
-          }
+          onLeave={toGrid}
           inputRef={filterInput}
         />
       </PageHead>
@@ -143,7 +162,8 @@ function DesktopNotifications() {
         items={items}
         budgets={new Map(budgets.map((b) => [b.id, b]))}
         keymap={keymap}
-        match={match && ((n) => match(phoneFacts(n)))}
+        match={shows}
+        filtered={q !== '' && !error}
         filterInput={filterInput}
         reload={() =>
           queryClient.fetchQuery({ ...phoneNotificationsQuery, staleTime: 0 })

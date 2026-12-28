@@ -29,8 +29,8 @@ import {
   recordHint,
   recordText,
   statusLabels,
-  takeBackNotifications,
   toggleDismissed,
+  unlinkNotifications,
 } from '#/lib/phone-notifications'
 import { cn } from '#/lib/utils'
 import type { Budget } from '#/lib/budget'
@@ -55,7 +55,8 @@ const tone: Record<NotificationStatus, string> = {
 
 /**
  * 手機通知 on the phone (ADR-243, ADR-234): what the phone sent and what
- * became of it. Swiping left dismisses one or brings it back; a tap opens
+ * became of it. Swiping left deletes one or brings it back (ADR-244: the
+ * deleted are under a chip of their own); a tap opens
  * it in full, with the transaction it was recorded on. Each change is saved
  * at once through the page's batch.
  */
@@ -69,13 +70,16 @@ export function PhoneNotificationList({ budgets }: { budgets: Array<Budget> }) {
   const byId: BudgetsById = new Map(budgets.map((b) => [b.id, b]))
   const lines = notificationLines(list.data ?? [])
   const inShow = (s: Show) =>
-    s === 'all' ? lines : lines.filter((l) => l.status === s)
+    lines.filter((l) =>
+      s === 'all' ? l.status !== 'dismissed' : l.status === s,
+    )
   const shown = inShow(show)
 
-  /** Saves a change of the lines; `done` says it. */
+  /** Saves a change of the lines; `done` says it, with a way back. */
   async function save(
     next: Array<NotificationLine> | string,
     done: string,
+    back?: () => void,
   ): Promise<void> {
     if (typeof next === 'string') return say(next, 'error')
     setBusy(true)
@@ -98,7 +102,7 @@ export function PhoneNotificationList({ budgets }: { budgets: Array<Budget> }) {
       }
       await list.refetch()
       setOpen(null)
-      say(done)
+      say(done, 'info', back && { label: '復原', run: back })
     } catch {
       say(OFFLINE, 'error')
     } finally {
@@ -106,17 +110,20 @@ export function PhoneNotificationList({ budgets }: { budgets: Array<Budget> }) {
     }
   }
 
-  const toggle = (l: NotificationLine) =>
-    void save(
-      toggleDismissed([l]),
-      l.status === 'dismissed' ? '已恢復待記帳' : '已忽略',
+  function toggle(l: NotificationLine) {
+    if (l.status === 'dismissed')
+      return void save(toggleDismissed([l]), '已恢復待記帳')
+    const deleted = { ...l.base, status: 'dismissed' as const }
+    void save(toggleDismissed([l]), '已刪除', () =>
+      toggle({ ...l, base: deleted, status: 'dismissed' }),
     )
+  }
 
   return (
     <PhonePage
       title="手機通知"
       back={{ to: '/more' }}
-      hint="手機傳來的通知和它們記成了哪一筆。跟 Claude 說「看一下手機通知幫我記帳」，待記帳的就會變成交易；不用記的往左滑忽略。通知保留 90 天，只有你看得到。"
+      hint="手機傳來的通知和它們記成了哪一筆。跟 Claude 說「看一下手機通知幫我記帳」，待記帳的就會變成交易；不用記的往左滑刪除，在「已刪除」裡找得回來。通知保留 90 天，只有你看得到。"
       actions={
         <BarButton
           label="設定手機"
@@ -159,8 +166,11 @@ export function PhoneNotificationList({ budgets }: { budgets: Array<Budget> }) {
                 l.status === 'recorded'
                   ? undefined
                   : {
-                      label: l.status === 'dismissed' ? '恢復' : '忽略',
-                      className: 'bg-muted text-foreground',
+                      label: l.status === 'dismissed' ? '恢復' : '刪除',
+                      className:
+                        l.status === 'dismissed'
+                          ? 'bg-muted text-foreground'
+                          : 'bg-destructive text-white',
                       onAction: () => toggle(l),
                     }
               }
@@ -219,7 +229,9 @@ export function PhoneNotificationList({ budgets }: { budgets: Array<Budget> }) {
                 ? '設定好之後，手機收到的通知會自動出現在這裡。'
                 : show === 'waiting'
                   ? '沒有待記帳的通知。'
-                  : '沒有這樣的通知。'}
+                  : show === 'all'
+                    ? '都刪除了，沒有要記帳的通知。'
+                    : '沒有這樣的通知。'}
             </Empty>
           )}
           <NotificationSheet
@@ -228,8 +240,8 @@ export function PhoneNotificationList({ budgets }: { budgets: Array<Budget> }) {
             busy={busy}
             onClose={() => setOpen(null)}
             onToggle={toggle}
-            onTakeBack={(l) =>
-              void save(takeBackNotifications([l]), '已取消記帳，交易留著')
+            onUnlink={(l) =>
+              void save(unlinkNotifications([l]), '已取消記帳，交易留著')
             }
           />
         </>
@@ -244,14 +256,14 @@ function NotificationSheet({
   busy,
   onClose,
   onToggle,
-  onTakeBack,
+  onUnlink,
 }: {
   line: NotificationLine | null
   budgets: BudgetsById
   busy: boolean
   onClose: () => void
   onToggle: (l: NotificationLine) => void
-  onTakeBack: (l: NotificationLine) => void
+  onUnlink: (l: NotificationLine) => void
 }) {
   // The last one stays while the sheet slides out.
   const [kept, setKept] = useState(line)
@@ -304,14 +316,14 @@ function NotificationSheet({
               className="h-12 w-full text-base"
               disabled={busy}
               onClick={() =>
-                now.status === 'recorded' ? onTakeBack(now) : onToggle(now)
+                now.status === 'recorded' ? onUnlink(now) : onToggle(now)
               }
             >
               {now.status === 'recorded'
                 ? '取消記帳（交易留著）'
                 : now.status === 'dismissed'
                   ? '恢復待記帳'
-                  : '忽略'}
+                  : '刪除'}
             </Button>
           </div>
         </div>

@@ -60,7 +60,7 @@ func addPhoneTools(srv *mcp.Server, m *mcpCaller, tool func(name, title, descrip
 	destructive := false
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "dismiss_phone_notifications", Title: "Dismiss phone notifications",
-		Description: "Dismiss phone notifications that are not to be recorded, or bring them back (restore). All or none; one recorded on a transaction cannot be dismissed. They are kept 90 days either way.",
+		Description: "Dismiss phone notifications that are not to be recorded, or bring them back (restore). All or none; one recorded on a transaction cannot be dismissed. The user's 手機通知 page shows them as 已刪除, out of sight unless asked for; they are kept 90 days either way.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive, IdempotentHint: true, OpenWorldHint: new(false)},
 	}, answer(m.dismissPhoneNotifications))
 }

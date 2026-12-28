@@ -108,7 +108,7 @@ claude mcp add --transport http factual https://money.example.com/api/mcp --head
 printf '測試銀行\n消費通知\n消費 NT$350' | curl -H 'Authorization: Bearer fct_…' -H 'Content-Type: text/plain' --data-binary @- https://money.example.com/api/phone-notifications
 ```
 
-成功時回 200 和這則通知的 `id`；401 表示權杖不對或不是手機通知用的。兩分鐘內完全相同的通知只留一則並記次數（`times`）。收到的列在側欄的「手機通知」（手機在「更多」），看得到每一則記成了哪一筆。通知只有本人看得到，保留 90 天。手機沒有網路時不一定會補傳，漏掉的要自己記。
+成功時回 200 和這則通知的 `id`；401 表示權杖不對或不是手機通知用的。兩分鐘內完全相同的通知只留一則並記次數（`times`）。收到的列在側欄的「手機通知」（手機在「更多」），看得到每一則記成了哪一筆；不用記的可以刪除，平常就不再顯示。通知只有本人看得到，保留 90 天。手機沒有網路時不一定會補傳，漏掉的要自己記。
 
 ## 環境變數
 

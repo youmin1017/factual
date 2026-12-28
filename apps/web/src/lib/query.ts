@@ -103,7 +103,7 @@ export const INVOICE_STATES: Array<QueryState> = [
 export const PHONE_STATES: Array<QueryState> = [
   ['todo', '待記帳'],
   ['done', '已記帳'],
-  ['ignored', '已忽略'],
+  ['deleted', '已刪除的（平常不顯示）'],
 ]
 
 const fieldOf = new Map<string, Exclude<Field, 'text'>>(
@@ -763,13 +763,15 @@ const PHONE_FIELDS: ReadonlySet<Field> = new Set(['text', 'date', 'is'])
 const phoneState: Record<string, PhoneFacts['status']> = {
   todo: 'waiting',
   done: 'recorded',
-  ignored: 'dismissed',
+  deleted: 'dismissed',
 }
 
 /**
  * A query read against the phone's notifications (the 手機通知 page's `/`):
  * free words are found in the app, the title, the text or the payee it was
- * recorded with, `date:` the day it came, `is:` where it stands.
+ * recorded with, `date:` the day it came, `is:` where it stands. The
+ * deleted are found only by a query that asks for them (`is:deleted`), so
+ * an empty one is what the page shows by itself (ADR-244).
  */
 export function phoneMatcher(
   query: Query,
@@ -791,7 +793,12 @@ export function phoneMatcher(
         return f.texts.some((x) => lower(x).includes(lower(t.value)))
     }
   }
-  return (f) => termsHold(query, (t) => holds(t, f))
+  const deleted = query.terms.some(
+    (t) => t.field === 'is' && !t.negate && phoneState[t.value] === 'dismissed',
+  )
+  return (f) =>
+    (deleted || f.status !== 'dismissed') &&
+    termsHold(query, (t) => holds(t, f))
 }
 
 /**

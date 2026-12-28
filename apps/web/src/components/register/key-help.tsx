@@ -1080,19 +1080,21 @@ export const notificationKeys: Array<KeyGroup> = [
       ['gg G', '最新的、最早的'],
       ['Ctrl-d Ctrl-u', '往下、往上半頁（Ctrl-f Ctrl-b 一頁）'],
       ['Ctrl-e Ctrl-y', '畫面往下、往上捲一行，游標留在畫面裡'],
-      ['V', '選取幾則（x、d 一起改；o 到另一端）'],
+      ['V', '選取幾則（d 一起刪除；o 到另一端）'],
       [
         '/',
-        '篩選：App、標題、內容或記成的對象；is:todo 待記帳、is:done 已記帳、is:ignored 已忽略，date:today',
+        '篩選：App、標題、內容或記成的對象；is:todo 待記帳、is:done 已記帳、is:deleted 已刪除的（平常不顯示），date:today',
       ],
     ],
   },
   {
     title: '記帳',
     entries: [
-      ['x', '忽略（不用記帳），再按一次恢復待記帳'],
+      [
+        'dd x',
+        '刪除（不用記帳的），再按一次恢復；:w 後不再顯示，90 天內用 is:deleted 找得回來',
+      ],
       ['gx Enter', '開啟記成的那筆交易'],
-      ['dd', '拿回選擇；已記帳的變回待記帳，交易留著'],
       ['u Ctrl-r', '復原、重做'],
     ],
   },
@@ -1100,7 +1102,8 @@ export const notificationKeys: Array<KeyGroup> = [
     title: '指令',
     entries: [
       [':w', '儲存'],
-      [':ignore', '忽略或恢復（游標那則或選取的）'],
+      [':delete', '刪除或恢復（游標那則或選取的）'],
+      [':unlink', '取消記帳：變回待記帳，交易留著（游標那則或選取的）'],
       [':e', '重新讀取（開著時每分鐘自己讀一次）'],
       [':e!', '放棄未儲存的變更'],
       [':q', '離開'],
@@ -1110,10 +1113,10 @@ export const notificationKeys: Array<KeyGroup> = [
 
 /** What the 手機通知 page adds in standard mode. */
 export const notificationStandard: Array<Entry> = [
-  ['Delete', '忽略勾選的，再按一次恢復待記帳'],
+  ['Delete', '刪除勾選的；已刪除的（is:deleted）則是恢復'],
   ['Enter', '開啟記成的那筆交易（雙擊也可以）'],
   ['Ctrl-F', '篩選'],
-  ['右鍵', '忽略、取消記帳、開啟交易'],
+  ['右鍵', '刪除、取消記帳、開啟交易'],
 ]
 
 /** The 發票 page (ADR-212). */

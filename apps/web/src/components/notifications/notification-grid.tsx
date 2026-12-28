@@ -33,8 +33,8 @@ import {
   recordHint,
   stepOf,
   stepped,
-  takeBackNotifications,
   toggleDismissed,
+  unlinkNotifications,
   wantsOf,
 } from '#/lib/phone-notifications'
 import { useStandardMode } from '#/lib/preferences'
@@ -59,7 +59,7 @@ import type {
 } from '#/lib/phone-notifications'
 
 // The 手機通知 page's grid (ADR-243): a notification a line, the cursor's
-// in full below. Nothing is typed here: `x` dismisses, `dd` takes back, and
+// in full below. Nothing is typed here: `dd` deletes or brings back, and
 // `gx` opens the transaction one was recorded on. What waits for :w is kept
 // beside the notifications by id, so new ones appear meanwhile; the cursor
 // and the selection keep to their notifications by id too. Lines mean what
@@ -142,6 +142,7 @@ export function NotificationGrid({
   budgets,
   keymap,
   match,
+  filtered,
   filterInput,
   reload,
   onQuit,
@@ -151,8 +152,10 @@ export function NotificationGrid({
   items: Array<PhoneNotification>
   budgets: BudgetsById
   keymap: Keymap
-  /** The filter (`/`): which are shown; null for every one. */
-  match: ((n: PhoneNotification) => boolean) | null
+  /** Which are shown: the filter's (`/`), else all but the deleted. */
+  match: (n: PhoneNotification) => boolean
+  /** Whether a filter is on. */
+  filtered: boolean
   /** The filter bar's field, which `/` goes to. */
   filterInput: React.RefObject<HTMLInputElement | null>
   /** Fetches the notifications again. */
@@ -199,7 +202,7 @@ export function NotificationGrid({
   const tried = useRef('')
 
   const all = notificationLines(items, wants)
-  const lines = match ? all.filter((l) => match(l.base)) : all
+  const lines = all.filter((l) => match(l.base))
   const dirty = all.filter(isNotificationChanged).length
   const row = rowOf(cursor)
   const current = lines.at(row)
@@ -315,7 +318,7 @@ export function NotificationGrid({
 
   // ---------- operations on lines by id (ADR-154)
 
-  /** `x`: the lines are dismissed, or wait again when none of them waits. */
+  /** `dd`, `x`: the lines are deleted, or wait again when none of them waits. */
   function dismiss(ids: Array<string>) {
     const set = new Set(ids)
     const next = toggleDismissed(all.filter((l) => set.has(l.id)))
@@ -324,25 +327,22 @@ export function NotificationGrid({
     change(next)
     say(
       next[0].status === 'dismissed'
-        ? `忽略 ${next.length} 則（:w 儲存）`
-        : `${next.length} 則變回待記帳（:w 儲存）`,
+        ? `刪除 ${next.length} 則（:w 儲存）`
+        : `恢復 ${next.length} 則（:w 儲存）`,
     )
   }
 
-  /** `dd`: as saved again, else waiting again; a transaction stays. */
-  function takeBack(ids: Array<string>) {
+  /** `:unlink`: the lines wait again, their transactions staying. */
+  function unlink(ids: Array<string>) {
     const set = new Set(ids)
-    const next = takeBackNotifications(all.filter((l) => set.has(l.id)))
+    const next = unlinkNotifications(all.filter((l) => set.has(l.id)))
     setTicked(new Set())
     if (typeof next === 'string') return say(next, 'error')
     change(next)
-    const off = next.filter(
-      (l) => l.base.status === 'recorded' && isNotificationChanged(l),
-    ).length
     say(
-      off > 0
-        ? `${off} 則取消記帳，交易留著（:w 儲存）`
-        : `拿回 ${next.length} 則`,
+      next[0].status === 'waiting'
+        ? `${next.length} 則取消記帳，交易留著（:w 儲存）`
+        : `${next.length} 則維持已記帳`,
     )
   }
 
@@ -447,7 +447,8 @@ export function NotificationGrid({
             .map((l) => ({ ...l, status: l.base.status })),
         )
       say('已放棄所有未儲存的變更（u 可以復原）')
-    } else if (cmd === 'ignore') dismiss(ids)
+    } else if (cmd === 'delete') dismiss(ids)
+    else if (cmd === 'unlink') unlink(ids)
     else if (/^winc(md)? [hjkl]$/.test(cmd)) {
       const dir = windowDirection(cmd.slice(-1))
       if (dir) movePane(dir, gridRef.current)
@@ -486,7 +487,7 @@ export function NotificationGrid({
     if (p.op) {
       const op = p.op + k
       if (op === 'dd')
-        return done(() => takeBack(idsIn({ from: row, to: row + count - 1 })))
+        return done(() => dismiss(idsIn({ from: row, to: row + count - 1 })))
       if (op === 'gg') return done(() => moveTo(p.count ? count - 1 : 0))
       if (op === 'gx') return done(() => openTransaction())
       const dir = p.op === '<C-w>' ? windowDirection(k) : null
@@ -554,11 +555,10 @@ export function NotificationGrid({
             setCursor(placeAt(from))
             setAnchor(placeAt(row))
           })
-        case 'x':
-          return end(dismiss)
         case 'd':
         case 'D':
-          return end(takeBack)
+        case 'x':
+          return end(dismiss)
         default:
           pending.current = { count: '', op: '' }
           return false
@@ -767,19 +767,19 @@ export function NotificationGrid({
           disabled={typeof toggleDismissed(chosen) === 'string'}
           onSelect={act(() => dismiss([...ids]))}
         >
-          {back ? '恢復待記帳' : '忽略'}
+          {back ? '恢復待記帳' : '刪除'}
           {several}
-          {keys('x', 'Delete')}
+          {keys('dd', 'Delete')}
         </ContextMenuItem>
         {chosen.some((l) => l.status === 'recorded') && (
           <ContextMenuItem
             onSelect={act(() =>
-              takeBack(
+              unlink(
                 chosen.filter((l) => l.status === 'recorded').map((l) => l.id),
               ),
             )}
           >
-            取消記帳（交易留著）{keys('dd')}
+            取消記帳（交易留著）{keys(':unlink')}
           </ContextMenuItem>
         )}
         {one && (
@@ -818,7 +818,15 @@ export function NotificationGrid({
           canRedo={history.current.redo.length > 0}
           ticked={ticked.size}
           unit="則"
-          actions={[{ label: '忽略／恢復', run: () => dismiss(targetIds()) }]}
+          actions={[
+            {
+              label: lines.every((l) => l.status === 'dismissed')
+                ? '恢復待記帳'
+                : '刪除',
+              run: () => dismiss(targetIds()),
+              destructive: lines.some((l) => l.status !== 'dismissed'),
+            },
+          ]}
           onUntick={() => setTicked(new Set())}
           savedAt={savedAt}
         />
@@ -876,7 +884,11 @@ export function NotificationGrid({
                 {lines.length === 0 && (
                   <p className="px-4 py-6 text-sm text-muted-foreground">
                     {items.length > 0 ? (
-                      '沒有符合篩選的通知。'
+                      filtered ? (
+                        '沒有符合篩選的通知。'
+                      ) : (
+                        '都刪除了，沒有要記帳的通知。'
+                      )
                     ) : (
                       <>
                         還沒有收到通知。先到{' '}
@@ -984,8 +996,8 @@ export function NotificationGrid({
           <Hints
             text={
               standard
-                ? 'Delete 忽略 · Enter 開啟交易 · 右鍵更多動作 · 改完自動儲存'
-                : 'jk 移動 · x 忽略 · dd 拿回 · gx 開啟交易 · V 選取 · / 篩選 · :w 儲存 · ? 快捷鍵'
+                ? 'Delete 刪除 · Enter 開啟交易 · 右鍵更多動作 · 改完自動儲存'
+                : 'jk 移動 · dd 刪除 · gx 開啟交易 · V 選取 · / 篩選 · :w 儲存 · ? 快捷鍵'
             }
           />
         )}
@@ -1022,6 +1034,8 @@ function LineView({
 }) {
   const link = line.status === 'recorded' ? notificationLink(line.base) : null
   const text = (c: NotificationColumn) => notificationCellText(line, c, budgets)
+  // Struck out until it is saved, as in every grid; then it is gone.
+  const deleting = line.status === 'dismissed' && isNotificationChanged(line)
   const cell = 'flex min-w-0 items-center px-2 whitespace-nowrap'
   return (
     <div
@@ -1032,6 +1046,7 @@ function LineView({
         'absolute inset-x-0 grid border-b border-rule/60 text-sm leading-normal',
         ticked && 'bg-kraft/15',
         line.status === 'dismissed' && 'text-muted-foreground',
+        deleting && 'line-through',
       )}
       style={{
         top: index * ROW_HEIGHT,
@@ -1070,7 +1085,13 @@ function LineView({
             tabIndex={-1}
           />
         )}
-        {problem ? '!' : isNotificationChanged(line) ? '~' : ''}
+        {problem
+          ? '!'
+          : deleting
+            ? '-'
+            : isNotificationChanged(line)
+              ? '~'
+              : ''}
       </span>
       <span className={cn(cell, 'font-mono text-xs text-muted-foreground')}>
         {text('received')}
