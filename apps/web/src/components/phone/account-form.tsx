@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import {
   CardFields,
-  cardFieldValues,
+  limitGroupsFor,
   parseCardFields,
 } from '#/components/cards/card-settings'
 import { AlignStep, useInvalidateLoan } from '#/components/loans/loan-dialog'
@@ -16,6 +16,7 @@ import {
   SaveBar,
 } from '#/components/phone/fields'
 import { Chips } from '#/components/phone/page'
+import { PickerSheet } from '#/components/phone/picker-sheet'
 import { OFFLINE, plainDay, problemText } from '#/components/phone/saving'
 import { AmountSheet, ConfirmSheet, DateSheet } from '#/components/phone/sheets'
 import { say } from '#/components/phone/toast'
@@ -41,12 +42,21 @@ import {
   onBudgetChoice,
   summaryQuery,
 } from '#/lib/budget'
+import {
+  NO_GROUP,
+  cardValuesOf,
+  newGroupLabel,
+  newNameOptions,
+  takeGroup,
+} from '#/lib/card-lines'
 import { checkGap, loanFieldValues } from '#/lib/loan'
-import { amountInputValue, formatAmount } from '#/lib/money'
-import { isoDate } from '#/lib/register'
+import { amountInputValue, formatAmount, groupAmountText } from '#/lib/money'
+import { isoDate, rank } from '#/lib/register'
 import type { QueryClient } from '@tanstack/react-query'
+import type { PickerOption } from '#/components/phone/picker-sheet'
 import type { AccountInput, AccountRow } from '#/lib/accounts'
 import type { Account, Budget } from '#/lib/budget'
+import type { CardValues, LimitGroup } from '#/lib/card-lines'
 import type { LoanDetails } from '#/lib/loan'
 
 /** Saves accounts through the accounts page's batch; an error message, or null. */
@@ -74,6 +84,34 @@ export async function accountBatch(
     ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
   )
   return null
+}
+
+/**
+ * What the picker of a card's group offers: none, the groups there are,
+ * and the name typed as the new one of the group it is in (a new group of
+ * that name is the sheet's own first line).
+ */
+function groupChoices(
+  card: CardValues,
+  query: string,
+  groups: Map<string, LimitGroup>,
+): Array<PickerOption> {
+  const money = (limit: string) =>
+    limit ? `共用 ${groupAmountText(limit)}` : ''
+  const choices = [
+    { id: NO_GROUP, label: NO_GROUP },
+    ...[...groups.values()].map((g) => ({
+      id: g.name,
+      label: g.name,
+      hint: money(g.limit),
+    })),
+  ]
+  return [
+    ...newNameOptions(card, query, groups)
+      .slice(1)
+      .map((o) => ({ id: o.value, label: o.label })),
+    ...rank(choices, query.trim(), (o) => o.label),
+  ]
 }
 
 /** The grid's words without the keys it names. */
@@ -144,7 +182,14 @@ export function AccountSheet({
   )
 }
 
-type Asking = 'balance' | 'billed' | 'unbilled' | 'date' | 'delete' | null
+type Asking =
+  | 'balance'
+  | 'billed'
+  | 'unbilled'
+  | 'date'
+  | 'group'
+  | 'delete'
+  | null
 
 function AccountForm({
   budget,
@@ -170,7 +215,10 @@ function AccountForm({
       ? rowFromAccount(account)
       : newAccountRow(crypto.randomUUID(), today),
   )
-  const [card, setCard] = useState(() => cardFieldValues(account?.card, mu))
+  const [card, setCard] = useState(() =>
+    cardValuesOf(account?.card ?? null, mu),
+  )
+  const groups = limitGroupsFor(card, accounts, mu)
   /** A loan's terms are shown once asked for: most forms do without. */
   const [terms, setTerms] = useState(false)
   const [asking, setAsking] = useState<Asking>(null)
@@ -180,6 +228,13 @@ function AccountForm({
     if (typeof patch === 'string') return setProblem(patch)
     setProblem('')
     setRow((r) => ({ ...r, ...patch }))
+  }
+  /** The card in the group picked, by its name or an option's label (ADR-248). */
+  const pickGroup = (value: string) => {
+    const next = takeGroup(card, value, groups)
+    if (typeof next === 'string') return setProblem(next)
+    setProblem('')
+    setCard(next)
   }
   const owed = (n: number) => money(isDebt(row.kind) ? -n : n)
   const ask = (what: Asking) => (o: boolean) => setAsking(o ? what : null)
@@ -343,7 +398,9 @@ function AccountForm({
           <div className="p-4">
             <CardFields
               budgetId={budget.id}
+              minorUnits={mu}
               values={card}
+              onPickGroup={() => setAsking('group')}
               onChange={(v) => {
                 setCard(v)
                 setProblem('')
@@ -465,6 +522,22 @@ function AccountForm({
         value={row.openingDate}
         today={today}
         onPick={(openingDate) => change({ openingDate })}
+      />
+      <PickerSheet
+        open={asking === 'group'}
+        onOpenChange={ask('group')}
+        title="額度群組"
+        description="同一家銀行的卡共用一個信用額度"
+        selected={card.groupName || NO_GROUP}
+        options={(query) => groupChoices(card, query, groups)}
+        onPick={pickGroup}
+        fresh={(query) =>
+          newNameOptions(card, query, groups).length > 0 ? query.trim() : null
+        }
+        onFresh={(name) => pickGroup(newGroupLabel(name))}
+        searchPlaceholder={
+          card.groupId ? '搜尋，或輸入新的名字' : '搜尋，或輸入新群組的名字'
+        }
       />
       <ConfirmSheet
         open={asking === 'delete'}

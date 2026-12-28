@@ -2827,7 +2827,11 @@ export interface components {
       dueDay: number
       /** @description Whether `dueDay` counts days after the statement day rather than naming a day of the month. */
       dueAfterStatement: boolean
-      /** Format: int64 */
+      /**
+       * Format: int64
+       * @description The card's own limit; null when not given. In a group sharing a
+       *     limit it is an optional cap within the group's (ADR-248).
+       */
       creditLimit: number | null
       /**
        * Format: uuid
@@ -2836,6 +2840,24 @@ export interface components {
       autopayAccountId: string | null
       /** @description 卡號末四碼, by which a bank's notification names the card (ADR-245); null when not given. */
       lastFour: string | null
+      /**
+       * Format: uuid
+       * @description The group of cards sharing one credit limit the card is in
+       *     (額度群組, ADR-248); null for none. Saving a card with an id not
+       *     known yet makes the group; one no card is in any more is deleted.
+       */
+      limitGroupId: string | null
+      /**
+       * @description The group's name, unique in the budget; needed with
+       *     `limitGroupId`. Saving another renames the group for all its cards.
+       */
+      limitGroupName: string | null
+      /**
+       * Format: int64
+       * @description The limit the group's cards share; needed with `limitGroupId`.
+       *     Saving another changes it for all its cards.
+       */
+      groupLimit: number | null
     }
     Account: {
       /**
@@ -2861,6 +2883,15 @@ export interface components {
       hasActivity: boolean
       /** @description A credit card's statement settings; null for other accounts and cards without them. */
       card: components['schemas']['CardSettings'] | null
+      /**
+       * Format: int64
+       * @description What a credit card can still be charged (可用額度, ADR-248): its
+       *     limit, or the one its group shares, less what is owed on it and
+       *     the principal of instalments not posted yet, the group's other
+       *     cards included; below zero when over the limit. Null for other
+       *     accounts, closed cards and cards without a limit.
+       */
+      availableCredit: number | null
       /**
        * Format: uuid
        * @description The friend a friend account is with; null for other accounts.

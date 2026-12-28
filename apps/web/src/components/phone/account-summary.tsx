@@ -14,6 +14,7 @@ import { Button } from '#/components/ui/button'
 import { api } from '#/lib/api'
 import { apiErrorMessage } from '#/lib/apiError'
 import { accountsQuery, loanQuery, statementsQuery } from '#/lib/budget'
+import { creditLeft } from '#/lib/card-lines'
 import { methodLabels, payment, periodStates, rateText } from '#/lib/loan'
 import { amountInputValue, formatAmount } from '#/lib/money'
 import { padValue } from '#/lib/quick-entry'
@@ -93,6 +94,7 @@ export function PhoneCard({
       </Strip>
     ) : null
   const latest = statements.at(0)
+  const left = creditLeft(account)
   const autopay = accounts.data?.find(
     (a) => a.id === card.autopayAccountId,
   )?.name
@@ -159,6 +161,22 @@ export function PhoneCard({
             <Amount value={gathering?.charges ?? 0} minorUnits={mu} />
           </span>
         )}
+        {left && (
+          <span
+            className={cn(
+              'block text-xs text-muted-foreground',
+              left.over && 'text-destructive',
+            )}
+          >
+            {left.label} <span className="amount">{money(left.amount)}</span>
+            {left.shared && (
+              <span className="text-muted-foreground">
+                ・{left.shared.name}共用{' '}
+                <span className="amount">{money(left.shared.limit)}</span>
+              </span>
+            )}
+          </span>
+        )}
       </Strip>
 
       <BottomSheet
@@ -198,6 +216,23 @@ export function PhoneCard({
               </div>
             )}
           </>
+        )}
+        {left && (
+          <FieldGroup title="信用額度">
+            <Figure
+              label={left.label}
+              value={money(left.amount)}
+              detail={
+                left.shared && (
+                  <>
+                    {left.shared.name}共用{' '}
+                    <span className="amount">{money(left.shared.limit)}</span>
+                  </>
+                )
+              }
+              alarm={left.over}
+            />
+          </FieldGroup>
         )}
         {gathering && (
           <FieldGroup
@@ -273,16 +308,32 @@ export function PhoneCard({
 function Figure({
   label,
   value,
+  detail,
   strong = false,
+  alarm = false,
 }: {
   label: string
   value: string
+  /** Under the label, smaller. */
+  detail?: React.ReactNode
   strong?: boolean
+  alarm?: boolean
 }) {
   return (
-    <div className="flex h-12 items-center justify-between gap-3 border-b border-rule px-4">
-      <span className="text-sm text-muted-foreground">{label}</span>
-      <span className={cn('amount', strong && 'text-lg')}>{value}</span>
+    <div className="flex min-h-12 items-center justify-between gap-3 border-b border-rule px-4">
+      <span className="min-w-0 text-sm text-muted-foreground">
+        {label}
+        {detail && <span className="block truncate text-xs">{detail}</span>}
+      </span>
+      <span
+        className={cn(
+          'amount shrink-0',
+          strong && 'text-lg',
+          alarm && 'text-destructive',
+        )}
+      >
+        {value}
+      </span>
     </div>
   )
 }

@@ -1,4 +1,4 @@
-import { cardFromValues } from './card-lines.ts'
+import { cardFromValues, cardValuesOf, sameLimits } from './card-lines.ts'
 import { parseLoanFields } from './loan.ts'
 import { amountInputValue } from './money.ts'
 import { evalAmount, formatDate, parseDate } from './register.ts'
@@ -142,6 +142,65 @@ export function newAccountRow(id: string, today: string): AccountRow {
   }
 }
 
+/**
+ * What a card's line shows as still available (ADR-248): the server's
+ * figure, unless the limits it came from, or which cards share them, are
+ * changed on the page and not saved yet.
+ */
+export function rowAvailable(
+  row: AccountRow,
+  rows: Array<AccountRow>,
+  minorUnits: number,
+): number | null | 'unsaved' {
+  const now = (r: AccountRow) => r.cardEdit ?? cardValuesOf(r.card, minorUnits)
+  const saved = (r: AccountRow) =>
+    cardValuesOf(r.base?.card ?? null, minorUnits)
+  if (!sameLimits(now(row), saved(row))) return 'unsaved'
+  const group = now(row).groupId
+  const moved = (r: AccountRow) => {
+    const inside = !r.deleted && !r.closed && now(r).groupId === group
+    return inside !== (r.base?.closed === false && saved(r).groupId === group)
+  }
+  return group && rows.some(moved)
+    ? 'unsaved'
+    : (row.base?.availableCredit ?? null)
+}
+
+/**
+ * The card settings of a line kept in a draft, over those saved now. A
+ * draft written before cards shared limits (ADR-248) does not say what
+ * group the card is in: it stays in the one it has.
+ */
+export function draftCard(
+  draft: AccountRow,
+  saved: CardSettings | null,
+  minorUnits: number,
+): Pick<AccountRow, 'card' | 'cardEdit'> {
+  const card = saved && {
+    ...saved,
+    limitGroupId: (saved as Partial<CardSettings>).limitGroupId ?? null,
+    limitGroupName: (saved as Partial<CardSettings>).limitGroupName ?? null,
+    groupLimit: (saved as Partial<CardSettings>).groupLimit ?? null,
+  }
+  const edit = draft.cardEdit
+  if (!edit || 'groupId' in edit) return { card, cardEdit: edit }
+  const { groupId, groupName, limit, cardLimit } = cardValuesOf(
+    card,
+    minorUnits,
+  )
+  const old = edit as CardValues
+  return {
+    card,
+    cardEdit: {
+      ...old,
+      groupId,
+      groupName,
+      cardLimit,
+      limit: groupId ? limit : old.limit,
+    },
+  }
+}
+
 /** The card's settings the line comes to: edited or saved; a string while they are not complete. */
 export function cardOf(
   row: AccountRow,
@@ -187,13 +246,20 @@ export function accountStatus(
   if (row.deleted) return 'deleted'
   if (!row.base) return 'new'
   const saved = rowFromAccount(row.base)
+  // Written the same way, whatever order the server's fields come in.
+  const settings = (r: AccountRow) => {
+    const card = r.kind === 'credit_card' ? cardOf(r, minorUnits) : null
+    return JSON.stringify(
+      card && typeof card === 'object'
+        ? cardFromValues(cardValuesOf(card, minorUnits), minorUnits)
+        : card,
+    )
+  }
   const same =
     row.loan === null &&
     row.name.trim() === saved.name &&
     row.closed === saved.closed &&
-    JSON.stringify(
-      row.kind === 'credit_card' ? cardOf(row, minorUnits) : null,
-    ) === JSON.stringify(saved.kind === 'credit_card' ? saved.card : null)
+    settings(row) === settings(saved)
   return same ? 'clean' : 'changed'
 }
 

@@ -174,7 +174,7 @@ schemas:
 
   Account:
     type: object
-    required: [id, name, kind, onBudget, closed, sortOrder, balance, clearedBalance, hasActivity, card, friendId, groupId, reviewCount]
+    required: [id, name, kind, onBudget, closed, sortOrder, balance, clearedBalance, hasActivity, card, friendId, groupId, reviewCount, availableCredit]
     properties:
       reviewCount:
         type: integer
@@ -211,6 +211,16 @@ schemas:
           - $ref: './cards.yaml#/schemas/CardSettings'
         nullable: true
         description: A credit card's statement settings; null for other accounts and cards without them.
+      availableCredit:
+        type: integer
+        format: int64
+        nullable: true
+        description: |
+          What a credit card can still be charged (可用額度, ADR-248): its
+          limit, or the one its group shares, less what is owed on it and
+          the principal of instalments not posted yet, the group's other
+          cards included; below zero when over the limit. Null for other
+          accounts, closed cards and cards without a limit.
       friendId:
         type: string
         format: uuid

@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { ChevronDownIcon } from 'lucide-react'
 import { useState } from 'react'
 import { Button } from '#/components/ui/button'
 import {
@@ -21,56 +22,29 @@ import {
 import { api } from '#/lib/api'
 import { apiErrorMessage } from '#/lib/apiError'
 import { accountsQuery } from '#/lib/budget'
-import { LAST_FOUR_WRONG, isLastFour } from '#/lib/card-lines'
-import { amountInputValue, parseAmount } from '#/lib/money'
+import {
+  LAST_FOUR_WRONG,
+  NO_GROUP,
+  cardBlank,
+  cardValuesOf,
+  isLastFour,
+  limitGroups,
+  limitsOf,
+  takeGroup,
+} from '#/lib/card-lines'
 import type { Account, Budget, CardSettings } from '#/lib/budget'
-
-/** A card's statement settings as typed (ADR-088). */
-export interface CardFieldValues {
-  statementDay: string
-  /** Whether dueDay counts days after the statement day (ADR-148). */
-  dueAfter: boolean
-  dueDay: string
-  limit: string
-  /** The autopay account's id; '' for none (ADR-090). */
-  autopay: string
-  /** The card number's last four digits; '' for not given (ADR-245). */
-  lastFour: string
-}
-
-export function cardFieldValues(
-  card: CardSettings | null | undefined,
-  minorUnits: number,
-): CardFieldValues {
-  return {
-    statementDay: card ? String(card.statementDay) : '',
-    dueAfter: card?.dueAfterStatement ?? false,
-    dueDay: card ? String(card.dueDay) : '',
-    limit:
-      card?.creditLimit != null
-        ? amountInputValue(card.creditLimit, minorUnits)
-        : '',
-    autopay: card?.autopayAccountId ?? '',
-    lastFour: card?.lastFour ?? '',
-  }
-}
+import type { CardValues, LimitGroup } from '#/lib/card-lines'
 
 /**
  * The settings typed, or why they are not settings; null when nothing is
  * typed (a card without statements).
  */
 export function parseCardFields(
-  v: CardFieldValues,
+  v: CardValues,
   minorUnits: number,
 ): CardSettings | null | string {
   const lastFour = v.lastFour.trim()
-  if (
-    !v.statementDay.trim() &&
-    !v.dueDay.trim() &&
-    !v.limit.trim() &&
-    !lastFour
-  )
-    return null
+  if (cardBlank(v)) return null
   const day = (text: string, max: number) => {
     const n = Number(text.trim())
     return text.trim() !== '' && Number.isInteger(n) && n >= 1 && n <= max
@@ -84,17 +58,14 @@ export function parseCardFields(
     return v.dueAfter
       ? '繳款截止日請輸入結帳日後 1 到 60 天'
       : '繳款截止日請輸入 1 到 31'
-  let creditLimit: number | null = null
-  if (v.limit.trim()) {
-    creditLimit = parseAmount(v.limit, minorUnits)
-    if (creditLimit === null || creditLimit < 0) return '信用額度的金額不對'
-  }
+  const limits = limitsOf(v, minorUnits)
+  if (typeof limits === 'string') return limits
   if (lastFour && !isLastFour(lastFour)) return LAST_FOUR_WRONG
   return {
     statementDay,
     dueDay,
     dueAfterStatement: v.dueAfter,
-    creditLimit,
+    ...limits,
     autopayAccountId: v.autopay || null,
     lastFour: lastFour || null,
   }
@@ -102,17 +73,43 @@ export function parseCardFields(
 
 const NO_AUTOPAY = 'none'
 
+/**
+ * The groups a card's form can pick (ADR-248): the one it is in as the form
+ * has it, and those the budget's open cards are in as saved.
+ */
+export function limitGroupsFor(
+  card: CardValues,
+  accounts: Array<Account>,
+  minorUnits: number,
+): Map<string, LimitGroup> {
+  return limitGroups([
+    card,
+    ...accounts
+      .filter((a) => !a.closed)
+      .map((a) => cardValuesOf(a.card ?? null, minorUnits)),
+  ])
+}
+
 /** The statement and due days, the limit and autopay, for a card's forms. */
 export function CardFields({
   budgetId,
+  minorUnits,
   values,
   onChange,
+  onPickGroup,
 }: {
   budgetId: string
-  values: CardFieldValues
-  onChange: (values: CardFieldValues) => void
+  minorUnits: number
+  values: CardValues
+  onChange: (values: CardValues) => void
+  /**
+   * Opens the form's own picker of the group sharing the limit, which can
+   * make and rename one; without it the groups there are can be picked.
+   */
+  onPickGroup?: () => void
 }) {
   const accounts = useQuery(accountsQuery(budgetId))
+  const groups = limitGroupsFor(values, accounts.data ?? [], minorUnits)
   // A card is paid from a cash or bank account on the budget.
   const payers = (accounts.data ?? []).filter(
     (a) =>
@@ -121,7 +118,7 @@ export function CardFields({
       (!a.closed || a.id === values.autopay),
   )
   const field = (
-    key: 'statementDay' | 'dueDay' | 'limit' | 'lastFour',
+    key: 'statementDay' | 'dueDay' | 'limit' | 'cardLimit' | 'lastFour',
     label: string,
     placeholder: string,
   ) => (
@@ -163,12 +160,61 @@ export function CardFields({
           values.dueAfter ? '繳款截止日（結帳後天數）' : '繳款截止日（日）',
           values.dueAfter ? '18' : '25',
         )}
-        {field('limit', '信用額度', '選填')}
       </div>
       <p className="text-xs leading-relaxed text-muted-foreground">
         {values.dueAfter
           ? '結帳日是每個月的幾號，截止日是結帳日後的第幾天（例如結帳日 + 18 天）。結帳日的隔天自動結帳，截止日遇假日順延。'
           : '每個月的幾號。結帳日的隔天自動結帳，截止日遇假日順延；繳款日不晚於結帳日時算下個月。'}
+      </p>
+      <div className="grid grid-cols-2 gap-3 pt-2">
+        {field(
+          'limit',
+          values.groupId ? '信用額度（共用）' : '信用額度',
+          values.groupId ? '整組的總額度' : '選填',
+        )}
+        <div className="space-y-2">
+          <Label htmlFor="card-group">額度群組</Label>
+          {onPickGroup ? (
+            <Button
+              id="card-group"
+              type="button"
+              variant="outline"
+              className="w-full justify-between font-normal"
+              onClick={onPickGroup}
+            >
+              <span className="truncate">{values.groupName || NO_GROUP}</span>
+              <ChevronDownIcon className="text-muted-foreground" />
+            </Button>
+          ) : (
+            <Select
+              value={values.groupName || NO_GROUP}
+              onValueChange={(name) => {
+                const next = takeGroup(values, name, groups)
+                if (typeof next !== 'string') onChange(next)
+              }}
+            >
+              <SelectTrigger id="card-group" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={NO_GROUP}>{NO_GROUP}</SelectItem>
+                {[...groups].map(([id, g]) => (
+                  <SelectItem key={id} value={g.name}>
+                    {g.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        </div>
+        {values.groupId && field('cardLimit', '卡片額度', '選填')}
+      </div>
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        {values.groupId
+          ? `信用額度是「${values.groupName}」每張卡共用的總額度，改了整組一起變；銀行另外限制這張卡時再填卡片額度。`
+          : onPickGroup
+            ? '同一家銀行的卡共用一個額度時，放進同一個額度群組。'
+            : '同一家銀行的卡共用一個額度時，放進同一個額度群組；新群組在帳戶頁的帳單設定裡新增。'}
       </p>
       <div className="space-y-2 pt-2">
         <Label htmlFor="card-autopay">自動扣繳</Label>
@@ -216,7 +262,7 @@ export function CardDialog({
 }) {
   const queryClient = useQueryClient()
   const [values, setValues] = useState(() =>
-    cardFieldValues(account.card, budget.minorUnits),
+    cardValuesOf(account.card ?? null, budget.minorUnits),
   )
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
@@ -252,7 +298,7 @@ export function CardDialog({
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{account.name} 的帳單設定</DialogTitle>
           <DialogDescription>
@@ -262,6 +308,7 @@ export function CardDialog({
         <form id="card-form" className="space-y-4" onSubmit={onSubmit}>
           <CardFields
             budgetId={budget.id}
+            minorUnits={budget.minorUnits}
             values={values}
             onChange={setValues}
           />

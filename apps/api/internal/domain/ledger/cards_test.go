@@ -3,6 +3,8 @@ package ledger
 import (
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 func ymd(y int, m time.Month, d int) time.Time { return time.Date(y, m, d, 0, 0, 0, 0, time.UTC) }
@@ -107,6 +109,74 @@ func TestAutopayAfterStatement(t *testing.T) {
 		closing := closingBefore(c.want, c.statementDay)
 		if d := dueFor(closing, c.statementDay, due, never); !d.Equal(c.want) {
 			t.Errorf("%d+%d: the statement closing %s is due %s", c.statementDay, c.days, closing.Format(time.DateOnly), d.Format(time.DateOnly))
+		}
+	}
+}
+
+func TestAvailableCredit(t *testing.T) {
+	bank, other := uuid.New(), uuid.New()
+	ids := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
+	for _, c := range []struct {
+		name  string
+		cards []cardCredit
+		// By the cards' order; nil for none shown.
+		want []*int64
+	}{
+		{"a card's own limit less what it owes", []cardCredit{{balance: -1200, limit: new(int64(30000))}}, []*int64{new(int64(28800))}},
+		{"and less its instalments to come", []cardCredit{{balance: -1000, unposted: 11000, limit: new(int64(30000))}}, []*int64{new(int64(18000))}},
+		{"no limit, nothing to show", []cardCredit{{balance: -1200}}, []*int64{nil}},
+		{"cards of a group take from one limit", []cardCredit{
+			{balance: -10000, group: &bank, groupLimit: 30000},
+			{balance: -5000, unposted: 2000, group: &bank, groupLimit: 30000},
+		}, []*int64{new(int64(13000)), new(int64(13000))}},
+		{"a card paid too much lends nothing to the others", []cardCredit{
+			{balance: 4000, group: &bank, groupLimit: 30000},
+			{balance: -5000, group: &bank, groupLimit: 30000},
+		}, []*int64{new(int64(25000)), new(int64(25000))}},
+		{"nor to its own limit", []cardCredit{{balance: 4000, limit: new(int64(30000))}}, []*int64{new(int64(30000))}},
+		{"a cap within the group binds when it is the less", []cardCredit{
+			{balance: -3000, unposted: 1000, limit: new(int64(10000)), group: &bank, groupLimit: 30000},
+			{balance: 0, limit: new(int64(50000)), group: &bank, groupLimit: 30000},
+		}, []*int64{new(int64(6000)), new(int64(26000))}},
+		{"over the limit is below zero", []cardCredit{
+			{balance: -31200, group: &bank, groupLimit: 30000},
+			{balance: 0, group: &bank, groupLimit: 30000},
+		}, []*int64{new(int64(-1200)), new(int64(-1200))}},
+		{"groups and cards apart do not touch each other", []cardCredit{
+			{balance: -1000, group: &bank, groupLimit: 30000},
+			{balance: -2000, group: &other, groupLimit: 50000},
+			{balance: -3000, limit: new(int64(20000))},
+		}, []*int64{new(int64(29000)), new(int64(48000)), new(int64(17000))}},
+	} {
+		for i := range c.cards {
+			c.cards[i].id = ids[i]
+		}
+		got := availableCredit(c.cards)
+		for i, want := range c.want {
+			left, ok := got[ids[i]]
+			if ok != (want != nil) || (ok && left != *want) {
+				t.Errorf("%s: card %d has %d (%v)", c.name, i, left, ok)
+			}
+		}
+	}
+}
+
+func TestInstalmentPrincipal(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		total, each int64
+		count, left int
+		rate, want  int64
+	}{
+		{"without a rate, what the periods come to", 10000, 3333, 3, 2, 0, 6666},
+		// 12,000 at 6%: 1,033 a month, of which 60 interest in the first.
+		{"with one, less the interest", 12000, 1033, 12, 11, 60000, 12000 - (1033 - 60)},
+		{"after the second period", 12000, 1033, 12, 10, 60000, 12000 - (1033 - 60) - (1033 - 55)},
+		{"none left", 12000, 1033, 12, 0, 60000, 0},
+		{"a plan made before its total was kept", 0, 500, 0, 4, 0, 2000},
+	} {
+		if got := instalmentPrincipal(c.total, c.each, c.count, c.left, c.rate); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
 		}
 	}
 }

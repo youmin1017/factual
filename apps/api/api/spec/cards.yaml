@@ -93,7 +93,7 @@ paths:
 schemas:
   CardSettings:
     type: object
-    required: [statementDay, dueDay, dueAfterStatement, creditLimit, autopayAccountId, lastFour]
+    required: [statementDay, dueDay, dueAfterStatement, creditLimit, autopayAccountId, lastFour, limitGroupId, limitGroupName, groupLimit]
     properties:
       statementDay:
         type: integer
@@ -120,6 +120,9 @@ schemas:
         format: int64
         minimum: 0
         nullable: true
+        description: |
+          The card's own limit; null when not given. In a group sharing a
+          limit it is an optional cap within the group's (ADR-248).
       autopayAccountId:
         type: string
         format: uuid
@@ -130,6 +133,29 @@ schemas:
         pattern: '^[0-9]{4}$'
         nullable: true
         description: 卡號末四碼, by which a bank's notification names the card (ADR-245); null when not given.
+      limitGroupId:
+        type: string
+        format: uuid
+        nullable: true
+        description: |
+          The group of cards sharing one credit limit the card is in
+          (額度群組, ADR-248); null for none. Saving a card with an id not
+          known yet makes the group; one no card is in any more is deleted.
+      limitGroupName:
+        type: string
+        maxLength: 64
+        nullable: true
+        description: |
+          The group's name, unique in the budget; needed with
+          `limitGroupId`. Saving another renames the group for all its cards.
+      groupLimit:
+        type: integer
+        format: int64
+        minimum: 0
+        nullable: true
+        description: |
+          The limit the group's cards share; needed with `limitGroupId`.
+          Saving another changes it for all its cards.
 
   StatementState:
     type: string

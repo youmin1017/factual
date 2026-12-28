@@ -7,18 +7,21 @@ import {
   accountsFromCells,
   balancePatch,
   cardText,
+  draftCard,
   kindPatch,
   lockedReason,
   newAccountRow,
   openingCellPatch,
   openingCellText,
   openingLines,
+  rowAvailable,
   rowFromAccount,
   toAccountInput,
   validateAccount,
 } from './accounts.ts'
 import { loanFieldValues } from './loan.ts'
-import type { Account, AccountRow } from './accounts.ts'
+import type { Account, AccountRow, CardSettings } from './accounts.ts'
+import type { CardValues } from './card-lines.ts'
 
 const saved: Account = {
   id: 'bank',
@@ -34,6 +37,7 @@ const saved: Account = {
   friendId: null,
   groupId: null,
   reviewCount: 0,
+  availableCredit: null,
 }
 const bank = rowFromAccount(saved)
 assert.equal(accountStatus(bank), 'clean')
@@ -118,6 +122,9 @@ const settled = {
     dueDay: '25',
     limit: '',
     autopay: '',
+    groupId: '',
+    groupName: '',
+    cardLimit: '',
     lastFour: '',
   },
 }
@@ -159,10 +166,14 @@ const savedVisa: AccountRow = {
       creditLimit: null,
       autopayAccountId: null,
       lastFour: null,
+      limitGroupId: null,
+      limitGroupName: null,
+      groupLimit: null,
     },
     friendId: null,
     groupId: null,
     reviewCount: 0,
+    availableCredit: null,
   },
   card: {
     statementDay: 5,
@@ -171,6 +182,9 @@ const savedVisa: AccountRow = {
     creditLimit: null,
     autopayAccountId: null,
     lastFour: null,
+    limitGroupId: null,
+    limitGroupName: null,
+    groupLimit: null,
   },
 }
 assert.equal(accountStatus(savedVisa), 'clean')
@@ -182,6 +196,9 @@ const edited = {
     dueDay: '20',
     limit: '',
     autopay: '',
+    groupId: '',
+    groupName: '',
+    cardLimit: '',
     lastFour: '',
   },
 }
@@ -196,7 +213,86 @@ assert.deepEqual(toAccountInput(later, 0).card, {
   creditLimit: null,
   autopayAccountId: null,
   lastFour: null,
+  limitGroupId: null,
+  limitGroupName: null,
+  groupLimit: null,
 })
+// The server's fields come in an order of their own.
+{
+  const { statementDay, ...rest } = savedVisa.card as CardSettings
+  const reordered = { ...rest, statementDay }
+  const row = {
+    ...edited,
+    card: reordered,
+    base: { ...savedVisa.base, card: reordered } as Account,
+  }
+  assert.equal(accountStatus(row), 'clean')
+}
+// A card's group is sent with the total its cards share (ADR-248).
+const grouped = {
+  ...edited,
+  cardEdit: {
+    ...edited.cardEdit,
+    limit: '30000',
+    groupId: 'g',
+    groupName: '永豐信用卡',
+    cardLimit: '8000',
+  },
+}
+assert.equal(accountStatus(grouped), 'changed')
+assert.deepEqual(toAccountInput(grouped, 0).card, {
+  ...savedVisa.card,
+  creditLimit: 8000,
+  limitGroupId: 'g',
+  limitGroupName: '永豐信用卡',
+  groupLimit: 30000,
+})
+const total = {
+  ...grouped,
+  name: '國泰卡',
+  cardEdit: { ...grouped.cardEdit, limit: '' },
+}
+assert.match(validateAccount(total, [total])?.message ?? '', /總額度/)
+// What is available is the server's until the limits or the group's cards change.
+{
+  const settings = toAccountInput(grouped, 0).card as CardSettings
+  const line = (id: string): AccountRow => ({
+    ...savedVisa,
+    id,
+    card: settings,
+    base: {
+      ...(savedVisa.base as Account),
+      id,
+      card: settings,
+      availableCredit: 5000,
+    },
+  })
+  const [a, c] = [line('a'), line('c')]
+  assert.equal(rowAvailable(a, [a, c, savedVisa], 0), 5000)
+  assert.equal(rowAvailable(savedVisa, [a, c, savedVisa], 0), null)
+  const joins = { ...savedVisa, cardEdit: grouped.cardEdit }
+  assert.equal(rowAvailable(a, [a, c, joins], 0), 'unsaved')
+  assert.equal(rowAvailable(joins, [a, c, joins], 0), 'unsaved')
+  assert.equal(rowAvailable(a, [a, { ...c, deleted: true }], 0), 'unsaved')
+  assert.equal(rowAvailable(a, [a, { ...c, closed: true }], 0), 'unsaved')
+  const raised = { ...grouped.cardEdit, limit: '40000' }
+  assert.equal(rowAvailable({ ...a, cardEdit: raised }, [a, c], 0), 'unsaved')
+  const day = { ...grouped.cardEdit, dueDay: '21' }
+  assert.equal(rowAvailable({ ...a, cardEdit: day }, [a, c], 0), 5000)
+}
+// A draft from before groups keeps the card in the one it is in now.
+{
+  const { groupId: _g, groupName: _n, cardLimit: _c, ...old } = later.cardEdit
+  const draft = { ...later, cardEdit: old as CardValues }
+  const inGroup = toAccountInput(grouped, 0).card as CardSettings
+  const { cardEdit } = draftCard(draft, inGroup, 0)
+  assert.deepEqual(cardEdit, { ...grouped.cardEdit, dueDay: '25' })
+  assert.deepEqual(draftCard(draft, savedVisa.card, 0).cardEdit, later.cardEdit)
+  assert.deepEqual(draftCard(grouped, savedVisa.card, 0), {
+    card: savedVisa.card,
+    cardEdit: grouped.cardEdit,
+  })
+}
 // 結帳日 + N 天 is a change too, and is sent as such (ADR-148).
 const afterward = {
   ...edited,
@@ -210,6 +306,9 @@ assert.deepEqual(toAccountInput(afterward, 0).card, {
   creditLimit: null,
   autopayAccountId: null,
   lastFour: null,
+  limitGroupId: null,
+  limitGroupName: null,
+  groupLimit: null,
 })
 assert.equal(cardText(savedVisa.card), '5 結 · 20 繳')
 assert.equal(
@@ -220,6 +319,9 @@ assert.equal(
     creditLimit: null,
     autopayAccountId: null,
     lastFour: null,
+    limitGroupId: null,
+    limitGroupName: null,
+    groupLimit: null,
   }),
   '5 結 · 後 18 天繳',
 )

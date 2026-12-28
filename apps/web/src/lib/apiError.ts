@@ -59,7 +59,9 @@ const messages: Record<string, string> = {
   invalid_opening_bill:
     '只有新的信用卡能填本期帳單，而且要填結帳日和繳款截止日',
   invalid_card:
-    '結帳日和繳款截止日是 1 到 31，信用額度不能是負的，卡號末四碼是四個數字',
+    '結帳日和繳款截止日是 1 到 31，信用額度不能是負的，共用額度要有名字和總額度，卡號末四碼是四個數字',
+  limit_group_mismatch: '同一個額度群組的卡，群組名字和總額度要一樣',
+  limit_group_name_taken: '已經有同名的額度群組，請換一個名字，或加入那一組',
   invalid_autopay: '自動扣繳要從預算內的現金或銀行帳戶扣，而且不能是這張卡自己',
   invalid_amount: '金額不能是負的',
   autopay_schedule: '自動扣繳在信用卡的帳單設定裡改',

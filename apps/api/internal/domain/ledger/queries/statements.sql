@@ -1,23 +1,26 @@
 -- name: GetCardSettings :one
-select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id, c.due_after_statement, c.last_four
+select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id, c.due_after_statement, c.last_four,
+       c.limit_group_id, g.name as limit_group_name, g.credit_limit as group_limit
   from credit_cards c
-  join accounts a on a.id = c.account_id
- where a.budget_id = $1 and c.account_id = $2;
+  left join credit_limit_groups g on g.id = c.limit_group_id
+ where c.budget_id = $1 and c.account_id = $2;
 
 -- name: ListCardSettings :many
-select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id, c.due_after_statement, c.last_four
+select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id, c.due_after_statement, c.last_four,
+       c.limit_group_id, g.name as limit_group_name, g.credit_limit as group_limit
   from credit_cards c
-  join accounts a on a.id = c.account_id
- where a.budget_id = $1;
+  left join credit_limit_groups g on g.id = c.limit_group_id
+ where c.budget_id = $1;
 
 -- name: UpsertCardSettings :exec
-insert into credit_cards (account_id, statement_day, due_day, due_after_statement, credit_limit, autopay_account_id, last_four)
-values ($1, $2, $3, $4, $5, $6, $7)
+insert into credit_cards (account_id, budget_id, statement_day, due_day, due_after_statement, credit_limit,
+                          autopay_account_id, last_four, limit_group_id)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 on conflict (account_id) do update
    set statement_day = excluded.statement_day, due_day = excluded.due_day,
        due_after_statement = excluded.due_after_statement,
        credit_limit = excluded.credit_limit, autopay_account_id = excluded.autopay_account_id,
-       last_four = excluded.last_four;
+       last_four = excluded.last_four, limit_group_id = excluded.limit_group_id;
 
 -- name: GetOpenStatement :one
 select id, period_start, period_end, due_date
@@ -162,3 +165,39 @@ update entries e
    and e.budget_id = sqlc.arg(budget_id) and e.account_id = sqlc.arg(account_id)
    and e.statement_id is null and t.date <= sqlc.arg(period_end)::date
    and e.transaction_id = any(sqlc.arg(ids)::uuid[]);
+
+-- name: GetLimitGroupOwners :many
+select id, budget_id from credit_limit_groups where id = any(sqlc.arg(ids)::uuid[]);
+
+-- name: UpsertLimitGroup :exec
+-- The caller has checked that an existing id belongs to this budget.
+insert into credit_limit_groups (id, budget_id, name, credit_limit)
+values ($1, $2, $3, $4)
+on conflict (id) do update
+   set name = excluded.name, credit_limit = excluded.credit_limit
+ where credit_limit_groups.budget_id = excluded.budget_id;
+
+-- name: RenameLimitGroup :exec
+update credit_limit_groups set name = $3 where budget_id = $1 and id = $2;
+
+-- name: LeaveLimitGroups :exec
+-- The cards named are in no group (ADR-248): closed, or about to be saved
+-- with the one they are to be in.
+update credit_cards set limit_group_id = null
+ where budget_id = $1 and account_id = any(sqlc.arg(ids)::uuid[]) and limit_group_id is not null;
+
+-- name: DeleteEmptyLimitGroups :exec
+-- A group no card is in any more goes (ADR-248).
+delete from credit_limit_groups g
+ where g.budget_id = $1
+   and not exists (select 1 from credit_cards c where c.limit_group_id = g.id);
+
+-- name: ListInstallmentPlans :many
+-- Instalment plans still going, paused ones too (the bank bills them all
+-- the same), with their card's entry (ADR-248).
+select s.id, s.rrule, s.start_date, s.next_occurrence, s.installment_total, s.installment_count,
+       s.installment_rate, e.account_id, e.amount
+  from schedules s
+  join schedule_entries e on e.schedule_id = s.id and e.budget_id = s.budget_id
+  join credit_cards c on c.account_id = e.account_id
+ where s.budget_id = $1 and s.installment_of is not null and s.next_occurrence is not null;

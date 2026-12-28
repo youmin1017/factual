@@ -29,18 +29,35 @@ func onBudgetFor(kind api.NewAccountKind, requested bool) bool {
 }
 
 func (h *Handlers) ListAccounts(ctx context.Context, req api.ListAccountsRequestObject) (api.ListAccountsResponseObject, error) {
-	rows, err := h.s.q.ListAccounts(ctx, req.BudgetId)
+	out, err := h.s.accounts(ctx, req.BudgetId)
 	if err != nil {
 		return nil, err
 	}
-	cards, err := h.s.cardSettings(ctx, req.BudgetId)
+	return api.ListAccounts200JSONResponse(out), nil
+}
+
+// accounts are the budget's accounts as the API shows them, cards with
+// their settings and what they can still be charged.
+func (s *Service) accounts(ctx context.Context, budgetID uuid.UUID) ([]api.Account, error) {
+	rows, err := s.q.ListAccounts(ctx, budgetID)
 	if err != nil {
 		return nil, err
 	}
-	out := make(api.ListAccounts200JSONResponse, 0, len(rows))
+	cards, err := s.cardSettings(ctx, budgetID)
+	if err != nil {
+		return nil, err
+	}
+	available, err := s.availableCredits(ctx, budgetID, rows, cards)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]api.Account, 0, len(rows))
 	for _, r := range rows {
 		a := accountResponse(db.GetAccountRow(r))
 		a.Card = cards[r.ID]
+		if left, ok := available[r.ID]; ok {
+			a.AvailableCredit = &left
+		}
 		out = append(out, a)
 	}
 	return out, nil
@@ -55,6 +72,7 @@ func (h *Handlers) CreateAccount(ctx context.Context, req api.CreateAccountReque
 	onBudget := onBudgetFor(b.Kind, b.OnBudget)
 	caller := reqctx.Caller(ctx).UserID
 	var off func(time.Time) bool
+	var groups []limitGroup
 	if b.Card != nil {
 		if b.Kind != api.NewAccountKindCreditCard {
 			return nil, notACard()
@@ -64,6 +82,9 @@ func (h *Handlers) CreateAccount(ctx context.Context, req api.CreateAccountReque
 		}
 		var err error
 		if off, err = h.s.cardDaysOff(ctx); err != nil {
+			return nil, err
+		}
+		if groups, err = h.s.checkLimitGroupsOf(ctx, req.BudgetId, uuid.Nil, b.Card); err != nil {
 			return nil, err
 		}
 	}
@@ -90,6 +111,9 @@ func (h *Handlers) CreateAccount(ctx context.Context, req api.CreateAccountReque
 			return err
 		}
 		if b.Card != nil {
+			if err := saveLimitGroups(ctx, q, req.BudgetId, nil, groups); err != nil {
+				return err
+			}
 			if err := h.s.saveCard(ctx, q, req.BudgetId, id, *b.Card, off); err != nil {
 				return err
 			}
@@ -131,9 +155,13 @@ func (h *Handlers) UpdateAccount(ctx context.Context, req api.UpdateAccountReque
 		return nil, apperr.New(http.StatusConflict, "account_not_empty", "an account can only be closed with a zero balance")
 	}
 	var off func(time.Time) bool
+	var groups []limitGroup
 	if b.Card != nil {
 		if cur.Kind != db.AccountKindCreditCard {
 			return nil, notACard()
+		}
+		if b.Closed {
+			leaveLimitGroup(b.Card)
 		}
 		if err := h.s.checkCard(ctx, req.BudgetId, req.AccountId, *b.Card); err != nil {
 			return nil, err
@@ -141,11 +169,22 @@ func (h *Handlers) UpdateAccount(ctx context.Context, req api.UpdateAccountReque
 		if off, err = h.s.cardDaysOff(ctx); err != nil {
 			return nil, err
 		}
+		if groups, err = h.s.checkLimitGroupsOf(ctx, req.BudgetId, req.AccountId, b.Card); err != nil {
+			return nil, err
+		}
 	}
 	err = h.s.inTx(ctx, func(q *db.Queries) error {
 		err := q.UpdateAccount(ctx, db.UpdateAccountParams{BudgetID: req.BudgetId, ID: req.AccountId, Name: name, Closed: b.Closed})
-		if err != nil || b.Card == nil {
+		if err != nil {
 			return err
+		}
+		if b.Card != nil || b.Closed {
+			if err := saveLimitGroups(ctx, q, req.BudgetId, []uuid.UUID{req.AccountId}, groups); err != nil {
+				return err
+			}
+		}
+		if b.Card == nil {
+			return nil
 		}
 		return h.s.saveCard(ctx, q, req.BudgetId, req.AccountId, *b.Card, off)
 	})
@@ -178,8 +217,10 @@ func (h *Handlers) DeleteAccount(ctx context.Context, req api.DeleteAccountReque
 		if err != nil {
 			return err
 		}
-		_, err = q.DeleteAccount(ctx, db.DeleteAccountParams{BudgetID: req.BudgetId, ID: req.AccountId})
-		return err
+		if _, err = q.DeleteAccount(ctx, db.DeleteAccountParams{BudgetID: req.BudgetId, ID: req.AccountId}); err != nil {
+			return err
+		}
+		return q.DeleteEmptyLimitGroups(ctx, req.BudgetId)
 	})
 	if isForeignKeyViolation(err) {
 		return nil, accountInUse()
@@ -245,23 +286,19 @@ func orderWithRest(ids, known []uuid.UUID) ([]uuid.UUID, error) {
 	return order, nil
 }
 
-// account is one account as the API shows it, a card with its settings.
+// account is one account as the API shows it. What a card can still be
+// charged depends on the cards it shares a limit with, so all are read.
 func (s *Service) account(ctx context.Context, budgetID, id uuid.UUID) (api.Account, error) {
-	row, err := s.q.GetAccount(ctx, db.GetAccountParams{BudgetID: budgetID, ID: id})
+	all, err := s.accounts(ctx, budgetID)
 	if err != nil {
 		return api.Account{}, err
 	}
-	out := accountResponse(row)
-	if row.Kind == db.AccountKindCreditCard {
-		c, err := s.q.GetCardSettings(ctx, db.GetCardSettingsParams{BudgetID: budgetID, AccountID: id})
-		switch {
-		case err == nil:
-			out.Card = cardResponse(db.CreditCard(c))
-		case !isNoRows(err):
-			return api.Account{}, err
+	for _, a := range all {
+		if a.Id == id {
+			return a, nil
 		}
 	}
-	return out, nil
+	return api.Account{}, notFound("account")
 }
 
 func accountResponse(r db.GetAccountRow) api.Account {

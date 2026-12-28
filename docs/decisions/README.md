@@ -281,5 +281,6 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 245 | A card's settings keep the last four digits of its number | [schedules-cards-loans](schedules-cards-loans.md) | current |
 | 246 | A payment a schedule was going to post is recorded as its occurrence | [connector](connector.md) | current |
 | 247 | A notification is read in full in a popover, with K or under the mouse | [connector](connector.md) | current |
+| 248 | Cards of one bank may share a named credit limit, and every card shows what is still available | [schedules-cards-loans](schedules-cards-loans.md) | current |
 
 <!-- index:end -->

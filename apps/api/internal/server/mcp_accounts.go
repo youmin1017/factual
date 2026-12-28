@@ -22,9 +22,12 @@ type cardIn struct {
 	StatementDay      int32   `json:"statementDay,omitempty" jsonschema:"結帳日, 1 to 31 (a month without that day closes on its last day)"`
 	DueDay            int32   `json:"dueDay,omitempty" jsonschema:"繳款截止日: a day of the month (in the month after the statement day when not later than it), or with dueAfterStatement the number of days after the statement day (1 to 60)"`
 	DueAfterStatement *bool   `json:"dueAfterStatement,omitempty" jsonschema:"dueDay counts days after the statement day"`
-	CreditLimit       *int64  `json:"creditLimit,omitempty" jsonschema:"the credit limit in minor units (0 for none)"`
+	CreditLimit       *int64  `json:"creditLimit,omitempty" jsonschema:"the credit limit in minor units (0 for none); for a card in a limitGroup, the total its cards share"`
 	AutopayFrom       *string `json:"autopayFrom,omitempty" jsonschema:"the account the card is paid from on the due date (自動扣繳), by id or name; empty for none"`
 	LastFour          *string `json:"lastFour,omitempty" jsonschema:"the card number's last four digits (末四碼), by which its bank's notifications name it, e.g. 2700; empty for none"`
+	LimitGroup        *string `json:"limitGroup,omitempty" jsonschema:"額度群組: the cards sharing one credit limit, by the group's name (limitGroup in list_accounts). An existing name joins it; a new one makes the group, whose total is creditLimit or, when left out, the card's own limit; empty takes the card out"`
+	RenameLimitGroup  *string `json:"renameLimitGroup,omitempty" jsonschema:"a new name for the card's limitGroup, for all its cards"`
+	CardLimit         *int64  `json:"cardLimit,omitempty" jsonschema:"卡片額度: a cap of its own for a card in a limitGroup, in minor units (0 for none)"`
 }
 
 type addAccountIn struct {
@@ -65,10 +68,10 @@ func addAccountTools(srv *mcp.Server, m *mcpCaller) {
 		}}
 	}
 	mcp.AddTool(srv, writes("add_account", "Add an account",
-		"Add an account to a budget, as the accounts page does: cash, a bank account, a credit card (with its statement and due days, credit limit, the account it is paid from and its number's last four digits), a loan (with its terms) or an investment, with its balance on a day (期初餘額). Only the budget's owner adds accounts. Returns the account.", false),
+		"Add an account to a budget, as the accounts page does: cash, a bank account, a credit card (with its statement and due days, credit limit, own or shared with other cards of the bank (limitGroup), the account it is paid from and its number's last four digits), a loan (with its terms) or an investment, with its balance on a day (期初餘額). Only the budget's owner adds accounts. Returns the account.", false),
 		answer(m.addAccount))
 	mcp.AddTool(srv, writes("update_account", "Change an account",
-		"Rename an account, close it (its balance must be 0) or reopen it, move it in the list, or set a credit card's statement settings (結帳日, 繳款截止日, credit limit, autopay account, 末四碼). What is left out stays. Friend and group accounts change only through splitting. To make an account show the bank's balance, use set_balance.", false),
+		"Rename an account, close it (its balance must be 0) or reopen it, move it in the list, or set a credit card's statement settings (結帳日, 繳款截止日, credit limit, the limit it shares with other cards (額度群組), autopay account, 末四碼). What is left out stays. Friend and group accounts change only through splitting. To make an account show the bank's balance, use set_balance.", false),
 		answer(m.updateAccount))
 	mcp.AddTool(srv, writes("delete_accounts", "Delete accounts",
 		"Delete accounts that have no transactions besides their opening balance (close the others instead). All are deleted or none.", true),
@@ -102,11 +105,8 @@ func (n names) cardSettings(cur *api.CardSettings, in *cardIn) (*api.CardSetting
 	if in.DueAfterStatement != nil {
 		out.DueAfterStatement = *in.DueAfterStatement
 	}
-	if in.CreditLimit != nil {
-		out.CreditLimit = in.CreditLimit
-		if *in.CreditLimit == 0 {
-			out.CreditLimit = nil
-		}
+	if err := n.cardLimits(&out, in); err != nil {
+		return nil, err
 	}
 	if in.AutopayFrom != nil {
 		out.AutopayAccountId = nil
@@ -130,6 +130,72 @@ func (n names) cardSettings(cur *api.CardSettings, in *cardIn) (*api.CardSetting
 	return &out, nil
 }
 
+// limitOf is a limit as given: 0 for none.
+func limitOf(amount *int64) *int64 {
+	if amount == nil || *amount == 0 {
+		return nil
+	}
+	return amount
+}
+
+// cardLimits merges the limits given into a card's settings, as the
+// accounts page's lines do (ADR-248): creditLimit is the group's total
+// while the card is in one, cardLimit then the card's own.
+func (n names) cardLimits(out *api.CardSettings, in *cardIn) error {
+	if in.LimitGroup != nil {
+		name := strings.TrimSpace(*in.LimitGroup)
+		if name == "" {
+			out.LimitGroupId, out.LimitGroupName, out.GroupLimit = nil, nil, nil
+		} else if mate := n.limitGroup(name); mate != nil {
+			out.LimitGroupId, out.LimitGroupName, out.GroupLimit = mate.LimitGroupId, mate.LimitGroupName, mate.GroupLimit
+		} else {
+			// A new group takes over the card's own limit as its total.
+			out.LimitGroupId, out.LimitGroupName, out.GroupLimit = new(uuid.New()), &name, out.CreditLimit
+			out.CreditLimit = nil
+		}
+	}
+	if out.LimitGroupId == nil {
+		if in.RenameLimitGroup != nil {
+			return toolError{"the card is in no limitGroup to rename"}
+		}
+		if in.CardLimit != nil {
+			return toolError{"cardLimit is for a card in a limitGroup: give creditLimit"}
+		}
+		if in.CreditLimit != nil {
+			out.CreditLimit = limitOf(in.CreditLimit)
+		}
+		return nil
+	}
+	if in.RenameLimitGroup != nil {
+		name := strings.TrimSpace(*in.RenameLimitGroup)
+		if name == "" {
+			return toolError{"a limitGroup needs a name; to take the card out, give an empty limitGroup"}
+		}
+		out.LimitGroupName = &name
+	}
+	if in.CreditLimit != nil {
+		out.GroupLimit = limitOf(in.CreditLimit)
+	}
+	if out.GroupLimit == nil {
+		return toolError{"a limitGroup needs creditLimit, the total its cards share"}
+	}
+	if in.CardLimit != nil {
+		out.CreditLimit = limitOf(in.CardLimit)
+	}
+	return nil
+}
+
+// limitGroup is the settings of a card in the group of that name, or nil
+// when no card is in one.
+func (n names) limitGroup(name string) *api.CardSettings {
+	for _, a := range n.accounts {
+		if c := a.Card; c != nil && c.LimitGroupId != nil && strings.EqualFold(*c.LimitGroupName, name) {
+			return c
+		}
+	}
+	return nil
+}
+
 // accountUpsert is an existing account as the accounts page sends it back.
 func accountUpsert(a api.Account) api.AccountInput {
 	return api.AccountInput{
@@ -148,10 +214,47 @@ func (m *mcpCaller) saveAccounts(ctx context.Context, b api.Budget, batch api.Ac
 	return m.call(ctx, "POST", "/budgets/"+b.Id.String()+"/accounts/batch", nil, batch, nil)
 }
 
-// accountOut is an account as list_accounts gives it, read again after a save.
-func (m *mcpCaller) accountOut(ctx context.Context, b api.Budget, id uuid.UUID) (any, error) {
+// limitGroupOut is the limit a card shares, with the cards sharing it.
+type limitGroupOut struct {
+	Name  string   `json:"name"`
+	Limit int64    `json:"limit"`
+	Cards []string `json:"cards"`
+}
+
+type accountWithGroup struct {
+	api.Account
+	LimitGroup *limitGroupOut `json:"limitGroup,omitempty"`
+}
+
+// accountsOut are a budget's accounts, each card with the group it shares
+// its limit with (ADR-248).
+func (m *mcpCaller) accountsOut(ctx context.Context, b api.Budget) ([]accountWithGroup, error) {
 	var accounts []api.Account
 	if err := m.get(ctx, "/budgets/"+b.Id.String()+"/accounts", nil, &accounts); err != nil {
+		return nil, err
+	}
+	groups := map[uuid.UUID]*limitGroupOut{}
+	out := make([]accountWithGroup, 0, len(accounts))
+	for _, a := range accounts {
+		o := accountWithGroup{Account: a}
+		if c := a.Card; c != nil && c.LimitGroupId != nil {
+			g := groups[*c.LimitGroupId]
+			if g == nil {
+				g = &limitGroupOut{Name: *c.LimitGroupName, Limit: *c.GroupLimit}
+				groups[*c.LimitGroupId] = g
+			}
+			g.Cards = append(g.Cards, a.Name)
+			o.LimitGroup = g
+		}
+		out = append(out, o)
+	}
+	return out, nil
+}
+
+// accountOut is an account as list_accounts gives it, read again after a save.
+func (m *mcpCaller) accountOut(ctx context.Context, b api.Budget, id uuid.UUID) (any, error) {
+	accounts, err := m.accountsOut(ctx, b)
+	if err != nil {
 		return nil, err
 	}
 	for _, a := range accounts {

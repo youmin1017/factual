@@ -317,14 +317,13 @@ func newMCPServer(m *mcpCaller, cache *mcp.SchemaCache, write bool) *mcp.Server 
 		answer(m.month))
 
 	mcp.AddTool(srv, tool("list_accounts", "Accounts",
-		"A budget's accounts with their kind, balance, cleared balance, whether they are on budget (預算內) and closed; a credit card's settings, with its number's last four digits (lastFour) when given."),
+		"A budget's accounts with their kind, balance, cleared balance, whether they are on budget (預算內) and closed; a credit card's settings, with its number's last four digits (lastFour) when given, and what it can still be charged (availableCredit, 可用額度: its limit less what is owed on it and its instalments still to come; below zero when over it). A card sharing one limit with others (額度群組) says so in limitGroup: the group's name, its total limit and its cards; its own creditLimit is then only a cap (卡片額度)."),
 		answer(func(ctx context.Context, in budgetIn) (any, error) {
 			b, err := m.budget(ctx, in.BudgetID)
 			if err != nil {
 				return nil, err
 			}
-			var out []api.Account
-			return out, m.get(ctx, "/budgets/"+b.Id.String()+"/accounts", nil, &out)
+			return m.accountsOut(ctx, b)
 		}))
 
 	mcp.AddTool(srv, tool("list_categories", "Categories",
