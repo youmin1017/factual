@@ -118,6 +118,7 @@ const settled = {
     dueDay: '25',
     limit: '',
     autopay: '',
+    lastFour: '',
   },
 }
 assert.equal(validateAccount(settled, [settled]), null)
@@ -157,6 +158,7 @@ const savedVisa: AccountRow = {
       dueAfterStatement: false,
       creditLimit: null,
       autopayAccountId: null,
+      lastFour: null,
     },
     friendId: null,
     groupId: null,
@@ -168,6 +170,7 @@ const savedVisa: AccountRow = {
     dueAfterStatement: false,
     creditLimit: null,
     autopayAccountId: null,
+    lastFour: null,
   },
 }
 assert.equal(accountStatus(savedVisa), 'clean')
@@ -179,6 +182,7 @@ const edited = {
     dueDay: '20',
     limit: '',
     autopay: '',
+    lastFour: '',
   },
 }
 // Lines taken unchanged leave it clean; a new due day changes it.
@@ -191,6 +195,7 @@ assert.deepEqual(toAccountInput(later, 0).card, {
   dueAfterStatement: false,
   creditLimit: null,
   autopayAccountId: null,
+  lastFour: null,
 })
 // 結帳日 + N 天 is a change too, and is sent as such (ADR-148).
 const afterward = {
@@ -204,6 +209,7 @@ assert.deepEqual(toAccountInput(afterward, 0).card, {
   dueAfterStatement: true,
   creditLimit: null,
   autopayAccountId: null,
+  lastFour: null,
 })
 assert.equal(cardText(savedVisa.card), '5 結 · 20 繳')
 assert.equal(
@@ -213,6 +219,7 @@ assert.equal(
     dueAfterStatement: true,
     creditLimit: null,
     autopayAccountId: null,
+    lastFour: null,
   }),
   '5 結 · 後 18 天繳',
 )

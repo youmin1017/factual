@@ -10,6 +10,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"time"
 
 	"github.com/google/uuid"
@@ -233,6 +234,8 @@ func (s *Service) CloseStatements(ctx context.Context) (int, error) {
 
 // ---------- card settings
 
+var lastFour = regexp.MustCompile(`^[0-9]{4}$`)
+
 func cardResponse(c db.CreditCard) *api.CardSettings {
 	out := &api.CardSettings{
 		StatementDay: int32(c.StatementDay), DueDay: int32(c.DueDay), DueAfterStatement: c.DueAfterStatement,
@@ -241,6 +244,9 @@ func cardResponse(c db.CreditCard) *api.CardSettings {
 	if c.CreditLimit.Valid {
 		limit := c.CreditLimit.Int64
 		out.CreditLimit = &limit
+	}
+	if c.LastFour.Valid {
+		out.LastFour = &c.LastFour.String
 	}
 	return out
 }
@@ -258,8 +264,9 @@ func (s *Service) cardSettings(ctx context.Context, budgetID uuid.UUID) (map[uui
 	return out, nil
 }
 
-// checkCard validates a card's settings: the days, the limit, and an
-// autopay account that is another budget account of the budget.
+// checkCard validates a card's settings: the days, the limit, the number's
+// last digits, and an autopay account that is another budget account of the
+// budget.
 func (s *Service) checkCard(ctx context.Context, budgetID, card uuid.UUID, c api.CardSettings) error {
 	if c.StatementDay < 1 || c.StatementDay > 31 {
 		return apperr.BadRequest("invalid_card", "the statement day is 1 to 31")
@@ -272,6 +279,9 @@ func (s *Service) checkCard(ctx context.Context, budgetID, card uuid.UUID, c api
 	}
 	if c.CreditLimit != nil && *c.CreditLimit < 0 {
 		return apperr.BadRequest("invalid_card", "the credit limit cannot be negative")
+	}
+	if c.LastFour != nil && !lastFour.MatchString(*c.LastFour) {
+		return apperr.BadRequest("invalid_card", "the card number's last four digits are four digits")
 	}
 	if c.AutopayAccountId == nil {
 		return nil
@@ -298,9 +308,14 @@ func (s *Service) saveCard(ctx context.Context, q *db.Queries, budgetID, card uu
 	if c.CreditLimit != nil {
 		limit = pgtype.Int8{Int64: *c.CreditLimit, Valid: true}
 	}
+	digits := pgtype.Text{}
+	if c.LastFour != nil {
+		digits = pgtype.Text{String: *c.LastFour, Valid: true}
+	}
 	err := q.UpsertCardSettings(ctx, db.UpsertCardSettingsParams{
 		AccountID: card, StatementDay: int16(c.StatementDay), DueDay: int16(c.DueDay),
 		DueAfterStatement: c.DueAfterStatement, CreditLimit: limit, AutopayAccountID: nullID(c.AutopayAccountId),
+		LastFour: digits,
 	})
 	if err != nil {
 		return err

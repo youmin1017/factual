@@ -4434,6 +4434,7 @@ components:
         - dueAfterStatement
         - creditLimit
         - autopayAccountId
+        - lastFour
       properties:
         statementDay:
           type: integer
@@ -4465,6 +4466,11 @@ components:
           format: uuid
           nullable: true
           description: The account the card is paid from on the due date (ADR-090).
+        lastFour:
+          type: string
+          pattern: ^[0-9]{4}$
+          nullable: true
+          description: 卡號末四碼, by which a bank's notification names the card (ADR-245); null when not given.
     Account:
       type: object
       required:

@@ -1,22 +1,23 @@
 -- name: GetCardSettings :one
-select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id, c.due_after_statement
+select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id, c.due_after_statement, c.last_four
   from credit_cards c
   join accounts a on a.id = c.account_id
  where a.budget_id = $1 and c.account_id = $2;
 
 -- name: ListCardSettings :many
-select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id, c.due_after_statement
+select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id, c.due_after_statement, c.last_four
   from credit_cards c
   join accounts a on a.id = c.account_id
  where a.budget_id = $1;
 
 -- name: UpsertCardSettings :exec
-insert into credit_cards (account_id, statement_day, due_day, due_after_statement, credit_limit, autopay_account_id)
-values ($1, $2, $3, $4, $5, $6)
+insert into credit_cards (account_id, statement_day, due_day, due_after_statement, credit_limit, autopay_account_id, last_four)
+values ($1, $2, $3, $4, $5, $6, $7)
 on conflict (account_id) do update
    set statement_day = excluded.statement_day, due_day = excluded.due_day,
        due_after_statement = excluded.due_after_statement,
-       credit_limit = excluded.credit_limit, autopay_account_id = excluded.autopay_account_id;
+       credit_limit = excluded.credit_limit, autopay_account_id = excluded.autopay_account_id,
+       last_four = excluded.last_four;
 
 -- name: GetOpenStatement :one
 select id, period_start, period_end, due_date

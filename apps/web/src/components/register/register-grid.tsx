@@ -116,6 +116,7 @@ import { KeyHelp, registerKeys, registerStandard } from './key-help'
 import { SplitEditor } from './split-editor'
 import { useGridScroll } from './use-grid-scroll'
 import { useKeyFeed } from './use-key-feed'
+import { usePeek } from './use-peek'
 import type { CardStatements } from '#/lib/card'
 import type { GridLayout } from '#/lib/grid-layout'
 import type { Key, Keymap } from '#/lib/keymap'
@@ -462,18 +463,7 @@ export function RegisterGrid({
   })
   const [rows, setRows] = useState<Array<Row>>(init.rows)
   /** The row whose invoice numbers K shows in their popover (ADR-231). */
-  const [peek, setPeek] = useState<string | null>(null)
-  // The popover K opened goes at the next key or when the mouse moves.
-  useEffect(() => {
-    if (peek === null) return
-    const close = () => setPeek(null)
-    window.addEventListener('pointermove', close, { once: true })
-    window.addEventListener('pointerdown', close, { once: true })
-    return () => {
-      window.removeEventListener('pointermove', close)
-      window.removeEventListener('pointerdown', close)
-    }
-  }, [peek])
+  const [peek, setPeek] = usePeek()
   // The register opens on its latest posted row, the 預定 ones above it.
   const [cursor, setCursor] = useState(() => ({
     row: openingRow(init.rows),

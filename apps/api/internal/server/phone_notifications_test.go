@@ -316,3 +316,77 @@ func TestMCPRecordsPhoneNotifications(t *testing.T) {
 		t.Fatalf("after deleting = %+v", l)
 	}
 }
+
+// A payment a schedule was going to post is recorded as its occurrence, so
+// the schedule does not post it again (ADR-246).
+func TestMCPRecordsAScheduledPayment(t *testing.T) {
+	hs := newHarness(t)
+	srv := newTestServer(t, hs)
+	admin := hs.browser().mustLogin(adminName, adminPassword)
+	f := newLedgerFixture(t, admin)
+	_, phone := newPhoneToken(t, admin, "手機")
+	_, token := newToken(t, admin, "Claude", true)
+	s, err := connect(t, srv, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+
+	soon := testToday.AddDate(0, 0, 3)
+	var saved struct {
+		Schedule scheduleOut `json:"schedule"`
+	}
+	call(t, s, "save_schedule", map[string]any{
+		"rule": "FREQ=MONTHLY", "start": soon.Format(time.DateOnly),
+		"account": "台新", "amount": -65, "payee": "導航王", "category": "飲食", "estimate": true,
+	}, &saved)
+	upcoming := func() []occurrenceOut {
+		t.Helper()
+		var out struct {
+			Upcoming []occurrenceOut `json:"upcoming"`
+		}
+		call(t, s, "list_upcoming", map[string]any{"until": testToday.AddDate(0, 0, 20).Format(time.DateOnly)}, &out)
+		return out.Upcoming
+	}
+	next := upcoming()
+	if len(next) != 1 || next[0].Occurrence != soon.Format(time.DateOnly) || next[0].Schedule != saved.Schedule.ID {
+		t.Fatalf("upcoming = %+v", next)
+	}
+
+	// Charged two days early, for another amount than estimated.
+	n := sent(t, hs, phone, "永豐銀行\n\n末四碼2700 金額60元 GOOGLE *KINGWAYTEK").Id.String()
+	charge := map[string]any{
+		"account": "台新", "date": testToday.AddDate(0, 0, 1).Format(time.DateOnly), "amount": -60, "payee": "導航王", "category": "飲食",
+		"phoneNotifications": []string{n}, "scheduleId": next[0].Schedule.String(),
+	}
+	if text, isErr := callText(t, s, "add_transactions", map[string]any{"transactions": []any{charge}}); !isErr || !strings.Contains(text, "occurrence") {
+		t.Fatalf("a schedule without its occurrence: %q", text)
+	}
+	charge["occurrence"] = next[0].Occurrence
+	var added struct {
+		Transactions []transactionOut `json:"transactions"`
+	}
+	call(t, s, "add_transactions", map[string]any{"transactions": []any{charge}}, &struct{}{})
+	call(t, s, "get_register", map[string]any{"account": "台新"}, &added)
+	tx := added.Transactions[0]
+	if tx.ScheduleID == nil || *tx.ScheduleID != saved.Schedule.ID || tx.NeedsReview || tx.Entries[0].Amount != -60 {
+		t.Fatalf("recorded = %+v", tx)
+	}
+	if left := upcoming(); len(left) != 0 {
+		t.Fatalf("still upcoming = %+v", left)
+	}
+
+	// Its day comes: nothing more is posted, and it is not recorded again.
+	hs.ledger.SetClock(func() time.Time { return soon })
+	defer hs.ledger.SetClock(func() time.Time { return testToday })
+	if _, err := hs.ledger.PostAllDue(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if txs := register(t, admin, f.budget, f.bank); len(txs) != 2 { // and its opening balance
+		t.Fatalf("register = %+v", txs)
+	}
+	delete(charge, "phoneNotifications")
+	if text, isErr := callText(t, s, "add_transactions", map[string]any{"transactions": []any{charge}}); !isErr || !strings.Contains(text, "already_posted") {
+		t.Fatalf("posted twice: %q", text)
+	}
+}

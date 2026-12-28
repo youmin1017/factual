@@ -317,7 +317,7 @@ func newMCPServer(m *mcpCaller, cache *mcp.SchemaCache, write bool) *mcp.Server 
 		answer(m.month))
 
 	mcp.AddTool(srv, tool("list_accounts", "Accounts",
-		"A budget's accounts with their kind, balance, cleared balance, whether they are on budget (預算內) and closed; a credit card's settings."),
+		"A budget's accounts with their kind, balance, cleared balance, whether they are on budget (預算內) and closed; a credit card's settings, with its number's last four digits (lastFour) when given."),
 		answer(func(ctx context.Context, in budgetIn) (any, error) {
 			b, err := m.budget(ctx, in.BudgetID)
 			if err != nil {
@@ -332,7 +332,7 @@ func newMCPServer(m *mcpCaller, cache *mcp.SchemaCache, write bool) *mcp.Server 
 		answer(m.categories))
 
 	mcp.AddTool(srv, tool("get_register", "Transactions",
-		"Transactions of one account or of all, newest first, each with its date, payee, note, e-invoice numbers (invoiceNumbers, when it has any) and entries (account, category path, amount, cleared state). Filter by dates, category and payee to see what was spent where, or by needsReview for what waits to be confirmed."),
+		"Transactions of one account or of all, newest first, each with its date, payee, note, e-invoice numbers (invoiceNumbers, when it has any), the schedule that posted it (scheduleId) and entries (account, category path, amount, cleared state). Filter by dates, category and payee to see what was spent where, or by needsReview for what waits to be confirmed."),
 		answer(m.register))
 
 	mcp.AddTool(srv, tool("list_schedules", "Schedules",
@@ -340,7 +340,7 @@ func newMCPServer(m *mcpCaller, cache *mcp.SchemaCache, write bool) *mcp.Server 
 		answer(m.schedules))
 
 	mcp.AddTool(srv, tool("list_upcoming", "Upcoming transactions",
-		"What the schedules will post from today until a date (30 days by default), with account and category names."),
+		"What the schedules will post from today until a date (30 days by default), with account and category names: date is the day it posts, occurrence the date that names it (they differ when it is moved off a holiday). One whose money has already moved is recorded with add_transactions naming its scheduleId and occurrence, so the schedule does not post it again."),
 		answer(m.upcoming))
 
 	mcp.AddTool(srv, tool("list_statements", "Card statements",
@@ -598,6 +598,8 @@ type transactionOut struct {
 	Entries     []entryOut `json:"entries"`
 	NeedsReview bool       `json:"needsReview,omitempty"`
 	Opening     bool       `json:"openingBalance,omitempty"`
+	// The schedule that posted it.
+	ScheduleID *uuid.UUID `json:"scheduleId,omitempty"`
 	// The e-invoices it paid for (ADR-209, ADR-217).
 	InvoiceNumbers []string `json:"invoiceNumbers,omitempty"`
 }
@@ -661,7 +663,7 @@ func (m *mcpCaller) register(ctx context.Context, in registerIn) (any, error) {
 		if in.NeedsReview && !t.NeedsReview {
 			continue
 		}
-		tx := transactionOut{ID: t.Id, Date: date, Note: t.Note, NeedsReview: t.NeedsReview, Opening: t.IsOpening}
+		tx := transactionOut{ID: t.Id, Date: date, Note: t.Note, NeedsReview: t.NeedsReview, Opening: t.IsOpening, ScheduleID: t.ScheduleId}
 		tx.InvoiceNumbers = t.InvoiceNumbers
 		if t.PayeeName != nil {
 			tx.Payee = *t.PayeeName
@@ -693,16 +695,18 @@ func (m *mcpCaller) register(ctx context.Context, in registerIn) (any, error) {
 }
 
 type occurrenceOut struct {
-	Date     string     `json:"date"`
-	Payee    string     `json:"payee,omitempty"`
-	Note     string     `json:"note,omitempty"`
-	Account  string     `json:"account"`
-	Category string     `json:"category,omitempty"`
-	Transfer string     `json:"transferTo,omitempty"`
-	Amount   int64      `json:"amount"`
-	Estimate bool       `json:"estimate,omitempty"`
-	Schedule uuid.UUID  `json:"scheduleId"`
-	Entries  []entryOut `json:"entries,omitempty"`
+	Date string `json:"date"`
+	// The date the rule gives, which names it: Date after its holiday shift.
+	Occurrence string     `json:"occurrence"`
+	Payee      string     `json:"payee,omitempty"`
+	Note       string     `json:"note,omitempty"`
+	Account    string     `json:"account"`
+	Category   string     `json:"category,omitempty"`
+	Transfer   string     `json:"transferTo,omitempty"`
+	Amount     int64      `json:"amount"`
+	Estimate   bool       `json:"estimate,omitempty"`
+	Schedule   uuid.UUID  `json:"scheduleId"`
+	Entries    []entryOut `json:"entries,omitempty"`
 }
 
 func (m *mcpCaller) upcoming(ctx context.Context, in upcomingIn) (any, error) {
@@ -728,7 +732,7 @@ func (m *mcpCaller) upcoming(ctx context.Context, in upcomingIn) (any, error) {
 	out := make([]occurrenceOut, 0, len(occ))
 	for _, o := range occ {
 		item := occurrenceOut{
-			Date: o.Date.String(), Payee: o.Payee, Note: o.Note, Account: n.account(o.AccountId),
+			Date: o.Date.String(), Occurrence: o.Occurrence.String(), Payee: o.Payee, Note: o.Note, Account: n.account(o.AccountId),
 			Category: n.path(o.CategoryId), Amount: o.Amount, Estimate: o.Estimate, Schedule: o.ScheduleId,
 		}
 		if o.TransferAccountId != nil {

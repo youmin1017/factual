@@ -2834,6 +2834,8 @@ export interface components {
        * @description The account the card is paid from on the due date (ADR-090).
        */
       autopayAccountId: string | null
+      /** @description 卡號末四碼, by which a bank's notification names the card (ADR-245); null when not given. */
+      lastFour: string | null
     }
     Account: {
       /**

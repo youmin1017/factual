@@ -63,7 +63,9 @@ func TestCardStatements(t *testing.T) {
 	self.AutopayAccountId = &f.card.Id
 	loanPays := settings
 	loanPays.AutopayAccountId = &f.loan.Id
-	for _, bad := range []api.CardSettings{self, loanPays, {StatementDay: 0, DueDay: 25}} {
+	short, letters := settings, settings
+	short.LastFour, letters.LastFour = new("270"), new("27O0")
+	for _, bad := range []api.CardSettings{self, loanPays, short, letters, {StatementDay: 0, DueDay: 25}} {
 		if s := update(f.card, &bad).StatusCode; s != http.StatusBadRequest {
 			t.Fatalf("%+v: %d", bad, s)
 		}
@@ -71,11 +73,12 @@ func TestCardStatements(t *testing.T) {
 	limit := int64(80000)
 	settings.CreditLimit = &limit
 	settings.AutopayAccountId = &f.bank.Id
+	settings.LastFour = new("0270")
 	if s := update(f.card, &settings).StatusCode; s != http.StatusOK {
 		t.Fatalf("card settings: %d", s)
 	}
 	for _, a := range listAccounts(t, admin, f.budget) {
-		if a.Id == f.card.Id && (a.Card == nil || a.Card.StatementDay != 5 || *a.Card.CreditLimit != limit) {
+		if a.Id == f.card.Id && (a.Card == nil || a.Card.StatementDay != 5 || *a.Card.CreditLimit != limit || a.Card.LastFour == nil || *a.Card.LastFour != "0270") {
 			t.Fatalf("card reads back as %+v", a.Card)
 		}
 		if a.Id == f.bank.Id && a.Card != nil {

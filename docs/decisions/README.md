@@ -276,7 +276,10 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 240 | The connector sets an account's balance, not the difference | [connector](connector.md) | current |
 | 241 | An access token is made for one purpose; a phone's only sends notifications | [connector](connector.md) | current |
 | 242 | A phone's notifications wait on the server until Claude records them | [connector](connector.md) | partly superseded by [ADR-243](connector.md) |
-| 243 | A page lists the phone's notifications and what each became | [connector](connector.md) | partly superseded by [ADR-244](connector.md) |
+| 243 | A page lists the phone's notifications and what each became | [connector](connector.md) | partly superseded by [ADR-244](connector.md); partly superseded by [ADR-247](connector.md) |
 | 244 | A notification not worth recording is deleted, softly | [connector](connector.md) | current |
+| 245 | A card's settings keep the last four digits of its number | [schedules-cards-loans](schedules-cards-loans.md) | current |
+| 246 | A payment a schedule was going to post is recorded as its occurrence | [connector](connector.md) | current |
+| 247 | A notification is read in full in a popover, with K or under the mouse | [connector](connector.md) | current |
 
 <!-- index:end -->

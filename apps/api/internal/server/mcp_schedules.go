@@ -66,7 +66,7 @@ func addScheduleTools(srv *mcp.Server, m *mcpCaller) {
 		"Skip one occurrence of a schedule (it will not post), e.g. a month a bill does not come.", false),
 		answer(m.skipOccurrence))
 	mcp.AddTool(srv, writes("post_occurrence", "Post an occurrence now",
-		"Post one upcoming occurrence of a schedule now, as it is, before its date comes.", false),
+		"Post one upcoming occurrence of a schedule now, as it is, before its date comes. One paid with another amount or on another day is recorded with add_transactions instead (scheduleId and occurrence).", false),
 		answer(m.postOccurrence))
 }
 

@@ -60,6 +60,7 @@ const data: CardStatements = {
     dueAfterStatement: false,
     creditLimit: null,
     autopayAccountId: null,
+    lastFour: null,
   },
   open: {
     id: 'open',

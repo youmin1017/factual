@@ -21,6 +21,7 @@ import {
 import { api } from '#/lib/api'
 import { apiErrorMessage } from '#/lib/apiError'
 import { accountsQuery } from '#/lib/budget'
+import { LAST_FOUR_WRONG, isLastFour } from '#/lib/card-lines'
 import { amountInputValue, parseAmount } from '#/lib/money'
 import type { Account, Budget, CardSettings } from '#/lib/budget'
 
@@ -33,6 +34,8 @@ export interface CardFieldValues {
   limit: string
   /** The autopay account's id; '' for none (ADR-090). */
   autopay: string
+  /** The card number's last four digits; '' for not given (ADR-245). */
+  lastFour: string
 }
 
 export function cardFieldValues(
@@ -48,6 +51,7 @@ export function cardFieldValues(
         ? amountInputValue(card.creditLimit, minorUnits)
         : '',
     autopay: card?.autopayAccountId ?? '',
+    lastFour: card?.lastFour ?? '',
   }
 }
 
@@ -59,7 +63,14 @@ export function parseCardFields(
   v: CardFieldValues,
   minorUnits: number,
 ): CardSettings | null | string {
-  if (!v.statementDay.trim() && !v.dueDay.trim() && !v.limit.trim()) return null
+  const lastFour = v.lastFour.trim()
+  if (
+    !v.statementDay.trim() &&
+    !v.dueDay.trim() &&
+    !v.limit.trim() &&
+    !lastFour
+  )
+    return null
   const day = (text: string, max: number) => {
     const n = Number(text.trim())
     return text.trim() !== '' && Number.isInteger(n) && n >= 1 && n <= max
@@ -78,12 +89,14 @@ export function parseCardFields(
     creditLimit = parseAmount(v.limit, minorUnits)
     if (creditLimit === null || creditLimit < 0) return '信用額度的金額不對'
   }
+  if (lastFour && !isLastFour(lastFour)) return LAST_FOUR_WRONG
   return {
     statementDay,
     dueDay,
     dueAfterStatement: v.dueAfter,
     creditLimit,
     autopayAccountId: v.autopay || null,
+    lastFour: lastFour || null,
   }
 }
 
@@ -108,7 +121,7 @@ export function CardFields({
       (!a.closed || a.id === values.autopay),
   )
   const field = (
-    key: 'statementDay' | 'dueDay' | 'limit',
+    key: 'statementDay' | 'dueDay' | 'limit' | 'lastFour',
     label: string,
     placeholder: string,
   ) => (
@@ -179,6 +192,12 @@ export function CardFields({
         </Select>
         <p className="text-xs leading-relaxed text-muted-foreground">
           結帳後，截止日的繳款會以預定列出現在登記簿，到期自動記下還沒繳的金額；先繳了一部分，扣繳就只扣剩下的。
+        </p>
+      </div>
+      <div className="space-y-2 pt-2">
+        {field('lastFour', '卡號末四碼', '選填')}
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          刷卡通知寫的是末四碼，填了 Claude 才知道是哪一張卡。
         </p>
       </div>
     </div>

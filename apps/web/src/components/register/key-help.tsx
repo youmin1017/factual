@@ -1076,7 +1076,11 @@ export const notificationKeys: Array<KeyGroup> = [
   {
     title: '移動',
     entries: [
-      ['j k', '下一則、上一則；下面是游標那一則的全文'],
+      ['j k', '下一則、上一則'],
+      [
+        'K',
+        '看這一則的全文（按任何鍵或移動滑鼠關閉）；滑鼠停在被截掉的標題或內容上也看得到',
+      ],
       ['gg G', '最新的、最早的'],
       ['Ctrl-d Ctrl-u', '往下、往上半頁（Ctrl-f Ctrl-b 一頁）'],
       ['Ctrl-e Ctrl-y', '畫面往下、往上捲一行，游標留在畫面裡'],
@@ -1115,6 +1119,7 @@ export const notificationKeys: Array<KeyGroup> = [
 export const notificationStandard: Array<Entry> = [
   ['Delete', '刪除勾選的；已刪除的（is:deleted）則是恢復'],
   ['Enter', '開啟記成的那筆交易（雙擊也可以）'],
+  ['滑鼠停在標題或內容上', '被截掉時看全文'],
   ['Ctrl-F', '篩選'],
   ['右鍵', '刪除、取消記帳、開啟交易'],
 ]

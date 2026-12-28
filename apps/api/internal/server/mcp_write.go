@@ -42,6 +42,9 @@ type newTransactionIn struct {
 	InvoiceNumbers []string `json:"invoiceNumbers,omitempty" jsonschema:"the numbers of the e-invoices (統一發票) it paid for, e.g. [XY12345678] (list_invoices): usually one, several when one payment had several invoices; a number is on one transaction only (record_invoices records invoices more simply)"`
 	// ADR-242.
 	PhoneNotifications []string `json:"phoneNotifications,omitempty" jsonschema:"the ids of the phone notifications it is recorded from (list_phone_notifications), which then no longer wait: all those of the same payment"`
+	// ADR-246.
+	ScheduleID string `json:"scheduleId,omitempty" jsonschema:"when this is an occurrence of a schedule that has not posted yet (list_upcoming): the schedule's id, given with occurrence; it is then recorded as given here and the schedule does not post it again"`
+	Occurrence string `json:"occurrence,omitempty" jsonschema:"with scheduleId: which occurrence, its occurrence in list_upcoming, YYYY-MM-DD"`
 }
 
 type addTransactionsIn struct {
@@ -119,7 +122,7 @@ func addWriteTools(srv *mcp.Server, m *mcpCaller) {
 	}
 
 	mcp.AddTool(srv, writes("add_transactions", "Record transactions",
-		"Record one or more transactions, as the register does: spending (negative amount) or income (positive) on an account with its payee and category, a transfer between two accounts, or an amount divided over categories, with the e-invoice numbers it paid for when there are any (invoiceNumbers, from list_invoices). To make an account show the balance it really has (餘額調整), use set_balance instead. All are saved or none. Returns them as saved, with their ids.", false),
+		"Record one or more transactions, as the register does: spending (negative amount) or income (positive) on an account with its payee and category, a transfer between two accounts, or an amount divided over categories, with the e-invoice numbers it paid for when there are any (invoiceNumbers, from list_invoices). What a schedule was going to post is recorded as its occurrence (scheduleId and occurrence, from list_upcoming), so it is not posted again. To make an account show the balance it really has (餘額調整), use set_balance instead. All are saved or none. Returns them as saved, with their ids.", false),
 		answer(m.addTransactions))
 
 	mcp.AddTool(srv, writes("set_balance", "Set an account's balance",
@@ -225,6 +228,27 @@ func parseID(text, what string) (uuid.UUID, error) {
 
 // ---------- transactions
 
+// scheduledOccurrence is the schedule's occurrence a new transaction posts,
+// as saving an edited 預定 row does (ADR-085); nil for none.
+func scheduledOccurrence(t newTransactionIn) (*api.ScheduledOccurrence, error) {
+	schedule, occurrence := strings.TrimSpace(t.ScheduleID), strings.TrimSpace(t.Occurrence)
+	if schedule == "" && occurrence == "" {
+		return nil, nil
+	}
+	if schedule == "" || occurrence == "" {
+		return nil, toolError{"a schedule's occurrence needs both scheduleId and occurrence (list_upcoming)"}
+	}
+	id, err := parseID(schedule, "schedule")
+	if err != nil {
+		return nil, err
+	}
+	date, err := parseDate(occurrence)
+	if err != nil {
+		return nil, err
+	}
+	return &api.ScheduledOccurrence{ScheduleId: id, Occurrence: date}, nil
+}
+
 // transactionInput is what the register would send for a new transaction
 // (toInput in the web app's register.ts).
 func transactionInput(n names, t newTransactionIn) (api.TransactionInput, error) {
@@ -249,6 +273,9 @@ func transactionInput(n names, t newTransactionIn) (api.TransactionInput, error)
 			return in, err
 		}
 		in.PhoneNotificationIds = &ids
+	}
+	if in.Occurrence, err = scheduledOccurrence(t); err != nil {
+		return in, err
 	}
 	state := cleared(t.Cleared)
 	category := func() (*uuid.UUID, error) {

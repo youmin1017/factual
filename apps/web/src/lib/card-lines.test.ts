@@ -24,7 +24,12 @@ const ok = <T>(x: T | string): T => {
 // Related settings to a line, as a loan's terms.
 assert.deepEqual(
   cardLines(cardValuesOf(null, 0)).map((l) => l.cells.map((c) => c.key)),
-  [['statementDay', 'dueBasis'], ['dueDay'], ['limit', 'autopay']],
+  [
+    ['statementDay', 'dueBasis'],
+    ['dueDay'],
+    ['limit', 'autopay'],
+    ['lastFour'],
+  ],
 )
 assert.equal(cell('dueDay').label, '繳款截止日（日）')
 assert.equal(cell('dueDay', true).label, '繳款截止日（結帳後天數）')
@@ -36,6 +41,7 @@ const saved = {
   dueAfterStatement: false,
   creditLimit: 80000,
   autopayAccountId: 'bank',
+  lastFour: '0270',
 }
 const v = cardValuesOf(saved, 0)
 assert.deepEqual(v, {
@@ -44,6 +50,7 @@ assert.deepEqual(v, {
   dueDay: '20',
   limit: '80000',
   autopay: 'bank',
+  lastFour: '0270',
 })
 assert.deepEqual(cardFromValues(v, 0), saved)
 assert.equal(cardCellText(v, cell('autopay'), refs), '台新')
@@ -114,6 +121,21 @@ assert.equal(cardCellNumeric(cell('limit')), 'amount')
 assert.equal(cardCellNumeric(cell('dueDay')), 'number')
 assert.equal(cardCellNumeric(cell('autopay')), null)
 assert.equal(cardCellNumeric(cell('dueBasis')), null)
+
+// The number's last four digits: four digits, a leading zero kept (ADR-245).
+assert.equal(cardCellText(v, cell('lastFour'), refs), '0270')
+assert.equal(
+  ok(cardCellPatch(v, cell('lastFour'), ' 2700 ', refs)).lastFour,
+  '2700',
+)
+assert.equal(ok(cardCellPatch(v, cell('lastFour'), '', refs)).lastFour, '')
+for (const bad of ['270', '27000', '27O0'])
+  assert.equal(typeof cardCellPatch(v, cell('lastFour'), bad, refs), 'string')
+assert.equal(cardCellNumeric(cell('lastFour')), 'number')
+assert.equal(
+  typeof cardFromValues({ ...cardValuesOf(null, 0), lastFour: '2700' }, 0),
+  'string',
+)
 
 // Nothing filled in is no settings; half filled in is not complete.
 assert.equal(cardFromValues(cardValuesOf(null, 0), 0), null)

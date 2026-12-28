@@ -760,6 +760,7 @@ type CreditCard struct {
 	CreditLimit       pgtype.Int8
 	AutopayAccountID  uuid.NullUUID
 	DueAfterStatement bool
+	LastFour          pgtype.Text
 }
 
 type ScheduleSkip struct {

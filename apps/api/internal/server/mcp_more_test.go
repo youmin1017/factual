@@ -56,7 +56,7 @@ func TestMCPAccountsAndFinance(t *testing.T) {
 	}
 	call(t, s, "add_account", map[string]any{
 		"name": "國泰卡", "kind": "credit_card", "openingDate": "2026-11-01",
-		"card": map[string]any{"statementDay": 5, "dueDay": 20, "autopayFrom": "郵局", "creditLimit": 100000},
+		"card": map[string]any{"statementDay": 5, "dueDay": 20, "autopayFrom": "郵局", "creditLimit": 100000, "lastFour": "2700"},
 	}, &added)
 	if c := added.Account.Card; c == nil || c.StatementDay != 5 || c.AutopayAccountId == nil || *c.CreditLimit != 100000 {
 		t.Fatalf("card = %+v", added.Account)
@@ -65,8 +65,12 @@ func TestMCPAccountsAndFinance(t *testing.T) {
 		t.Fatalf("a wrong kind: %q", text)
 	}
 	call(t, s, "update_account", map[string]any{"account": "國泰卡", "name": "國泰世華卡", "card": map[string]any{"dueDay": 25}, "position": 1}, &added)
-	if added.Account.Name != "國泰世華卡" || added.Account.Card.DueDay != 25 || added.Account.Card.StatementDay != 5 || added.Account.SortOrder != 1 {
+	if added.Account.Name != "國泰世華卡" || added.Account.Card.DueDay != 25 || added.Account.Card.LastFour == nil || *added.Account.Card.LastFour != "2700" || added.Account.Card.StatementDay != 5 || added.Account.SortOrder != 1 {
 		t.Fatalf("updated = %+v", added.Account)
+	}
+	call(t, s, "update_account", map[string]any{"account": "國泰世華卡", "card": map[string]any{"lastFour": ""}}, &added)
+	if added.Account.Card.LastFour != nil {
+		t.Fatalf("the last four digits stayed: %+v", added.Account.Card)
 	}
 	if text, isErr := callText(t, s, "update_account", map[string]any{"account": "郵局", "closed": true}); !isErr || !strings.Contains(text, "zero balance") {
 		t.Fatalf("closing an account with money: %q", text)

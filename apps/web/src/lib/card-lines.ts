@@ -7,6 +7,8 @@ import type { Option } from './form.ts'
 // to a line, edited with i like any cell; the account it is paid from is
 // picked from the completion list, as is how its due date is counted: a
 // day of the month or a number of days after the statement day (ADR-148).
+// The number's last four digits, which the bank's notifications name the
+// card by, are the last line (ADR-245).
 // Kept as text while edited, so a card can be half filled in until :w.
 // Pure, tested.
 
@@ -16,6 +18,7 @@ export type CardCellKey =
   | 'dueDay'
   | 'limit'
   | 'autopay'
+  | 'lastFour'
 
 export interface CardCell {
   key: CardCellKey
@@ -35,6 +38,8 @@ export interface CardValues {
   limit: string
   /** The account it is paid from; '' for none. */
   autopay: string
+  /** The card number's last four digits; '' for not given. */
+  lastFour: string
 }
 
 export interface CardRefs {
@@ -46,6 +51,13 @@ export interface CardRefs {
 /** The due day's range: a day of the month, or days after the statement day. */
 const MAX_DAY = 31
 const MAX_AFTER = 60
+
+export const LAST_FOUR_WRONG = '卡號末四碼是四個數字，例如 2700'
+
+/** Whether a text is a card number's last four digits. */
+export function isLastFour(text: string): boolean {
+  return /^\d{4}$/.test(text)
+}
 
 const basisLabels = { day: '每月固定日', after: '結帳日後天數' }
 
@@ -71,6 +83,7 @@ export function cardLines(v: CardValues): Array<CardLine> {
         { key: 'autopay', label: '自動扣繳' },
       ],
     },
+    { cells: [{ key: 'lastFour', label: '卡號末四碼' }] },
   ]
 }
 
@@ -87,6 +100,7 @@ export function cardValuesOf(
         ? amountInputValue(card.creditLimit, minorUnits)
         : '',
     autopay: card?.autopayAccountId ?? '',
+    lastFour: card?.lastFour ?? '',
   }
 }
 
@@ -109,6 +123,8 @@ export function cardCellText(
       return v.limit
     case 'autopay':
       return v.autopay ? (refs.payers.get(v.autopay) ?? '') : NO_AUTOPAY
+    case 'lastFour':
+      return v.lastFour
   }
 }
 
@@ -116,6 +132,7 @@ export function cardCellText(
 export function cardCellPlaceholder(v: CardValues, cell: CardCell): string {
   switch (cell.key) {
     case 'limit':
+    case 'lastFour':
       return '不填'
     case 'statementDay':
       return `1–${MAX_DAY}`
@@ -132,7 +149,7 @@ export function cardCellPlaceholder(v: CardValues, cell: CardCell): string {
  */
 export function cardCellNumeric(cell: CardCell): 'amount' | 'number' | null {
   if (cell.key === 'limit') return 'amount'
-  return cell.key === 'statementDay' || cell.key === 'dueDay' ? 'number' : null
+  return cell.key === 'autopay' || cell.key === 'dueBasis' ? null : 'number'
 }
 
 /** The options of a choice, picked from the completion list; null for typed values. */
@@ -199,6 +216,10 @@ export function cardCellPatch(
       const id = [...refs.payers].find(([, name]) => name === value)?.[0]
       return id ? { ...v, autopay: id } : `找不到可以扣款的帳戶「${value}」`
     }
+    case 'lastFour':
+      return value === '' || isLastFour(value)
+        ? { ...v, lastFour: value }
+        : LAST_FOUR_WRONG
   }
 }
 
@@ -210,7 +231,8 @@ export function cardFromValues(
   v: CardValues,
   minorUnits: number,
 ): CardSettings | null | string {
-  if (!v.statementDay && !v.dueDay && !v.limit && !v.autopay) return null
+  if (!v.statementDay && !v.dueDay && !v.limit && !v.autopay && !v.lastFour)
+    return null
   if (!v.statementDay || !v.dueDay)
     return '信用卡設定：結帳日和繳款截止日都要填（或都不填）'
   const creditLimit = v.limit === '' ? null : parseAmount(v.limit, minorUnits)
@@ -220,5 +242,6 @@ export function cardFromValues(
     dueAfterStatement: v.dueAfter,
     creditLimit,
     autopayAccountId: v.autopay || null,
+    lastFour: v.lastFour || null,
   }
 }

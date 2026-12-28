@@ -24,6 +24,7 @@ type cardIn struct {
 	DueAfterStatement *bool   `json:"dueAfterStatement,omitempty" jsonschema:"dueDay counts days after the statement day"`
 	CreditLimit       *int64  `json:"creditLimit,omitempty" jsonschema:"the credit limit in minor units (0 for none)"`
 	AutopayFrom       *string `json:"autopayFrom,omitempty" jsonschema:"the account the card is paid from on the due date (自動扣繳), by id or name; empty for none"`
+	LastFour          *string `json:"lastFour,omitempty" jsonschema:"the card number's last four digits (末四碼), by which its bank's notifications name it, e.g. 2700; empty for none"`
 }
 
 type addAccountIn struct {
@@ -64,10 +65,10 @@ func addAccountTools(srv *mcp.Server, m *mcpCaller) {
 		}}
 	}
 	mcp.AddTool(srv, writes("add_account", "Add an account",
-		"Add an account to a budget, as the accounts page does: cash, a bank account, a credit card (with its statement and due days, credit limit and the account it is paid from), a loan (with its terms) or an investment, with its balance on a day (期初餘額). Only the budget's owner adds accounts. Returns the account.", false),
+		"Add an account to a budget, as the accounts page does: cash, a bank account, a credit card (with its statement and due days, credit limit, the account it is paid from and its number's last four digits), a loan (with its terms) or an investment, with its balance on a day (期初餘額). Only the budget's owner adds accounts. Returns the account.", false),
 		answer(m.addAccount))
 	mcp.AddTool(srv, writes("update_account", "Change an account",
-		"Rename an account, close it (its balance must be 0) or reopen it, move it in the list, or set a credit card's statement settings (結帳日, 繳款截止日, credit limit, autopay account). What is left out stays. Friend and group accounts change only through splitting. To make an account show the bank's balance, use set_balance.", false),
+		"Rename an account, close it (its balance must be 0) or reopen it, move it in the list, or set a credit card's statement settings (結帳日, 繳款截止日, credit limit, autopay account, 末四碼). What is left out stays. Friend and group accounts change only through splitting. To make an account show the bank's balance, use set_balance.", false),
 		answer(m.updateAccount))
 	mcp.AddTool(srv, writes("delete_accounts", "Delete accounts",
 		"Delete accounts that have no transactions besides their opening balance (close the others instead). All are deleted or none.", true),
@@ -115,6 +116,12 @@ func (n names) cardSettings(cur *api.CardSettings, in *cardIn) (*api.CardSetting
 				return nil, err
 			}
 			out.AutopayAccountId = &a.Id
+		}
+	}
+	if in.LastFour != nil {
+		out.LastFour = nil
+		if digits := strings.TrimSpace(*in.LastFour); digits != "" {
+			out.LastFour = &digits
 		}
 	}
 	if out.StatementDay == 0 || out.DueDay == 0 {

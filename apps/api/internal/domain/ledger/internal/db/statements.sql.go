@@ -138,7 +138,7 @@ func (q *Queries) CreateStatement(ctx context.Context, arg CreateStatementParams
 }
 
 const getCardSettings = `-- name: GetCardSettings :one
-select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id, c.due_after_statement
+select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id, c.due_after_statement, c.last_four
   from credit_cards c
   join accounts a on a.id = c.account_id
  where a.budget_id = $1 and c.account_id = $2
@@ -159,6 +159,7 @@ func (q *Queries) GetCardSettings(ctx context.Context, arg GetCardSettingsParams
 		&i.CreditLimit,
 		&i.AutopayAccountID,
 		&i.DueAfterStatement,
+		&i.LastFour,
 	)
 	return i, err
 }
@@ -275,7 +276,7 @@ func (q *Queries) LatestClosedStatement(ctx context.Context, arg LatestClosedSta
 }
 
 const listCardSettings = `-- name: ListCardSettings :many
-select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id, c.due_after_statement
+select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id, c.due_after_statement, c.last_four
   from credit_cards c
   join accounts a on a.id = c.account_id
  where a.budget_id = $1
@@ -297,6 +298,7 @@ func (q *Queries) ListCardSettings(ctx context.Context, budgetID uuid.UUID) ([]C
 			&i.CreditLimit,
 			&i.AutopayAccountID,
 			&i.DueAfterStatement,
+			&i.LastFour,
 		); err != nil {
 			return nil, err
 		}
@@ -614,12 +616,13 @@ func (q *Queries) UpdateOpenStatement(ctx context.Context, arg UpdateOpenStateme
 }
 
 const upsertCardSettings = `-- name: UpsertCardSettings :exec
-insert into credit_cards (account_id, statement_day, due_day, due_after_statement, credit_limit, autopay_account_id)
-values ($1, $2, $3, $4, $5, $6)
+insert into credit_cards (account_id, statement_day, due_day, due_after_statement, credit_limit, autopay_account_id, last_four)
+values ($1, $2, $3, $4, $5, $6, $7)
 on conflict (account_id) do update
    set statement_day = excluded.statement_day, due_day = excluded.due_day,
        due_after_statement = excluded.due_after_statement,
-       credit_limit = excluded.credit_limit, autopay_account_id = excluded.autopay_account_id
+       credit_limit = excluded.credit_limit, autopay_account_id = excluded.autopay_account_id,
+       last_four = excluded.last_four
 `
 
 type UpsertCardSettingsParams struct {
@@ -629,6 +632,7 @@ type UpsertCardSettingsParams struct {
 	DueAfterStatement bool
 	CreditLimit       pgtype.Int8
 	AutopayAccountID  uuid.NullUUID
+	LastFour          pgtype.Text
 }
 
 func (q *Queries) UpsertCardSettings(ctx context.Context, arg UpsertCardSettingsParams) error {
@@ -639,6 +643,7 @@ func (q *Queries) UpsertCardSettings(ctx context.Context, arg UpsertCardSettings
 		arg.DueAfterStatement,
 		arg.CreditLimit,
 		arg.AutopayAccountID,
+		arg.LastFour,
 	)
 	return err
 }
