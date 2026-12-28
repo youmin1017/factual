@@ -137,11 +137,24 @@ func (q *Queries) CreateStatement(ctx context.Context, arg CreateStatementParams
 	return err
 }
 
+const deleteEmptyLimitGroups = `-- name: DeleteEmptyLimitGroups :exec
+delete from credit_limit_groups g
+ where g.budget_id = $1
+   and not exists (select 1 from credit_cards c where c.limit_group_id = g.id)
+`
+
+// A group no card is in any more goes (ADR-248).
+func (q *Queries) DeleteEmptyLimitGroups(ctx context.Context, budgetID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteEmptyLimitGroups, budgetID)
+	return err
+}
+
 const getCardSettings = `-- name: GetCardSettings :one
-select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id, c.due_after_statement, c.last_four
+select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id, c.due_after_statement, c.last_four,
+       c.limit_group_id, g.name as limit_group_name, g.credit_limit as group_limit
   from credit_cards c
-  join accounts a on a.id = c.account_id
- where a.budget_id = $1 and c.account_id = $2
+  left join credit_limit_groups g on g.id = c.limit_group_id
+ where c.budget_id = $1 and c.account_id = $2
 `
 
 type GetCardSettingsParams struct {
@@ -149,9 +162,22 @@ type GetCardSettingsParams struct {
 	AccountID uuid.UUID
 }
 
-func (q *Queries) GetCardSettings(ctx context.Context, arg GetCardSettingsParams) (CreditCard, error) {
+type GetCardSettingsRow struct {
+	AccountID         uuid.UUID
+	StatementDay      int16
+	DueDay            int16
+	CreditLimit       pgtype.Int8
+	AutopayAccountID  uuid.NullUUID
+	DueAfterStatement bool
+	LastFour          pgtype.Text
+	LimitGroupID      uuid.NullUUID
+	LimitGroupName    pgtype.Text
+	GroupLimit        pgtype.Int8
+}
+
+func (q *Queries) GetCardSettings(ctx context.Context, arg GetCardSettingsParams) (GetCardSettingsRow, error) {
 	row := q.db.QueryRow(ctx, getCardSettings, arg.BudgetID, arg.AccountID)
-	var i CreditCard
+	var i GetCardSettingsRow
 	err := row.Scan(
 		&i.AccountID,
 		&i.StatementDay,
@@ -160,8 +186,40 @@ func (q *Queries) GetCardSettings(ctx context.Context, arg GetCardSettingsParams
 		&i.AutopayAccountID,
 		&i.DueAfterStatement,
 		&i.LastFour,
+		&i.LimitGroupID,
+		&i.LimitGroupName,
+		&i.GroupLimit,
 	)
 	return i, err
+}
+
+const getLimitGroupOwners = `-- name: GetLimitGroupOwners :many
+select id, budget_id from credit_limit_groups where id = any($1::uuid[])
+`
+
+type GetLimitGroupOwnersRow struct {
+	ID       uuid.UUID
+	BudgetID uuid.UUID
+}
+
+func (q *Queries) GetLimitGroupOwners(ctx context.Context, ids []uuid.UUID) ([]GetLimitGroupOwnersRow, error) {
+	rows, err := q.db.Query(ctx, getLimitGroupOwners, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetLimitGroupOwnersRow
+	for rows.Next() {
+		var i GetLimitGroupOwnersRow
+		if err := rows.Scan(&i.ID, &i.BudgetID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getOpenStatement = `-- name: GetOpenStatement :one
@@ -275,22 +333,53 @@ func (q *Queries) LatestClosedStatement(ctx context.Context, arg LatestClosedSta
 	return i, err
 }
 
-const listCardSettings = `-- name: ListCardSettings :many
-select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id, c.due_after_statement, c.last_four
-  from credit_cards c
-  join accounts a on a.id = c.account_id
- where a.budget_id = $1
+const leaveLimitGroups = `-- name: LeaveLimitGroups :exec
+update credit_cards set limit_group_id = null
+ where budget_id = $1 and account_id = any($2::uuid[]) and limit_group_id is not null
 `
 
-func (q *Queries) ListCardSettings(ctx context.Context, budgetID uuid.UUID) ([]CreditCard, error) {
+type LeaveLimitGroupsParams struct {
+	BudgetID uuid.UUID
+	Ids      []uuid.UUID
+}
+
+// The cards named are in no group (ADR-248): closed, or about to be saved
+// with the one they are to be in.
+func (q *Queries) LeaveLimitGroups(ctx context.Context, arg LeaveLimitGroupsParams) error {
+	_, err := q.db.Exec(ctx, leaveLimitGroups, arg.BudgetID, arg.Ids)
+	return err
+}
+
+const listCardSettings = `-- name: ListCardSettings :many
+select c.account_id, c.statement_day, c.due_day, c.credit_limit, c.autopay_account_id, c.due_after_statement, c.last_four,
+       c.limit_group_id, g.name as limit_group_name, g.credit_limit as group_limit
+  from credit_cards c
+  left join credit_limit_groups g on g.id = c.limit_group_id
+ where c.budget_id = $1
+`
+
+type ListCardSettingsRow struct {
+	AccountID         uuid.UUID
+	StatementDay      int16
+	DueDay            int16
+	CreditLimit       pgtype.Int8
+	AutopayAccountID  uuid.NullUUID
+	DueAfterStatement bool
+	LastFour          pgtype.Text
+	LimitGroupID      uuid.NullUUID
+	LimitGroupName    pgtype.Text
+	GroupLimit        pgtype.Int8
+}
+
+func (q *Queries) ListCardSettings(ctx context.Context, budgetID uuid.UUID) ([]ListCardSettingsRow, error) {
 	rows, err := q.db.Query(ctx, listCardSettings, budgetID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []CreditCard
+	var items []ListCardSettingsRow
 	for rows.Next() {
-		var i CreditCard
+		var i ListCardSettingsRow
 		if err := rows.Scan(
 			&i.AccountID,
 			&i.StatementDay,
@@ -299,6 +388,9 @@ func (q *Queries) ListCardSettings(ctx context.Context, budgetID uuid.UUID) ([]C
 			&i.AutopayAccountID,
 			&i.DueAfterStatement,
 			&i.LastFour,
+			&i.LimitGroupID,
+			&i.LimitGroupName,
+			&i.GroupLimit,
 		); err != nil {
 			return nil, err
 		}
@@ -404,6 +496,59 @@ func (q *Queries) ListEntryStatements(ctx context.Context, ids []uuid.UUID) ([]L
 	return items, nil
 }
 
+const listInstallmentPlans = `-- name: ListInstallmentPlans :many
+select s.id, s.rrule, s.start_date, s.next_occurrence, s.installment_total, s.installment_count,
+       s.installment_rate, e.account_id, e.amount
+  from schedules s
+  join schedule_entries e on e.schedule_id = s.id and e.budget_id = s.budget_id
+  join credit_cards c on c.account_id = e.account_id
+ where s.budget_id = $1 and s.installment_of is not null and s.next_occurrence is not null
+`
+
+type ListInstallmentPlansRow struct {
+	ID               uuid.UUID
+	Rrule            string
+	StartDate        time.Time
+	NextOccurrence   pgtype.Date
+	InstallmentTotal pgtype.Int8
+	InstallmentCount pgtype.Int2
+	InstallmentRate  pgtype.Int4
+	AccountID        uuid.UUID
+	Amount           int64
+}
+
+// Instalment plans still going, paused ones too (the bank bills them all
+// the same), with their card's entry (ADR-248).
+func (q *Queries) ListInstallmentPlans(ctx context.Context, budgetID uuid.UUID) ([]ListInstallmentPlansRow, error) {
+	rows, err := q.db.Query(ctx, listInstallmentPlans, budgetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListInstallmentPlansRow
+	for rows.Next() {
+		var i ListInstallmentPlansRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Rrule,
+			&i.StartDate,
+			&i.NextOccurrence,
+			&i.InstallmentTotal,
+			&i.InstallmentCount,
+			&i.InstallmentRate,
+			&i.AccountID,
+			&i.Amount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listStatements = `-- name: ListStatements :many
 select s.id, s.period_start, s.period_end, s.due_date, s.amount_due, s.closed_at,
        coalesce(sum(e.amount) filter (where p.is_payment), 0)::bigint as payments,
@@ -488,6 +633,21 @@ func (q *Queries) PaymentsAfter(ctx context.Context, arg PaymentsAfterParams) (i
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const renameLimitGroup = `-- name: RenameLimitGroup :exec
+update credit_limit_groups set name = $3 where budget_id = $1 and id = $2
+`
+
+type RenameLimitGroupParams struct {
+	BudgetID uuid.UUID
+	ID       uuid.UUID
+	Name     string
+}
+
+func (q *Queries) RenameLimitGroup(ctx context.Context, arg RenameLimitGroupParams) error {
+	_, err := q.db.Exec(ctx, renameLimitGroup, arg.BudgetID, arg.ID, arg.Name)
+	return err
 }
 
 const restoreEntryStatement = `-- name: RestoreEntryStatement :exec
@@ -616,34 +776,65 @@ func (q *Queries) UpdateOpenStatement(ctx context.Context, arg UpdateOpenStateme
 }
 
 const upsertCardSettings = `-- name: UpsertCardSettings :exec
-insert into credit_cards (account_id, statement_day, due_day, due_after_statement, credit_limit, autopay_account_id, last_four)
-values ($1, $2, $3, $4, $5, $6, $7)
+insert into credit_cards (account_id, budget_id, statement_day, due_day, due_after_statement, credit_limit,
+                          autopay_account_id, last_four, limit_group_id)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 on conflict (account_id) do update
    set statement_day = excluded.statement_day, due_day = excluded.due_day,
        due_after_statement = excluded.due_after_statement,
        credit_limit = excluded.credit_limit, autopay_account_id = excluded.autopay_account_id,
-       last_four = excluded.last_four
+       last_four = excluded.last_four, limit_group_id = excluded.limit_group_id
 `
 
 type UpsertCardSettingsParams struct {
 	AccountID         uuid.UUID
+	BudgetID          uuid.UUID
 	StatementDay      int16
 	DueDay            int16
 	DueAfterStatement bool
 	CreditLimit       pgtype.Int8
 	AutopayAccountID  uuid.NullUUID
 	LastFour          pgtype.Text
+	LimitGroupID      uuid.NullUUID
 }
 
 func (q *Queries) UpsertCardSettings(ctx context.Context, arg UpsertCardSettingsParams) error {
 	_, err := q.db.Exec(ctx, upsertCardSettings,
 		arg.AccountID,
+		arg.BudgetID,
 		arg.StatementDay,
 		arg.DueDay,
 		arg.DueAfterStatement,
 		arg.CreditLimit,
 		arg.AutopayAccountID,
 		arg.LastFour,
+		arg.LimitGroupID,
+	)
+	return err
+}
+
+const upsertLimitGroup = `-- name: UpsertLimitGroup :exec
+insert into credit_limit_groups (id, budget_id, name, credit_limit)
+values ($1, $2, $3, $4)
+on conflict (id) do update
+   set name = excluded.name, credit_limit = excluded.credit_limit
+ where credit_limit_groups.budget_id = excluded.budget_id
+`
+
+type UpsertLimitGroupParams struct {
+	ID          uuid.UUID
+	BudgetID    uuid.UUID
+	Name        string
+	CreditLimit int64
+}
+
+// The caller has checked that an existing id belongs to this budget.
+func (q *Queries) UpsertLimitGroup(ctx context.Context, arg UpsertLimitGroupParams) error {
+	_, err := q.db.Exec(ctx, upsertLimitGroup,
+		arg.ID,
+		arg.BudgetID,
+		arg.Name,
+		arg.CreditLimit,
 	)
 	return err
 }

@@ -236,7 +236,7 @@ func (s *Service) CloseStatements(ctx context.Context) (int, error) {
 
 var lastFour = regexp.MustCompile(`^[0-9]{4}$`)
 
-func cardResponse(c db.CreditCard) *api.CardSettings {
+func cardResponse(c db.GetCardSettingsRow) *api.CardSettings {
 	out := &api.CardSettings{
 		StatementDay: int32(c.StatementDay), DueDay: int32(c.DueDay), DueAfterStatement: c.DueAfterStatement,
 		AutopayAccountId: idPtr(c.AutopayAccountID),
@@ -247,6 +247,9 @@ func cardResponse(c db.CreditCard) *api.CardSettings {
 	}
 	if c.LastFour.Valid {
 		out.LastFour = &c.LastFour.String
+	}
+	if c.LimitGroupID.Valid {
+		out.LimitGroupId, out.LimitGroupName, out.GroupLimit = &c.LimitGroupID.UUID, &c.LimitGroupName.String, &c.GroupLimit.Int64
 	}
 	return out
 }
@@ -259,7 +262,7 @@ func (s *Service) cardSettings(ctx context.Context, budgetID uuid.UUID) (map[uui
 	}
 	out := make(map[uuid.UUID]*api.CardSettings, len(rows))
 	for _, r := range rows {
-		out[r.AccountID] = cardResponse(db.CreditCard(r))
+		out[r.AccountID] = cardResponse(db.GetCardSettingsRow(r))
 	}
 	return out, nil
 }
@@ -302,7 +305,8 @@ func (s *Service) checkCard(ctx context.Context, budgetID, card uuid.UUID, c api
 	return nil
 }
 
-// saveCard writes a card's settings and gives it an open statement.
+// saveCard writes a card's settings and gives it an open statement. The
+// group it is in is saved before it (saveLimitGroups).
 func (s *Service) saveCard(ctx context.Context, q *db.Queries, budgetID, card uuid.UUID, c api.CardSettings, off func(time.Time) bool) error {
 	limit := pgtype.Int8{}
 	if c.CreditLimit != nil {
@@ -313,9 +317,9 @@ func (s *Service) saveCard(ctx context.Context, q *db.Queries, budgetID, card uu
 		digits = pgtype.Text{String: *c.LastFour, Valid: true}
 	}
 	err := q.UpsertCardSettings(ctx, db.UpsertCardSettingsParams{
-		AccountID: card, StatementDay: int16(c.StatementDay), DueDay: int16(c.DueDay),
+		AccountID: card, BudgetID: budgetID, StatementDay: int16(c.StatementDay), DueDay: int16(c.DueDay),
 		DueAfterStatement: c.DueAfterStatement, CreditLimit: limit, AutopayAccountID: nullID(c.AutopayAccountId),
-		LastFour: digits,
+		LastFour: digits, LimitGroupID: nullID(c.LimitGroupId),
 	})
 	if err != nil {
 		return err
@@ -336,6 +340,147 @@ func notACard() error {
 	return apperr.BadRequest("not_a_card", "only a credit card has statement settings")
 }
 
+// ---------- available credit
+
+// cardCredit is a card as what it can still be charged is worked out from.
+type cardCredit struct {
+	id      uuid.UUID
+	balance int64
+	// unposted is the principal of its instalments not posted yet.
+	unposted int64
+	// limit is the card's own: all it has outside a group, a cap in one.
+	limit *int64
+	// group shares groupLimit between its cards; nil for none.
+	group      *uuid.UUID
+	groupLimit int64
+}
+
+// used is what a card takes of its limit: what is owed on it, billed or
+// not, and its instalments still to come. A card paid too much owes
+// nothing; the rest is not lent to the group's other cards.
+func (c cardCredit) used() int64 { return max(-c.balance, 0) + c.unposted }
+
+// availableCredit is what each card can still be charged (可用額度,
+// ADR-248), below zero when over the limit: what its group's limit leaves
+// after all the group's cards, or what its own leaves, whichever is less.
+// A card without either has none.
+func availableCredit(cards []cardCredit) map[uuid.UUID]int64 {
+	taken := map[uuid.UUID]int64{}
+	for _, c := range cards {
+		if c.group != nil {
+			taken[*c.group] += c.used()
+		}
+	}
+	out := make(map[uuid.UUID]int64, len(cards))
+	for _, c := range cards {
+		if c.limit != nil {
+			out[c.id] = *c.limit - c.used()
+		}
+		if c.group == nil {
+			continue
+		}
+		left := c.groupLimit - taken[*c.group]
+		if own, capped := out[c.id]; !capped || left < own {
+			out[c.id] = left
+		}
+	}
+	return out
+}
+
+// instalmentPrincipal is the principal the last `left` of a purchase's
+// instalments repay, each paying `each`. With a rate every payment first
+// covers the month's interest on what was still owed, as a loan's does, so
+// the purchase is walked through the periods before them. Amounts are
+// positive; rate is in ten-thousandths of a percent.
+func instalmentPrincipal(total, each int64, count, left int, rate int64) int64 {
+	if rate <= 0 || count < left {
+		return each * int64(left)
+	}
+	owed := total
+	for range count - left {
+		owed -= each - monthInterest(owed, rate)
+	}
+	return max(owed, 0)
+}
+
+// maxInstalments bounds the periods looked for (a plan has up to 120).
+const maxInstalments = 120
+
+// unpostedInstalments is the principal each card's instalment plans have
+// not posted yet (ADR-171, ADR-248): the bank counts all of a purchase
+// against the limit when it is made, the ledger a period at a time.
+func (s *Service) unpostedInstalments(ctx context.Context, budgetID uuid.UUID) (map[uuid.UUID]int64, error) {
+	out := map[uuid.UUID]int64{}
+	plans, err := s.q.ListInstallmentPlans(ctx, budgetID)
+	if err != nil || len(plans) == 0 {
+		return out, err
+	}
+	first := plans[0].NextOccurrence.Time
+	for _, p := range plans {
+		if p.NextOccurrence.Time.Before(first) {
+			first = p.NextOccurrence.Time
+		}
+	}
+	posted, err := s.postedSince(ctx, s.q, budgetID, first)
+	if err != nil {
+		return nil, err
+	}
+	skips, err := s.q.ListScheduleSkips(ctx, budgetID)
+	if err != nil {
+		return nil, err
+	}
+	skipped := map[uuid.UUID]map[time.Time]bool{}
+	for _, k := range skips {
+		if skipped[k.ScheduleID] == nil {
+			skipped[k.ScheduleID] = map[time.Time]bool{}
+		}
+		skipped[k.ScheduleID][day(k.OccurrenceDate)] = true
+	}
+	for _, p := range plans {
+		rr, err := parseRule(p.Rrule, p.StartDate)
+		if err != nil {
+			return nil, err
+		}
+		from := day(p.NextOccurrence.Time)
+		left := 0
+		for _, d := range rr.Between(from, from.AddDate(0, maxInstalments, 0), true) {
+			if d = day(d); !posted[p.ID][d] && !skipped[p.ID][d] {
+				left++
+			}
+		}
+		out[p.AccountID] += instalmentPrincipal(max(-p.InstallmentTotal.Int64, 0), max(-p.Amount, 0),
+			int(p.InstallmentCount.Int16), left, int64(p.InstallmentRate.Int32))
+	}
+	return out, nil
+}
+
+// availableCredits is what the budget's open cards can still be charged.
+func (s *Service) availableCredits(ctx context.Context, budgetID uuid.UUID, accounts []db.ListAccountsRow, settings map[uuid.UUID]*api.CardSettings) (map[uuid.UUID]int64, error) {
+	var cards []cardCredit
+	for _, a := range accounts {
+		c := settings[a.ID]
+		if c == nil || a.Closed || (c.CreditLimit == nil && c.LimitGroupId == nil) {
+			continue
+		}
+		card := cardCredit{id: a.ID, balance: a.Balance, limit: c.CreditLimit, group: c.LimitGroupId}
+		if c.GroupLimit != nil {
+			card.groupLimit = *c.GroupLimit
+		}
+		cards = append(cards, card)
+	}
+	if len(cards) == 0 {
+		return nil, nil
+	}
+	unposted, err := s.unpostedInstalments(ctx, budgetID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range cards {
+		cards[i].unposted = unposted[cards[i].id]
+	}
+	return availableCredit(cards), nil
+}
+
 // ---------- statements
 
 func (h *Handlers) ListStatements(ctx context.Context, req api.ListStatementsRequestObject) (api.ListStatementsResponseObject, error) {
@@ -350,7 +495,7 @@ func (h *Handlers) ListStatements(ctx context.Context, req api.ListStatementsReq
 	settings, err := h.s.q.GetCardSettings(ctx, db.GetCardSettingsParams{BudgetID: req.BudgetId, AccountID: req.AccountId})
 	switch {
 	case err == nil:
-		out.Card = cardResponse(db.CreditCard(settings))
+		out.Card = cardResponse(settings)
 	case !isNoRows(err):
 		return nil, err
 	}

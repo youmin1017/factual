@@ -6,6 +6,7 @@ import { Input } from '#/components/ui/input'
 import { api } from '#/lib/api'
 import { apiErrorMessage } from '#/lib/apiError'
 import { accountsQuery, statementsQuery } from '#/lib/budget'
+import { creditLeft } from '#/lib/card-lines'
 import { amountInputValue, parseAmount } from '#/lib/money'
 import { formatDate } from '#/lib/register'
 import { cn } from '#/lib/utils'
@@ -91,6 +92,7 @@ export function StatementSummary({
             )}
           </p>
         )}
+        <Available account={account} minorUnits={mu} />
         <Button
           variant="link"
           size="sm"
@@ -117,6 +119,34 @@ export function StatementSummary({
       </div>
       {history && <History statements={statements} minorUnits={mu} />}
     </div>
+  )
+}
+
+/** What the card can still be charged, and the limit it shares (ADR-248). */
+function Available({
+  account,
+  minorUnits,
+}: {
+  account: Account
+  minorUnits: number
+}) {
+  const left = creditLeft(account)
+  if (!left) return null
+  return (
+    <p
+      className="text-muted-foreground"
+      title="信用額度扣掉欠款（含未出帳）和還沒入帳的分期"
+    >
+      <span className={cn(left.over && 'text-destructive')}>
+        {left.label} <Amount value={left.amount} minorUnits={minorUnits} />
+      </span>
+      {left.shared && (
+        <span className="ml-2 text-xs">
+          {left.shared.name}共用{' '}
+          <Amount value={left.shared.limit} minorUnits={minorUnits} />
+        </span>
+      )}
+    </p>
   )
 }
 

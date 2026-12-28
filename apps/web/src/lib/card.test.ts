@@ -61,6 +61,9 @@ const data: CardStatements = {
     creditLimit: null,
     autopayAccountId: null,
     lastFour: null,
+    limitGroupId: null,
+    limitGroupName: null,
+    groupLimit: null,
   },
   open: {
     id: 'open',

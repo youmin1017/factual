@@ -25,6 +25,7 @@ import {
   balancePatch,
   cardOf,
   cardText,
+  draftCard,
   kindLabel,
   kindOptions,
   kindPatch,
@@ -34,6 +35,7 @@ import {
   openingCellPatch,
   openingCellText,
   openingLines,
+  rowAvailable,
   rowFromAccount,
   toAccountInput,
   validateAccount,
@@ -42,6 +44,8 @@ import { api } from '#/lib/api'
 import { errorCodeMessage } from '#/lib/apiError'
 import { loanQuery } from '#/lib/budget'
 import {
+  cardCellAlarm,
+  cardCellLocked,
   cardCellNumeric,
   cardCellOptions,
   cardCellPatch,
@@ -49,6 +53,9 @@ import {
   cardCellText,
   cardLines,
   cardValuesOf,
+  followGroup,
+  limitGroups,
+  newNameOptions,
 } from '#/lib/card-lines'
 import { commandsOf } from '#/lib/commands'
 import { setEditorStatus } from '#/lib/editorStatus'
@@ -91,7 +98,7 @@ import type {
   OpeningCell,
 } from '#/lib/accounts'
 import type { Category } from '#/lib/budget'
-import type { CardCell, CardRefs } from '#/lib/card-lines'
+import type { CardCell, CardRefs, CardValues } from '#/lib/card-lines'
 import type { Option } from '#/lib/form'
 import type { GridLayout } from '#/lib/grid-layout'
 import type { Key, Keymap } from '#/lib/keymap'
@@ -131,6 +138,10 @@ interface Details {
   /** An amount (grouped as the user prefers, ADR-122), a number or a date, or text. */
   numeric: (cell: DetailCell) => 'amount' | 'number' | null
   options: (cell: DetailCell) => Array<Option> | null
+  /** What a name no option has can be taken as (a new group), after them. */
+  fresh?: (cell: DetailCell, text: string) => Array<Option>
+  /** Whether a value is something wrong, shown in red. */
+  alarm?: (cell: DetailCell) => boolean
   locked: (cell: DetailCell) => string | null
   /** The change to the account for a value ({} when it is as it was), or why not. */
   patch: (cell: DetailCell, text: string) => Partial<AccountRow> | string
@@ -276,6 +287,7 @@ function writeDraft(
 function initialRows(
   accounts: Array<Account>,
   draft: Draft | null,
+  minorUnits: number,
 ): Array<AccountRow> {
   const saved = accounts.map(rowFromAccount)
   if (!draft) return saved
@@ -288,10 +300,16 @@ function initialRows(
     if (i === undefined) {
       // Drafts written before a card's opening bill (ADR-137) lack it.
       const old: Partial<AccountRow> = d
-      if (!d.base) fresh.push({ ...d, openingBilled: old.openingBilled ?? 0 })
+      if (!d.base)
+        fresh.push({
+          ...d,
+          ...draftCard(d, d.card, minorUnits),
+          openingBilled: old.openingBilled ?? 0,
+        })
       continue
     }
-    saved[i] = { ...d, base: saved[i].base }
+    const { base, card } = saved[i]
+    saved[i] = { ...d, ...draftCard(d, card, minorUnits), base }
   }
   const place = new Map(draft.order.map((id, i) => [id, i]))
   return [...fresh, ...saved].toSorted(
@@ -336,7 +354,7 @@ export function AccountGrid({
   const columns = accountColumns
   const [loaded, setLoaded] = useState(accounts)
   const [rows, setRows] = useState<Array<AccountRow>>(() =>
-    initialRows(accounts, readDraft(key)),
+    initialRows(accounts, readDraft(key), minorUnits),
   )
   const [cursor, setCursor] = useState({ row: 0, col: 0 })
   const [mode, setMode] = useState<Mode>('normal')
@@ -462,7 +480,26 @@ export function AccountGrid({
     return loanFieldValues(q.data?.terms ?? null, minorUnits, today)
   }
 
-  const cardRefs: CardRefs = { payers: refs.payers, minorUnits }
+  /** A card's settings as the page has them: edited or saved. */
+  function cardValues(row: AccountRow): CardValues {
+    return row.cardEdit ?? cardValuesOf(row.card, minorUnits)
+  }
+
+  // The groups of cards sharing a limit, as the page has them (ADR-248).
+  const groups = limitGroups(
+    rows
+      .filter((r) => r.kind === 'credit_card' && !r.deleted && !r.closed)
+      .map(cardValues),
+  )
+
+  function cardRefsOf(row: AccountRow): CardRefs {
+    return {
+      payers: refs.payers,
+      groups,
+      available: rowAvailable(row, rows, minorUnits),
+      minorUnits,
+    }
+  }
 
   /**
    * The lines under an account and how they are edited: its own (a loan's
@@ -490,6 +527,8 @@ export function AccountGrid({
       numeric: (c) =>
         isOpening(c) ? openingCellNumeric(c) : (own?.numeric(c) ?? null),
       options: (c) => (isOpening(c) ? null : (own?.options(c) ?? null)),
+      fresh: (c, text) => (isOpening(c) ? [] : (own?.fresh?.(c, text) ?? [])),
+      alarm: (c) => !isOpening(c) && (own?.alarm?.(c) ?? false),
       locked: (c) => (isOpening(c) ? null : (own?.locked(c) ?? null)),
       patch: (c, text) => {
         if (!isOpening(c)) return own ? own.patch(c, text) : {}
@@ -527,15 +566,19 @@ export function AccountGrid({
       }
     }
     if (row.kind === 'credit_card') {
-      const v = row.cardEdit ?? cardValuesOf(row.card, minorUnits)
+      const v = cardValues(row)
+      const cardRefs = cardRefsOf(row)
       const cell = (c: DetailCell) => c as CardCell
       return {
         lines: cardLines(v),
         text: (c) => cardCellText(v, cell(c), cardRefs),
-        placeholder: (c) => cardCellPlaceholder(v, cell(c)),
+        placeholder: (c) => cardCellPlaceholder(v, cell(c), cardRefs),
         numeric: (c) => cardCellNumeric(cell(c)),
         options: (c) => cardCellOptions(cell(c), cardRefs),
-        locked: () => null,
+        fresh: (c, text) =>
+          cell(c).key === 'group' ? newNameOptions(v, text, groups) : [],
+        alarm: (c) => cardCellAlarm(cell(c), cardRefs),
+        locked: (c) => cardCellLocked(cell(c)),
         patch: (c, text) => {
           const next = cardCellPatch(v, cell(c), text, cardRefs)
           if (typeof next === 'string') return next
@@ -1193,12 +1236,13 @@ export function AccountGrid({
     if (!at) return []
     const options = at.d.options(at.cell)
     if (!options) return []
-    return rankCell(
-      options.map((o) => ({ value: o.label, label: o.label })),
-      edit,
-      at.d.text(at.cell),
-      (o) => o.value,
-    )
+    const own = at.d.text(at.cell)
+    const suggest = (o: Option) => ({ value: o.label, label: o.label })
+    const fresh = edit === own ? [] : (at.d.fresh?.(at.cell, edit) ?? [])
+    return [
+      ...rankCell(options.map(suggest), edit, own, (o) => o.value),
+      ...fresh.map(suggest),
+    ]
   }
 
   function chosen(): string {
@@ -1219,7 +1263,20 @@ export function AccountGrid({
       say(patch, 'error')
       return null
     }
-    if (Object.keys(patch).length > 0) patchRows([current.id], () => patch)
+    const { cardEdit } = patch
+    if (cardEdit?.groupId)
+      // A group's name and total are the same for all its cards (ADR-248).
+      patchRows(
+        rows.map((r) => r.id),
+        (r) => {
+          if (r.id === current.id) return patch
+          if (r.kind !== 'credit_card') return null
+          const v = cardValues(r)
+          const next = followGroup(v, cardEdit)
+          return next === v ? null : { cardEdit: next }
+        },
+      )
+    else if (Object.keys(patch).length > 0) patchRows([current.id], () => patch)
     setMessage(null)
     return { ...current, ...patch }
   }
@@ -1717,11 +1774,15 @@ export function AccountGrid({
             accountStatus(r, minorUnits) !== 'clean' &&
             sent.get(r.id) !== JSON.stringify(r),
         )
-        const next = initialRows(fresh, {
-          version: DRAFT_VERSION,
-          rows: left,
-          order: lines.map((r) => r.id),
-        })
+        const next = initialRows(
+          fresh,
+          {
+            version: DRAFT_VERSION,
+            rows: left,
+            order: lines.map((r) => r.id),
+          },
+          minorUnits,
+        )
         setLoaded(fresh)
         setRows(next)
         setProblems(found)
@@ -2942,6 +3003,7 @@ export function AccountGrid({
                                       'flex min-w-0 items-center gap-1 px-2 whitespace-nowrap',
                                       d.numeric(cell) && 'font-mono',
                                       d.locked(cell) && 'text-muted-foreground',
+                                      d.alarm?.(cell) && 'text-destructive',
                                     )}
                                   >
                                     <span className="truncate">

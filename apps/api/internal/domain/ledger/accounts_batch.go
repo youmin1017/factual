@@ -112,6 +112,9 @@ func (h *Handlers) SaveAccounts(ctx context.Context, req api.SaveAccountsRequest
 				probs.add(u.Id, "card", "not_a_card", "only a credit card has statement settings")
 				continue
 			}
+			if u.Closed {
+				leaveLimitGroup(u.Card)
+			}
 			if err := h.s.checkCard(ctx, budgetID, u.Id, *u.Card); err != nil {
 				if code, msg, ok := problemOf(err); ok {
 					probs.add(u.Id, "card", code, msg)
@@ -176,6 +179,25 @@ func (h *Handlers) SaveAccounts(ctx context.Context, req api.SaveAccountsRequest
 			probs.add(id, "", "account_in_use", "the account has transactions; close it instead")
 		}
 	}
+	// The cards this save settles the group of: saved, closed or deleted.
+	var cards []cardSave
+	var leaving []uuid.UUID
+	for _, u := range b.Upserts {
+		if probs.has(u.Id) || (u.Card == nil && !u.Closed) {
+			continue
+		}
+		cards = append(cards, cardSave{account: u.Id, settings: u.Card})
+		leaving = append(leaving, u.Id)
+	}
+	for _, id := range b.Deletes {
+		cards = append(cards, cardSave{account: id})
+	}
+	groups, err := h.s.checkLimitGroups(ctx, budgetID, cards, func(card uuid.UUID, code, message string) {
+		probs.add(card, "card", code, message)
+	})
+	if err != nil {
+		return nil, err
+	}
 	if len(probs) > 0 {
 		return api.SaveAccounts422JSONResponse{Errors: probs}, nil
 	}
@@ -193,6 +215,9 @@ func (h *Handlers) SaveAccounts(ctx context.Context, req api.SaveAccountsRequest
 				return err
 			}
 			removed += int32(n)
+		}
+		if err := saveLimitGroups(ctx, q, budgetID, leaving, groups); err != nil {
+			return err
 		}
 		// Names move first to placeholders, so that two accounts can swap
 		// theirs within one save.
