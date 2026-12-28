@@ -263,9 +263,10 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 				u.Entries[0].CategoryId = &category
 			}
 		} else if adjustment, ok := system[balanceAdjustmentKey]; ok && usesCategory(u, adjustment) {
-			// Picked as a category without a balance (the phone, the
-			// connector): it keeps the balance its account has at the end of
-			// its day with it, worked out when it is written (ADR-204).
+			// Picked as a category without a balance (the phone, a transaction
+			// the connector recategorizes): it keeps the balance its account
+			// has at the end of its day with it, worked out when it is written
+			// (ADR-204).
 			if !checkAnchor(&probs, u, onBudget, anchorable) {
 				continue
 			}

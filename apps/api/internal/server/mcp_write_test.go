@@ -39,7 +39,7 @@ func TestMCPWriting(t *testing.T) {
 	}
 	defer func() { _ = s.Close() }()
 	names := toolNames(t, s)
-	for _, want := range []string{"add_transactions", "update_transaction", "delete_transactions", "allocate", "add_shared_expense", "get_month"} {
+	for _, want := range []string{"add_transactions", "set_balance", "update_transaction", "delete_transactions", "allocate", "add_shared_expense", "get_month"} {
 		if !slices.Contains(names, want) {
 			t.Fatalf("no %s in %v", want, names)
 		}
@@ -78,6 +78,7 @@ func TestMCPWriting(t *testing.T) {
 		{map[string]any{"account": "台新", "amount": -100, "payee": "x"}, "category"},
 		{map[string]any{"account": "台新", "amount": -100, "category": "交通"}, "list_categories"},
 		{map[string]any{"account": "郵局", "amount": -100, "category": "飲食"}, "list_accounts"},
+		{map[string]any{"account": "台新", "amount": -100, "category": "餘額調整"}, "set_balance"},
 		{map[string]any{"account": "台新", "amount": -100, "splits": []map[string]any{{"category": "飲食", "amount": -50}}}, "splits come to"},
 		{map[string]any{"account": "台新", "amount": -100, "category": "飲食", "date": "11/18"}, "YYYY-MM-DD"},
 	} {
@@ -197,6 +198,77 @@ func TestMCPWriting(t *testing.T) {
 	defer func() { _ = rs2.Close() }()
 	if names := toolNames(t, rs2); !slices.Contains(names, "add_transactions") {
 		t.Fatalf("writing allowed, only %v", names)
+	}
+}
+
+// An account's balance is set to what it is, not by the difference
+// (ADR-240).
+func TestMCPSetBalance(t *testing.T) {
+	hs := newHarness(t)
+	srv := newTestServer(t, hs)
+	admin := hs.browser().mustLogin(adminName, adminPassword)
+	f := newLedgerFixture(t, admin) // 台新 opens with 50000 on 11/1
+	_, token := newToken(t, admin, "Claude", true)
+	s, err := connect(t, srv, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+
+	spend := func(date string, amount int64) {
+		t.Helper()
+		call(t, s, "add_transactions", map[string]any{"transactions": []map[string]any{
+			{"account": "台新", "date": date, "amount": amount, "category": "飲食"},
+		}}, &struct{}{})
+	}
+	type result struct {
+		Before      int64     `json:"balanceBefore"`
+		Balance     int64     `json:"balance"`
+		Adjustment  int64     `json:"adjustment"`
+		Transaction uuid.UUID `json:"transactionId"`
+	}
+
+	// The difference is worked out, and goes to 餘額調整.
+	spend("2026-11-05", -300)
+	var set result
+	call(t, s, "set_balance", map[string]any{"account": "台新", "balance": 45000, "date": "2026-11-10", "note": "對帳"}, &set)
+	if set.Before != 49700 || set.Balance != 45000 || set.Adjustment != -4700 {
+		t.Fatalf("set = %+v", set)
+	}
+	amount, tx := keptAmount(t, admin, f.budget, f.bank, set.Transaction)
+	if amount != -4700 || tx.AnchorBalance == nil || *tx.AnchorBalance != 45000 || tx.IsOpening || tx.Note != "對帳" ||
+		tx.PayeeName == nil || *tx.PayeeName != "餘額調整" || tx.Entries[0].CategoryId == nil || tx.Entries[0].Cleared != api.Cleared {
+		t.Fatalf("adjustment = %d, %+v", amount, tx)
+	}
+
+	// What is recorded later with an earlier date is already in it; what
+	// comes after that day is not.
+	spend("2026-11-08", -200)
+	spend("2026-11-12", -1000)
+	if amount, _ := keptAmount(t, admin, f.budget, f.bank, set.Transaction); amount != -4500 {
+		t.Fatalf("the adjustment did not follow: %d", amount)
+	}
+	if b := balanceOf(t, admin, f.budget, f.bank.Id); b != 44000 {
+		t.Fatalf("balance = %d", b)
+	}
+
+	// Without a date it is today's balance; 0 is one too, and a card's debt
+	// is negative.
+	call(t, s, "set_balance", map[string]any{"account": "台新", "balance": 0}, &set)
+	if set.Adjustment != -44000 || balanceOf(t, admin, f.budget, f.bank.Id) != 0 {
+		t.Fatalf("set to nothing = %+v", set)
+	}
+	call(t, s, "set_balance", map[string]any{"account": "玉山卡", "balance": -1200}, &set)
+	if set.Before != 0 || set.Adjustment != -1200 || balanceOf(t, admin, f.budget, f.card.Id) != -1200 {
+		t.Fatalf("card = %+v", set)
+	}
+
+	// A loan is aligned with its terms instead, and the balance is needed.
+	if text, isErr := callText(t, s, "set_balance", map[string]any{"account": "車貸", "balance": -500000}); !isErr || !strings.Contains(text, "anchor_account") {
+		t.Fatalf("a loan's balance: %q", text)
+	}
+	if b := balanceOf(t, admin, f.budget, f.loan.Id); b != -600000 {
+		t.Fatalf("the refused loan's balance = %d", b)
 	}
 }
 

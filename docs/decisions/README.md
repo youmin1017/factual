@@ -237,7 +237,7 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 201 | ADR-198 is withdrawn: a target asks only what the month needs | [budget](budget.md) | current |
 | 202 | The connector reads and writes the caller's Vim configuration | [connector](connector.md) | partly superseded by [ADR-205](editor.md) |
 | 203 | The key after a command prefix is read as typed, never mapped | [editor](editor.md) | current |
-| 204 | A transaction in 餘額調整 keeps a balance the server works out; the phone picks it and marks history | [ledger](ledger.md) | current |
+| 204 | A transaction in 餘額調整 keeps a balance the server works out; the phone picks it and marks history | [ledger](ledger.md) | partly superseded by [ADR-240](connector.md) |
 | 205 | Preferences change field by field, and the key mappings only from what was read | [editor](editor.md) | partly superseded by [ADR-206](editor.md) |
 | 206 | Saved key mappings are compared by a version worked out from them | [editor](editor.md) | current |
 | 207 | A schedule asks nothing for an occurrence dated before its account's opening balance | [schedules-cards-loans](schedules-cards-loans.md) | current |
@@ -273,5 +273,6 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 237 | A register opens on its latest posted row | [editor](editor.md) | current |
 | 238 | A report is the register's query, a kind and a period length; the server sums it and a chart stands on the table's columns | [reports](reports.md) | current |
 | 239 | A waiting transaction is confirmed on its own line, and one the user paid not before its account is named | [splitting](splitting.md) | current |
+| 240 | The connector sets an account's balance, not the difference | [connector](connector.md) | current |
 
 <!-- index:end -->

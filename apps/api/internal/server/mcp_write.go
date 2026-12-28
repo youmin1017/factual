@@ -47,6 +47,14 @@ type addTransactionsIn struct {
 	Transactions []newTransactionIn `json:"transactions" jsonschema:"one or more transactions, saved together: all or none"`
 }
 
+type setBalanceIn struct {
+	BudgetID string `json:"budgetId,omitempty" jsonschema:"the budget's id from list_budgets; the caller's default budget when left out"`
+	Account  string `json:"account" jsonschema:"the account's id or name (list_accounts)"`
+	Balance  int64  `json:"balance" jsonschema:"what the account's balance is, in minor units, as the bank or the wallet shows it: the balance itself, never the difference; negative for money owed (a credit card's debt)"`
+	Date     string `json:"date,omitempty" jsonschema:"the day whose end has this balance, YYYY-MM-DD; today when left out"`
+	Note     string `json:"note,omitempty"`
+}
+
 type updateTransactionIn struct {
 	BudgetID string  `json:"budgetId,omitempty" jsonschema:"the budget's id from list_budgets; the caller's default budget when left out"`
 	ID       string  `json:"id" jsonschema:"the transaction's id (from get_register)"`
@@ -107,8 +115,12 @@ func addWriteTools(srv *mcp.Server, m *mcpCaller) {
 	}
 
 	mcp.AddTool(srv, writes("add_transactions", "Record transactions",
-		"Record one or more transactions, as the register does: spending (negative amount) or income (positive) on an account with its payee and category, a transfer between two accounts, or an amount divided over categories, with the e-invoice numbers it paid for when there are any (invoiceNumbers, from list_invoices). The category 餘額調整 makes one a balance adjustment: its amount is the change, and from then on it keeps the balance the account has at the end of its day (one account, no transfer or split). All are saved or none. Returns them as saved, with their ids.", false),
+		"Record one or more transactions, as the register does: spending (negative amount) or income (positive) on an account with its payee and category, a transfer between two accounts, or an amount divided over categories, with the e-invoice numbers it paid for when there are any (invoiceNumbers, from list_invoices). To make an account show the balance it really has (餘額調整), use set_balance instead. All are saved or none. Returns them as saved, with their ids.", false),
 		answer(m.addTransactions))
+
+	mcp.AddTool(srv, writes("set_balance", "Set an account's balance",
+		"Set what an account's balance is now (餘額調整), as the register's :balance does: give the balance the bank or the wallet shows, and the difference from what is recorded is worked out and saved as a balance adjustment (on an on-budget account it goes to or comes out of the pool). It is the balance at the end of its day: a transaction recorded afterwards with that date or an earlier one is taken as already in it, and changes the adjustment rather than the balance. For cash, bank, credit card and investment accounts; a loan is aligned with align_loan, and friend and group accounts change only through splitting. Returns the balance before and the adjustment made.", false),
+		answer(m.setBalance))
 
 	mcp.AddTool(srv, writes("update_transaction", "Change a transaction",
 		"Change a transaction's date, payee, note, category, amount, cleared state or e-invoice number (put an invoice from list_invoices on the transaction it paid for); what is left out stays. A transaction made from a shared expense can only change its category, cleared state and invoice number here, and name the account that paid (paidFrom) while it is on 待確認付款; the rest is changed on the splitting pages.", false),
@@ -291,6 +303,10 @@ func transactionInput(n names, t newTransactionIn) (api.TransactionInput, error)
 			if c, err = category(); err != nil {
 				return in, err
 			}
+			// An adjustment is told by the balance, not by the change (ADR-240).
+			if key := n.categories[*c].SystemKey; key != nil && *key == api.BalanceAdjustment {
+				return in, toolError{"餘額調整 is not recorded as an amount: give the account's balance to set_balance"}
+			}
 		}
 		in.Entries = []api.EntryInput{{AccountId: a.Id, CategoryId: c, Amount: t.Amount, Cleared: state}}
 	}
@@ -337,6 +353,50 @@ func (m *mcpCaller) addTransactions(ctx context.Context, in addTransactionsIn) (
 	return map[string]any{"saved": len(out), "minorUnits": b.MinorUnits, "transactions": out}, nil
 }
 
+// setBalance records the adjustment `:balance` would add (adjustmentRow in
+// the web app's register.ts): the server works out its amount from the
+// balance it keeps (ADR-150), which is then read back.
+func (m *mcpCaller) setBalance(ctx context.Context, in setBalanceIn) (any, error) {
+	b, err := m.budget(ctx, in.BudgetID)
+	if err != nil {
+		return nil, err
+	}
+	n, err := m.names(ctx, b.Id)
+	if err != nil {
+		return nil, err
+	}
+	a, err := n.findAccount(in.Account)
+	if err != nil {
+		return nil, err
+	}
+	date, err := parseDate(in.Date)
+	if err != nil {
+		return nil, err
+	}
+	base := "/budgets/" + b.Id.String()
+	input := api.TransactionInput{
+		Id: uuid.New(), Date: date, Payee: "餘額調整", Note: strings.TrimSpace(in.Note), AnchorBalance: &in.Balance,
+		Entries: []api.EntryInput{{AccountId: a.Id, Cleared: api.Cleared}},
+	}
+	batch := api.TransactionBatch{Upserts: []api.TransactionInput{input}, Deletes: []uuid.UUID{}}
+	if err := m.call(ctx, "POST", base+"/transactions/batch", nil, batch, nil); err != nil {
+		return nil, err
+	}
+	var txs []api.Transaction
+	if err := m.get(ctx, base+"/accounts/"+a.Id.String()+"/register", nil, &txs); err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(txs, func(t api.Transaction) bool { return t.Id == input.Id })
+	if i < 0 {
+		return nil, toolError{"the balance was set, but its adjustment could not be read back: see get_register"}
+	}
+	adjustment := txs[i].Entries[0].Amount
+	return map[string]any{
+		"minorUnits": b.MinorUnits, "account": a.Name, "date": date.String(), "balanceBefore": in.Balance - adjustment,
+		"balance": in.Balance, "adjustment": adjustment, "transactionId": input.Id,
+	}, nil
+}
+
 func (n names) transactionOut(id uuid.UUID, date openapi_types.Date, payee, note string, entries []api.EntryInput) transactionOut {
 	tx := transactionOut{ID: id, Date: date.String(), Payee: payee, Note: note}
 	for _, e := range entries {
@@ -376,7 +436,7 @@ func (m *mcpCaller) updateTransaction(ctx context.Context, in updateTransactionI
 		return nil, err
 	}
 	if t.IsOpening || t.AnchorBalance != nil {
-		return nil, toolError{"this is an opening balance or a balance adjustment: change it on the register page"}
+		return nil, toolError{"this is an opening balance or a balance adjustment: change it on the register page, or set the account's balance again with set_balance"}
 	}
 	n, err := m.names(ctx, b.Id)
 	if err != nil {

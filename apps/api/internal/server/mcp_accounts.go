@@ -67,7 +67,7 @@ func addAccountTools(srv *mcp.Server, m *mcpCaller) {
 		"Add an account to a budget, as the accounts page does: cash, a bank account, a credit card (with its statement and due days, credit limit and the account it is paid from), a loan (with its terms) or an investment, with its balance on a day (期初餘額). Only the budget's owner adds accounts. Returns the account.", false),
 		answer(m.addAccount))
 	mcp.AddTool(srv, writes("update_account", "Change an account",
-		"Rename an account, close it (its balance must be 0) or reopen it, move it in the list, or set a credit card's statement settings (結帳日, 繳款截止日, credit limit, autopay account). What is left out stays. Friend and group accounts change only through splitting. To make an account show the bank's balance, record a transaction in the category 餘額調整 with add_transactions.", false),
+		"Rename an account, close it (its balance must be 0) or reopen it, move it in the list, or set a credit card's statement settings (結帳日, 繳款截止日, credit limit, autopay account). What is left out stays. Friend and group accounts change only through splitting. To make an account show the bank's balance, use set_balance.", false),
 		answer(m.updateAccount))
 	mcp.AddTool(srv, writes("delete_accounts", "Delete accounts",
 		"Delete accounts that have no transactions besides their opening balance (close the others instead). All are deleted or none.", true),
