@@ -13,6 +13,7 @@ import { Route as AppRouteImport } from './routes/_app'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppMoreRouteImport } from './routes/_app/more'
+import { Route as AppPhoneNotificationsRouteImport } from './routes/_app/phone-notifications'
 import { Route as AppProfileRouteImport } from './routes/_app/profile'
 import { Route as AppSetupRouteImport } from './routes/_app/setup'
 import { Route as JoinTokenRouteImport } from './routes/join.$token'
@@ -56,6 +57,11 @@ const AppIndexRoute = AppIndexRouteImport.update({
 const AppMoreRoute = AppMoreRouteImport.update({
   id: '/more',
   path: '/more',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppPhoneNotificationsRoute = AppPhoneNotificationsRouteImport.update({
+  id: '/phone-notifications',
+  path: '/phone-notifications',
   getParentRoute: () => AppRoute,
 } as any)
 const AppProfileRoute = AppProfileRouteImport.update({
@@ -192,6 +198,7 @@ export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
   '/login': typeof LoginRoute
   '/more': typeof AppMoreRoute
+  '/phone-notifications': typeof AppPhoneNotificationsRoute
   '/profile': typeof AppProfileRoute
   '/setup': typeof AppSetupRoute
   '/join/$token': typeof JoinTokenRoute
@@ -221,6 +228,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/more': typeof AppMoreRoute
+  '/phone-notifications': typeof AppPhoneNotificationsRoute
   '/profile': typeof AppProfileRoute
   '/setup': typeof AppSetupRoute
   '/join/$token': typeof JoinTokenRoute
@@ -252,6 +260,7 @@ export interface FileRoutesById {
   '/_app': typeof AppRouteWithChildren
   '/login': typeof LoginRoute
   '/_app/more': typeof AppMoreRoute
+  '/_app/phone-notifications': typeof AppPhoneNotificationsRoute
   '/_app/profile': typeof AppProfileRoute
   '/_app/setup': typeof AppSetupRoute
   '/join/$token': typeof JoinTokenRoute
@@ -285,6 +294,7 @@ export interface FileRouteTypes {
     | '/'
     | '/login'
     | '/more'
+    | '/phone-notifications'
     | '/profile'
     | '/setup'
     | '/join/$token'
@@ -314,6 +324,7 @@ export interface FileRouteTypes {
   to:
     | '/login'
     | '/more'
+    | '/phone-notifications'
     | '/profile'
     | '/setup'
     | '/join/$token'
@@ -344,6 +355,7 @@ export interface FileRouteTypes {
     | '/_app'
     | '/login'
     | '/_app/more'
+    | '/_app/phone-notifications'
     | '/_app/profile'
     | '/_app/setup'
     | '/join/$token'
@@ -409,6 +421,13 @@ declare module '@tanstack/react-router' {
       path: '/more'
       fullPath: '/more'
       preLoaderRoute: typeof AppMoreRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/phone-notifications': {
+      id: '/_app/phone-notifications'
+      path: '/phone-notifications'
+      fullPath: '/phone-notifications'
+      preLoaderRoute: typeof AppPhoneNotificationsRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/profile': {
@@ -617,6 +636,7 @@ const AppBBudgetIdRouteWithChildren = AppBBudgetIdRoute._addFileChildren(
 
 interface AppRouteChildren {
   AppMoreRoute: typeof AppMoreRoute
+  AppPhoneNotificationsRoute: typeof AppPhoneNotificationsRoute
   AppProfileRoute: typeof AppProfileRoute
   AppSetupRoute: typeof AppSetupRoute
   AppIndexRoute: typeof AppIndexRoute
@@ -635,6 +655,7 @@ interface AppRouteChildren {
 
 const AppRouteChildren: AppRouteChildren = {
   AppMoreRoute: AppMoreRoute,
+  AppPhoneNotificationsRoute: AppPhoneNotificationsRoute,
   AppProfileRoute: AppProfileRoute,
   AppSetupRoute: AppSetupRoute,
   AppIndexRoute: AppIndexRoute,

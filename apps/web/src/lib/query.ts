@@ -99,6 +99,13 @@ export const INVOICE_STATES: Array<QueryState> = [
   ['ignored', '已忽略'],
 ]
 
+/** The states `is:` takes for the phone's notifications (ADR-243). */
+export const PHONE_STATES: Array<QueryState> = [
+  ['todo', '待記帳'],
+  ['done', '已記帳'],
+  ['ignored', '已忽略'],
+]
+
 const fieldOf = new Map<string, Exclude<Field, 'text'>>(
   Object.entries(FIELD_NAMES).flatMap(([f, names]) =>
     names.map((n) => [n, f as Exclude<Field, 'text'>]),
@@ -570,6 +577,22 @@ export function matcher(query: Query, ctx: QueryContext): Matcher {
   return { transaction, entry, empty: query.terms.length === 0 }
 }
 
+/**
+ * How the terms of a list's query combine, as they do for transactions:
+ * words of one field are alternatives, free words must all be found, and
+ * none of the negated ones may.
+ */
+function termsHold(query: Query, holds: (t: Term) => boolean): boolean {
+  const fields = new Set(query.terms.map((t) => t.field))
+  return [...fields].every((field) => {
+    const yes = query.terms.filter((t) => t.field === field && !t.negate)
+    const no = query.terms.filter((t) => t.field === field && t.negate)
+    const ok =
+      field === 'text' ? yes.every(holds) : yes.length === 0 || yes.some(holds)
+    return ok && !no.some(holds)
+  })
+}
+
 /** What a payee is found by on the 收付款對象 page. */
 export interface PayeeFacts {
   name: string
@@ -620,16 +643,7 @@ export function payeeMatcher(
         )
     }
   }
-  return (p) =>
-    (['text', 'payee', 'cat'] as const).every((f) => {
-      const yes = query.terms.filter((t) => t.field === f && !t.negate)
-      const no = query.terms.filter((t) => t.field === f && t.negate)
-      const ok =
-        f === 'text'
-          ? yes.every((t) => holds(t, p))
-          : yes.length === 0 || yes.some((t) => holds(t, p))
-      return ok && !no.some((t) => holds(t, p))
-    })
+  return (p) => termsHold(query, (t) => holds(t, p))
 }
 
 /** What an invoice is found by on the 發票 page (ADR-230). */
@@ -731,17 +745,53 @@ export function invoiceMatcher(
         )
     }
   }
-  const fields = [...INVOICE_FIELDS]
-  return (f) =>
-    fields.every((field) => {
-      const yes = query.terms.filter((t) => t.field === field && !t.negate)
-      const no = query.terms.filter((t) => t.field === field && t.negate)
-      const ok =
-        field === 'text'
-          ? yes.every((t) => holds(t, f))
-          : yes.length === 0 || yes.some((t) => holds(t, f))
-      return ok && !no.some((t) => holds(t, f))
-    })
+  return (f) => termsHold(query, (t) => holds(t, f))
+}
+
+/** What a phone's notification is found by on the 手機通知 page (ADR-243). */
+export interface PhoneFacts {
+  /** Its app, title and text, and the payee it was recorded with. */
+  texts: Array<string>
+  /** The day it came, on the user's clock, ISO. */
+  date: string
+  status: 'waiting' | 'recorded' | 'dismissed'
+}
+
+/** The fields a notification is filtered by. */
+const PHONE_FIELDS: ReadonlySet<Field> = new Set(['text', 'date', 'is'])
+
+const phoneState: Record<string, PhoneFacts['status']> = {
+  todo: 'waiting',
+  done: 'recorded',
+  ignored: 'dismissed',
+}
+
+/**
+ * A query read against the phone's notifications (the 手機通知 page's `/`):
+ * free words are found in the app, the title, the text or the payee it was
+ * recorded with, `date:` the day it came, `is:` where it stands.
+ */
+export function phoneMatcher(
+  query: Query,
+): ((f: PhoneFacts) => boolean) | { error: string } {
+  const other = query.terms.find((t) => !PHONE_FIELDS.has(t.field))
+  if (other)
+    return {
+      error: `手機通知只能用文字、date: 和 is: 篩選（${other.field}: 不行）`,
+    }
+  const holds = (t: Term, f: PhoneFacts): boolean => {
+    switch (t.field) {
+      case 'date': {
+        const r = t.dates
+        return !!r && (!r.from || f.date >= r.from) && (!r.to || f.date <= r.to)
+      }
+      case 'is':
+        return f.status === phoneState[t.value]
+      default:
+        return f.texts.some((x) => lower(x).includes(lower(t.value)))
+    }
+  }
+  return (f) => termsHold(query, (t) => holds(t, f))
 }
 
 /**

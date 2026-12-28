@@ -1028,7 +1028,7 @@ export const connectorStandard: Array<Entry> = [
   ['右鍵', '新增權杖、複製連線指令'],
 ]
 
-/** The 手機通知 page (ADR-241): the phones' tokens. */
+/** 設定 → 手機通知 (ADR-241): the phones' tokens. */
 export const phoneTokenKeys: Array<KeyGroup> = [
   {
     title: '移動',
@@ -1064,11 +1064,56 @@ export const phoneTokenKeys: Array<KeyGroup> = [
   },
 ]
 
-/** What the 手機通知 page adds in standard mode. */
+/** What 設定 → 手機通知 adds in standard mode. */
 export const phoneTokenStandard: Array<Entry> = [
   ['點名稱', '改名稱'],
   ['Delete', '撤銷勾選的權杖'],
   ['右鍵', '新增權杖、複製標頭的值'],
+]
+
+/** The 手機通知 page (ADR-243): what the phone sent. */
+export const notificationKeys: Array<KeyGroup> = [
+  {
+    title: '移動',
+    entries: [
+      ['j k', '下一則、上一則；下面是游標那一則的全文'],
+      ['gg G', '最新的、最早的'],
+      ['Ctrl-d Ctrl-u', '往下、往上半頁（Ctrl-f Ctrl-b 一頁）'],
+      ['Ctrl-e Ctrl-y', '畫面往下、往上捲一行，游標留在畫面裡'],
+      ['V', '選取幾則（x、d 一起改；o 到另一端）'],
+      [
+        '/',
+        '篩選：App、標題、內容或記成的對象；is:todo 待記帳、is:done 已記帳、is:ignored 已忽略，date:today',
+      ],
+    ],
+  },
+  {
+    title: '記帳',
+    entries: [
+      ['x', '忽略（不用記帳），再按一次恢復待記帳'],
+      ['gx Enter', '開啟記成的那筆交易'],
+      ['dd', '拿回選擇；已記帳的變回待記帳，交易留著'],
+      ['u Ctrl-r', '復原、重做'],
+    ],
+  },
+  {
+    title: '指令',
+    entries: [
+      [':w', '儲存'],
+      [':ignore', '忽略或恢復（游標那則或選取的）'],
+      [':e', '重新讀取（開著時每分鐘自己讀一次）'],
+      [':e!', '放棄未儲存的變更'],
+      [':q', '離開'],
+    ],
+  },
+]
+
+/** What the 手機通知 page adds in standard mode. */
+export const notificationStandard: Array<Entry> = [
+  ['Delete', '忽略勾選的，再按一次恢復待記帳'],
+  ['Enter', '開啟記成的那筆交易（雙擊也可以）'],
+  ['Ctrl-F', '篩選'],
+  ['右鍵', '忽略、取消記帳、開啟交易'],
 ]
 
 /** The 發票 page (ADR-212). */
@@ -1391,7 +1436,8 @@ const paneNames: Record<Pane, string> = {
   providers: '第三方登入',
   users: '使用者',
   connector: 'MCP',
-  phone: '手機通知',
+  phone: '手機通知的設定',
+  notifications: '手機通知',
   invoices: '發票',
   carriers: '載具',
   payees: '收付款對象',

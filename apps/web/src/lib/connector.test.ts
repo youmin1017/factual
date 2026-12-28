@@ -4,9 +4,7 @@ import {
   mcpCommand,
   mergeSaved,
   newTokenLine,
-  phoneBody,
   phoneHeader,
-  phoneUrl,
   tokenAccessText,
   tokenBatch,
   tokenCellText,
@@ -160,12 +158,7 @@ const phoneToken: AccessToken = {
     { id: 'p1', name: '舊手機', write: false },
   ])
 
-  assert.equal(
-    phoneUrl('https://f.example'),
-    'https://f.example/api/phone-notifications',
-  )
   assert.equal(phoneHeader('fct_abc'), 'Bearer fct_abc')
-  assert.equal(phoneBody.split('\n').length, 3, 'app, title and text')
 }
 
 console.log('connector: ok')

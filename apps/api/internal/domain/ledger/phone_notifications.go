@@ -1,12 +1,14 @@
 package ledger
 
-// Notifications a user's phone sends (ADR-242): MacroDroid posts what a
-// bank or a payment app shows, with a token that can do only that (ADR-241),
-// and the connector reads them to record transactions. They are the user's,
-// not a budget's: one is recorded by saving a transaction with its id, in
-// whichever budget, and waits again when that transaction is deleted.
+// Notifications a user's phone sends (ADR-242): MacroDroid, or an iPhone's
+// Shortcuts, posts what a bank or a payment app shows, with a token that can
+// do only that (ADR-241), and the connector reads them to record
+// transactions. They are the user's, not a budget's: one is recorded by
+// saving a transaction with its id, in whichever budget, and waits again
+// when that transaction is deleted.
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"slices"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
+	openapi_types "github.com/oapi-codegen/runtime/types"
 
 	"factual/apps/api/internal/api"
 	"factual/apps/api/internal/domain/ledger/internal/db"
@@ -45,6 +48,26 @@ func phoneText(body string) api.PhoneNotificationInput {
 	return api.PhoneNotificationInput{App: &app, Title: &title, Text: &text}
 }
 
+// phoneJSON is a JSON body with the fields named as a phone's keyboard wrote
+// them, `Text` or `text `, taken for the ones they are.
+func phoneJSON(in api.PhoneNotificationInput) api.PhoneNotificationInput {
+	for name, value := range in.AdditionalProperties {
+		s, ok := value.(string)
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "app":
+			in.App = cmp.Or(in.App, &s)
+		case "title":
+			in.Title = cmp.Or(in.Title, &s)
+		case "text":
+			in.Text = cmp.Or(in.Text, &s)
+		}
+	}
+	return in
+}
+
 // phoneField is a field as it is kept: trimmed, without what PostgreSQL
 // cannot store.
 func phoneField(s *string) string {
@@ -58,7 +81,7 @@ func (h *Handlers) SendPhoneNotification(ctx context.Context, req api.SendPhoneN
 	var in api.PhoneNotificationInput
 	switch {
 	case req.JSONBody != nil:
-		in = *req.JSONBody
+		in = phoneJSON(*req.JSONBody)
 	case req.TextBody != nil:
 		in = phoneText(*req.TextBody)
 	}
@@ -132,6 +155,11 @@ func (h *Handlers) ListPhoneNotifications(ctx context.Context, req api.ListPhone
 			n.Status = api.PhoneNotificationStatusRecorded
 		case r.Dismissed:
 			n.Status = api.PhoneNotificationStatusDismissed
+		}
+		if r.BudgetID.Valid {
+			n.Transaction = &api.PhoneNotificationTransaction{
+				Date: openapi_types.Date{Time: r.Date.Time}, Payee: r.Payee, AccountId: r.AccountID, Amount: r.Amount,
+			}
 		}
 		out.Items = append(out.Items, n)
 	}

@@ -133,6 +133,12 @@ func TestSendingPhoneNotifications(t *testing.T) {
 
 	// JSON from a sender that escapes; nothing to keep is refused.
 	wantStatus(t, send(hs, phone, "application/json; charset=utf-8", `{"app":"LINE Pay","text":"付款 80 元"}`), http.StatusOK)
+	// An iPhone's keyboard writes a field's first letter large, and its
+	// Shortcuts may have no title to send: the same notification again.
+	wantStatus(t, send(hs, phone, "application/json", `{"App":"LINE Pay","Title":"","Text ":"付款 80 元"}`), http.StatusOK)
+	if list = phoneNotifications(t, admin, "?contains=LINE"); len(list.Items) != 1 || list.Items[0].Times != 2 {
+		t.Fatalf("from an iPhone = %+v", list.Items)
+	}
 	wantError(t, send(hs, phone, "text/plain", "玉山銀行\n \n"), http.StatusBadRequest, "notification_empty")
 	wantStatus(t, send(hs, phone, "application/json", `{"text":"壞`), http.StatusBadRequest)
 	wantStatus(t, send(hs, phone, "text/plain", strings.Repeat("x", maxTokenBody+1)), http.StatusBadRequest)
@@ -185,6 +191,7 @@ func TestMCPRecordsPhoneNotifications(t *testing.T) {
 	srv := newTestServer(t, hs)
 	admin := hs.browser().mustLogin(adminName, adminPassword)
 	f := newLedgerFixture(t, admin)
+	hs.addUser("gone", "correct horse battery")
 	_, phone := newPhoneToken(t, admin, "手機")
 	now := testToday
 	hs.ledger.SetClock(func() time.Time { now = now.Add(time.Second); return now })
@@ -258,6 +265,31 @@ func TestMCPRecordsPhoneNotifications(t *testing.T) {
 	if l := list(nil); l.Waiting != 1 {
 		t.Fatalf("after the register's save = %+v", l)
 	}
+
+	// The page's list says what each was recorded as, while its reader is
+	// in that budget.
+	recorded := phoneNotifications(t, admin, "?show=recorded").Items
+	if len(recorded) != 2 || recorded[0].Transaction == nil || *recorded[0].BudgetId != f.budget.Id {
+		t.Fatalf("recorded = %+v", recorded)
+	}
+	if r := *recorded[0].Transaction; r.Payee != "全聯" || r.AccountId != f.bank.Id || r.Amount != -360 || !r.Date.Equal(day(18).Time) {
+		t.Fatalf("recorded as %+v", r)
+	}
+	if n := phoneNotifications(t, admin, "").Items; len(n) != 1 || n[0].Transaction != nil {
+		t.Fatalf("one waiting = %+v", n)
+	}
+	member := func(sql string) {
+		t.Helper()
+		if _, err := hs.pool.Exec(t.Context(), sql, f.budget.Id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	member(`update budget_members set user_id = (select id from users where username = 'gone') where budget_id = $1`)
+	if n := phoneNotifications(t, admin, "?show=recorded").Items; len(n) != 2 || n[0].Transaction != nil || n[0].BudgetId != nil ||
+		n[0].Status != api.PhoneNotificationStatusRecorded {
+		t.Fatalf("recorded in a budget the reader left = %+v", n)
+	}
+	member(`update budget_members set user_id = (select id from users where username = '` + adminName + `') where budget_id = $1`)
 
 	// Dismissed and brought back; one recorded is not dismissed.
 	call(t, s, "dismiss_phone_notifications", map[string]any{"ids": []string{ad}}, &struct{}{})

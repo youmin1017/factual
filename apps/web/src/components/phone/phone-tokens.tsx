@@ -53,7 +53,7 @@ const words: Record<
     note: '這裡的權杖只能傳通知，不能讀你的帳本。',
     add: '建立權杖',
     ask: '哪一支手機',
-    paste: '貼到 MacroDroid 的 HTTP Request，標頭 Authorization 的值',
+    paste: '貼到標頭 Authorization 的值',
     revoke: '這支手機馬上就不能再傳通知；要用的話得建立新的權杖。',
   },
 }

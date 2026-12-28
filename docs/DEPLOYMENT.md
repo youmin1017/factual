@@ -71,13 +71,14 @@ claude mcp add --transport http factual https://money.example.com/api/mcp --head
 
 給 MCP 工具的權杖和授權都代表建立它的人，只在 `/api/mcp` 有效，看得到的和他在網頁上看得到的一樣；新權杖預設「可以記帳」，在「MCP」頁那一行按 `x`（標準模式點「可以記帳」）可改成「只能讀取」。用 OAuth 連進來的也列在同一頁，同樣可以改成只能讀取或撤銷。停用的使用者，權杖和授權也一起失效。反向代理要把 `Authorization` 標頭原樣轉給 App（Caddy 和上面的 nginx 設定都會）。
 
-## 手機通知（MacroDroid）
+## 手機通知（MacroDroid、iPhone 捷徑）
 
-Android 手機可以用 MacroDroid 把銀行、信用卡和付款 App 的通知傳進來，再請 Claude 依通知記帳（MCP 工具 `list_phone_notifications`）。
+手機可以把銀行、信用卡和付款 App 的通知傳進來，再請 Claude 依通知記帳（MCP 工具 `list_phone_notifications`）。先在「設定 → 手機通知」建立權杖；用手機開這一頁最方便，步驟和要貼的內容都在上面。這種權杖只能傳通知，不能讀帳本，也不能連 MCP；MCP 用的權杖則不能傳通知。
 
-1. 在「設定 → 手機通知」建立權杖（用手機開這一頁最方便，網址和內容可以直接複製）。這種權杖只能傳通知，不能讀帳本，也不能連 MCP；MCP 用的權杖則不能傳通知。
-2. 在 MacroDroid 新增巨集，觸發條件選通知（Notification），只勾銀行、信用卡和付款的 App，內容排除「驗證碼」。
-3. 動作選 HTTP Request：
+**Android**：用 MacroDroid。
+
+1. 新增巨集，觸發條件選通知（Notification），只勾銀行、信用卡和付款的 App，內容排除「驗證碼」。
+2. 動作選 HTTP Request：
    - 方法 `POST`，網址 `https://money.example.com/api/phone-notifications`
    - 標頭 `Authorization`，值 `Bearer fct_…`
    - 內容類型 `text/plain`，內容三行（App、標題、內文）：
@@ -88,7 +89,18 @@ Android 手機可以用 MacroDroid 把銀行、信用卡和付款 App 的通知�
    {notification}
    ```
 
-內容用 `text/plain` 而不是 JSON：MacroDroid 會把通知原樣貼進去，遇到引號或換行 JSON 就壞了。會自己跳脫字元的工具可以改送 `application/json`：`{"app": "…", "title": "…", "text": "…"}`。
+   用 `text/plain` 而不是 JSON：MacroDroid 會把通知原樣貼進去，遇到引號或換行 JSON 就壞了。
+
+**iPhone**：用內建的「捷徑」，要 iOS 27 以上；更早的版本讀不到其他 App 的通知，可以改用刷卡簡訊（「訊息」觸發）送出同樣的內容。
+
+1. 新增自動化，觸發條件選「通知」，只加會發刷卡通知的銀行和付款 App。它們的其他通知也會傳進來，記帳時略過就好。
+2. 加入動作「取得 URL 內容」：
+   - 方法 `POST`，網址 `https://money.example.com/api/phone-notifications`
+   - 標頭 `Authorization`，值 `Bearer fct_…`
+   - 「要求內文」選 JSON，加三個文字欄位 `app`、`title`、`text`，值選通知的 App、標題、內文（欄位名稱的大小寫沒關係）
+3. 關掉執行前的詢問，並允許在鎖定時執行，不然要按過才會傳。
+
+其他工具可以送 `application/json`：`{"app": "…", "title": "…", "text": "…"}`，標題和內文至少要有一個。
 
 可以先在電腦上試：
 
@@ -96,7 +108,7 @@ Android 手機可以用 MacroDroid 把銀行、信用卡和付款 App 的通知�
 printf '測試銀行\n消費通知\n消費 NT$350' | curl -H 'Authorization: Bearer fct_…' -H 'Content-Type: text/plain' --data-binary @- https://money.example.com/api/phone-notifications
 ```
 
-成功時回 200 和這則通知的 `id`；401 表示權杖不對或不是手機通知用的。兩分鐘內完全相同的通知只留一則並記次數（`times`）。通知只有本人看得到，保留 90 天。手機沒有網路時 MacroDroid 不一定會補傳，漏掉的要自己記。
+成功時回 200 和這則通知的 `id`；401 表示權杖不對或不是手機通知用的。兩分鐘內完全相同的通知只留一則並記次數（`times`）。收到的列在側欄的「手機通知」（手機在「更多」），看得到每一則記成了哪一筆。通知只有本人看得到，保留 90 天。手機沒有網路時不一定會補傳，漏掉的要自己記。
 
 ## 環境變數
 

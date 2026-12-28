@@ -152,22 +152,10 @@ export function mcpCommand(origin: string, token?: string): string {
   return token ? `${add} --header "Authorization: Bearer ${token}"` : add
 }
 
-/** Where a phone sends its notifications on this site (ADR-242). */
-export function phoneUrl(origin: string): string {
-  return `${origin}/api/phone-notifications`
-}
-
 /** The value of the Authorization header a phone's token goes into. */
 export function phoneHeader(token: string): string {
   return `Bearer ${token}`
 }
-
-/**
- * The body MacroDroid sends: the app, the title and the text, a line each.
- * As text/plain: MacroDroid does not escape what it puts in, so a quote or
- * a line break in a notification would break JSON.
- */
-export const phoneBody = '{not_app_name}\n{not_title}\n{notification}'
 
 /** What a line of the MCP page is: a token, or a connection from a site. */
 export function tokenKindText(line: TokenLine): string {

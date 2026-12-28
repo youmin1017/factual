@@ -166,8 +166,7 @@ const pages: Record<
     shown: phoneHeader,
     copied: phoneHeader,
     copyLabel: '複製標頭的值',
-    copiedText:
-      '已複製，貼到 MacroDroid 的 HTTP Request，標頭 Authorization 的值',
+    copiedText: '已複製，貼到手機上，標頭 Authorization 的值',
     lost: '用它的手機就不能再傳通知',
     hints: {
       vim: 'o 新增權杖 · i 改名 · dd 撤銷 · :w 儲存 · ? 快捷鍵',
@@ -1138,7 +1137,7 @@ export function TokenGrid({
           <p className="text-xs text-kraft-ink">
             新的權杖只會顯示這一次，離開這一頁就看不到了
             {purpose === 'phone'
-              ? '；貼到 MacroDroid 的 HTTP Request，標頭 Authorization 的值。'
+              ? '；貼到手機上，標頭 Authorization 的值。'
               : '；連線指令已複製到剪貼簿。'}
           </p>
           {shown.map((l) => (

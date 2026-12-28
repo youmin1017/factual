@@ -129,6 +129,11 @@ export function PhoneMore() {
             icon={<ReceiptTextIcon />}
             label="發票"
           />
+          <RowLink
+            to="/phone-notifications"
+            icon={<SmartphoneIcon />}
+            label="手機通知"
+          />
         </>
       )}
 
@@ -182,7 +187,7 @@ export function PhoneMore() {
         <RowLink
           to="/settings/phone-notifications"
           icon={<SmartphoneIcon />}
-          label="手機通知"
+          label="設定手機通知"
         />
       </div>
 

@@ -275,6 +275,7 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 239 | A waiting transaction is confirmed on its own line, and one the user paid not before its account is named | [splitting](splitting.md) | current |
 | 240 | The connector sets an account's balance, not the difference | [connector](connector.md) | current |
 | 241 | An access token is made for one purpose; a phone's only sends notifications | [connector](connector.md) | current |
-| 242 | A phone's notifications wait on the server until Claude records them | [connector](connector.md) | current |
+| 242 | A phone's notifications wait on the server until Claude records them | [connector](connector.md) | partly superseded by [ADR-243](connector.md) |
+| 243 | A page lists the phone's notifications and what each became | [connector](connector.md) | current |
 
 <!-- index:end -->

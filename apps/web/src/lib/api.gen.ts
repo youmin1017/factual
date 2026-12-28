@@ -1304,7 +1304,7 @@ export interface paths {
     get: operations['listPhoneNotifications']
     put?: never
     /**
-     * Send a notification the phone got (MacroDroid's HTTP Request)
+     * Send a notification the phone got (MacroDroid, Shortcuts)
      * @description Called by the phone, with a token made for it on 設定 → 手機通知
      *     (`Authorization: Bearer fct_…`); a login session or a connector's
      *     token is refused, and the phone's token opens nothing else.
@@ -1313,7 +1313,8 @@ export interface paths {
      *     the rest the text: what MacroDroid pastes into a body is not escaped,
      *     so a quote or a line break in a notification would break JSON. One
      *     line alone is the text. As
-     *     `application/json` for a sender that escapes.
+     *     `application/json` for a sender that escapes, as the Shortcuts app of
+     *     an iPhone does.
      *
      *     The same notification again within two minutes (an app updating it,
      *     a retry) is counted on the first (`times`), not kept twice.
@@ -3712,6 +3713,21 @@ export interface components {
     }
     /** @enum {string} */
     PhoneNotificationStatus: 'waiting' | 'recorded' | 'dismissed'
+    PhoneNotificationTransaction: {
+      /** Format: date */
+      date: string
+      payee: string
+      /**
+       * Format: uuid
+       * @description The account it paid from; the one paid into when it is income.
+       */
+      accountId: string
+      /**
+       * Format: int64
+       * @description The change in that account's balance, in the budget's minor units.
+       */
+      amount: number
+    }
     /** @description A notification as the phone sent it. Its words are the sender's, not the user's. */
     PhoneNotification: {
       /** Format: uuid */
@@ -3734,9 +3750,11 @@ export interface components {
       transactionId: string | null
       /**
        * Format: uuid
-       * @description The budget of that transaction.
+       * @description The budget of that transaction; null when the caller is no longer in it.
        */
       budgetId: string | null
+      /** @description What was recorded; null as budgetId is. */
+      transaction: components['schemas']['PhoneNotificationTransaction'] | null
     }
     PhoneNotifications: {
       items: components['schemas']['PhoneNotification'][]
@@ -3746,11 +3764,17 @@ export interface components {
        */
       waiting: number
     }
+    /**
+     * @description The fields' names are read in any case, with spaces around them left
+     *     out: they are typed by hand on the phone, whose keyboard writes `Text`.
+     */
     PhoneNotificationInput: {
       /** @description The app that showed it. */
       app?: string
       title?: string
       text?: string
+    } & {
+      [key: string]: unknown
     }
     PhoneNotificationReceipt: {
       /** Format: uuid */

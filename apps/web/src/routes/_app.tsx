@@ -224,6 +224,12 @@ function AppLayout() {
                           >
                             發票
                           </NavItem>
+                          <NavItem
+                            to="/phone-notifications"
+                            icon={<SmartphoneIcon />}
+                          >
+                            手機通知
+                          </NavItem>
                         </>
                       ) : (
                         <NavItem to="/setup" icon={<PlusIcon />}>

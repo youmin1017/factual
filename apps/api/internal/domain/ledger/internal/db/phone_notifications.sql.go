@@ -112,9 +112,19 @@ func (q *Queries) ListPhoneNotificationRefs(ctx context.Context, arg ListPhoneNo
 
 const listPhoneNotifications = `-- name: ListPhoneNotifications :many
 select p.id, p.app, p.title, p.text, p.received_at, p.times, p.transaction_id,
-       t.budget_id, (p.dismissed_at is not null)::boolean as dismissed
+       t.budget_id, t.date, coalesce(y.name, '')::text as payee,
+       coalesce(e.account_id, '00000000-0000-0000-0000-000000000000')::uuid as account_id,
+       coalesce(e.amount, 0)::bigint as amount,
+       (p.dismissed_at is not null)::boolean as dismissed
   from phone_notifications p
   left join transactions t on t.id = p.transaction_id
+        and exists (select 1 from budget_members m where m.budget_id = t.budget_id and m.user_id = p.user_id)
+  left join payees y on y.id = t.payee_id
+  left join lateral (select x.account_id, sum(x.amount) as amount
+                       from entries x where x.transaction_id = t.id
+                      group by x.account_id
+                      order by sum(x.amount), x.account_id
+                      limit 1) e on true
  where p.user_id = $1
    and case $2::text
          when 'waiting'   then p.transaction_id is null and p.dismissed_at is null
@@ -146,9 +156,15 @@ type ListPhoneNotificationsRow struct {
 	Times         int32
 	TransactionID uuid.NullUUID
 	BudgetID      uuid.NullUUID
+	Date          pgtype.Date
+	Payee         string
+	AccountID     uuid.UUID
+	Amount        int64
 	Dismissed     bool
 }
 
+// With the transaction each was recorded on, while the user is still in its
+// budget: the account it paid from, or was paid into, and what moved there.
 func (q *Queries) ListPhoneNotifications(ctx context.Context, arg ListPhoneNotificationsParams) ([]ListPhoneNotificationsRow, error) {
 	rows, err := q.db.Query(ctx, listPhoneNotifications,
 		arg.UserID,
@@ -173,6 +189,10 @@ func (q *Queries) ListPhoneNotifications(ctx context.Context, arg ListPhoneNotif
 			&i.Times,
 			&i.TransactionID,
 			&i.BudgetID,
+			&i.Date,
+			&i.Payee,
+			&i.AccountID,
+			&i.Amount,
 			&i.Dismissed,
 		); err != nil {
 			return nil, err
