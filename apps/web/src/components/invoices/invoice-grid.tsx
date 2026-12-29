@@ -1898,6 +1898,9 @@ export function InvoiceGrid({
   )
 }
 
+/** How many items stand under each other in the panel without scrolling. */
+const ITEM_ROWS = 4
+
 /**
  * The cursor's invoice in full (ADR-255): what was bought beside where it is
  * recorded, or would be; what is wrong with the line, once there is anything.
@@ -1940,21 +1943,29 @@ function InvoiceInFull({
       ]}
       onMouseDown={onMouseDown}
     >
-      <div className="mt-1 grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] items-start gap-x-6">
+      <div className="mt-1 grid grid-cols-[minmax(0,38rem)_minmax(22rem,1fr)] items-start gap-x-6">
         {inv.items.length > 0 ? (
-          <ul className="grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-x-6">
+          // As on a receipt: down one column, then down the next.
+          <ul
+            className={cn(
+              'grid grid-flow-col gap-x-10',
+              // One column has room for longer names, its amounts still near.
+              inv.items.length > ITEM_ROWS ? 'grid-cols-2' : 'max-w-96',
+            )}
+            style={{
+              gridTemplateRows: `repeat(${Math.max(ITEM_ROWS, Math.ceil(inv.items.length / 2))}, auto)`,
+            }}
+          >
             {inv.items.map((item, i) => (
-              <li key={i} className="flex min-w-0 justify-between gap-3">
-                <span className="min-w-0 break-words">
-                  {item.name}
-                  {item.quantity !== 1 && (
-                    <span className="text-muted-foreground">
-                      {' '}
-                      ×{item.quantity}
-                    </span>
-                  )}
+              <li
+                key={i}
+                className="grid grid-cols-[minmax(0,1fr)_auto_minmax(3.5rem,auto)] gap-x-2"
+              >
+                <span className="break-words">{item.name}</span>
+                <span className="amount text-muted-foreground">
+                  {item.quantity !== 1 && `×${item.quantity}`}
                 </span>
-                <span className="amount shrink-0 text-muted-foreground">
+                <span className="amount text-right">
                   {itemAmountText(item.amount)}
                 </span>
               </li>
@@ -1963,7 +1974,7 @@ function InvoiceInFull({
         ) : (
           <p className="text-muted-foreground">這張發票沒有品項</p>
         )}
-        <div className="min-w-0 break-words">
+        <div className="min-h-22 min-w-0 border-l border-rule pl-6 break-words">
           {problem && (
             <p role="alert" className="text-destructive">
               {problem}
