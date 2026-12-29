@@ -60,6 +60,7 @@ import {
   invoiceProblem,
   invoiceProblemMessages,
   isShown,
+  itemAmountText,
   itemsNoteOf,
   itemsText,
   patchBrand,
@@ -640,7 +641,9 @@ function OneInvoice({
                   {item.name}
                   {item.quantity !== 1 && ` ×${item.quantity}`}
                 </span>
-                <span className="amount shrink-0">{item.amount}</span>
+                <span className="amount shrink-0">
+                  {itemAmountText(item.amount)}
+                </span>
               </li>
             ))}
           </ul>

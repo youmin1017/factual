@@ -10,6 +10,7 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
 import { Hints } from '#/components/hints'
+import { PreviewPanel } from '#/components/preview-panel'
 import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
@@ -50,8 +51,9 @@ import {
   isBrandGuess,
   isChanged,
   isGuess,
+  issuedText,
+  itemAmountText,
   itemsNoteOf,
-  itemsText,
   mergeSaved,
   parsePeriod,
   patchBrand,
@@ -60,6 +62,7 @@ import {
   payerChanged,
   periodText,
   pickTransaction,
+  recordTexts,
   registerLink,
   savedOn,
   shiftPeriod,
@@ -67,7 +70,6 @@ import {
   shownTransaction,
   showsParts,
   splitChoices,
-  statusText,
   statusTone,
   takeBack,
   takesItemsNote,
@@ -78,6 +80,7 @@ import {
   transactionOptions,
   withCarrierAccount,
 } from '#/lib/invoices'
+import { formatAmount } from '#/lib/money'
 import { movePane, windowDirection } from '#/lib/panes'
 import { useStandardMode } from '#/lib/preferences'
 import { rankCell } from '#/lib/register'
@@ -672,13 +675,13 @@ export function InvoiceGrid({
     const inv = line.base
     switch (col) {
       case 'date':
-        return `${inv.issuedAt.slice(0, 10)} 開立，發票號碼 ${inv.number}`
+        return '日期是發票上的，不能修改'
       case 'items':
-        return itemsText(inv) || '這張發票沒有品項'
+        return inv.items.length > 0
+          ? '品項是發票上的，不能修改'
+          : '這張發票沒有品項'
       case 'amount':
-        return inv.prize > 0
-          ? `中獎 ${inv.prize.toLocaleString('zh-TW')} 元！`
-          : '金額是發票上的，不能修改'
+        return '金額是發票上的，不能修改'
       case 'carrier': {
         const c = inv.carrierId ? ctx.carriers.get(inv.carrierId) : undefined
         if (!c) return '這張發票沒有載具'
@@ -689,7 +692,7 @@ export function InvoiceGrid({
           : `${carrierLabel(c)}：:carrier 帳戶 說它從哪個帳戶付款`
       }
       case 'status':
-        return statusText(line)
+        return '狀態跟著「交易」變'
     }
     if (readOnly) return '你只能檢視這個帳本，不能記錄發票'
     if (!page.matchable) return '只有新台幣的帳本能記發票'
@@ -1523,11 +1526,6 @@ export function InvoiceGrid({
 
   const options = suggestions()
   const problem = current ? problems.get(current.id) : undefined
-  const line =
-    mode === 'command'
-      ? null
-      : (message ??
-        (problem ? { text: problem, tone: 'error' as const } : null))
   const hidden = lines.length - visible.length
 
   const button =
@@ -1839,6 +1837,18 @@ export function InvoiceGrid({
           </ContextMenuTrigger>
           {lineMenu()}
         </ContextMenu>
+        {current && (
+          <InvoiceInFull
+            key={current.id}
+            line={current}
+            ctx={ctx}
+            problem={problem}
+            // Keeps what is typed, or stays in the cell when it cannot.
+            onMouseDown={(e) => {
+              if (!leaveCell()) e.preventDefault()
+            }}
+          />
+        )}
       </div>
 
       <KeyHelp
@@ -1860,41 +1870,117 @@ export function InvoiceGrid({
           />
         ) : saving ? (
           <span className="text-muted-foreground">儲存中…</span>
-        ) : line ? (
+        ) : message ? (
           <span
-            role={line.tone === 'error' ? 'alert' : 'status'}
+            role={message.tone === 'error' ? 'alert' : 'status'}
             className={cn(
               'truncate',
-              line.tone === 'error'
+              message.tone === 'error'
                 ? 'text-destructive'
                 : 'text-muted-foreground',
             )}
           >
-            {line.text}
+            {message.text}
           </span>
         ) : (
           <Hints
             text={
               selection
                 ? `已選 ${selection.to - selection.from + 1} 張 · A 採用 · x 不記錄 · d 拿回 · ? 快捷鍵`
-                : [
-                    current
-                      ? `${current.base.number} ${current.base.sellerName}`
-                      : '',
-                    match
-                      ? `篩選出 ${visible.length} 張（另有 ${hidden} 張）`
-                      : '',
-                    standard
-                      ? '點「交易」選交易 · 點「品牌」改品牌 · 右鍵更多動作 · 改完自動儲存'
-                      : 'A 採用 · Enter 選交易 · x 不記錄 · dd 拿回 · gx 開啟交易 · [ ] 換期 · :w 儲存 · ? 快捷鍵',
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')
+                : standard
+                  ? '點「交易」選交易 · 點「品牌」改品牌 · 右鍵更多動作 · 改完自動儲存'
+                  : 'A 採用 · Enter 選交易 · x 不記錄 · dd 拿回 · gx 開啟交易 · [ ] 換期 · :w 儲存 · ? 快捷鍵'
             }
           />
         )}
       </div>
     </div>
+  )
+}
+
+/**
+ * The cursor's invoice in full (ADR-255): what was bought beside where it is
+ * recorded, or would be; what is wrong with the line, once there is anything.
+ */
+function InvoiceInFull({
+  line,
+  ctx,
+  problem,
+  onMouseDown,
+}: {
+  line: InvoiceLine
+  ctx: InvoiceContext
+  problem: string | undefined
+  onMouseDown: (e: React.MouseEvent) => void
+}) {
+  const inv = line.base
+  const { brand, company } = brandParts(line)
+  const [record, ...details] = recordTexts(line, ctx)
+  return (
+    <PreviewPanel
+      label="發票內容"
+      title={
+        <>
+          {brand || inv.sellerName}
+          <span className="ml-2 text-xs font-normal text-muted-foreground">
+            {[
+              (company || inv.sellerName !== brand) && inv.sellerName,
+              inv.sellerTaxId && `統編 ${inv.sellerTaxId}`,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </span>
+        </>
+      }
+      facts={[
+        issuedText(inv),
+        inv.number,
+        invoiceCellText(line, 'carrier', ctx),
+        inv.prize > 0 && `中獎 ${formatAmount(inv.prize, 0)} 元`,
+      ]}
+      onMouseDown={onMouseDown}
+    >
+      <div className="mt-1 grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] items-start gap-x-6">
+        {inv.items.length > 0 ? (
+          <ul className="grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-x-6">
+            {inv.items.map((item, i) => (
+              <li key={i} className="flex min-w-0 justify-between gap-3">
+                <span className="min-w-0 break-words">
+                  {item.name}
+                  {item.quantity !== 1 && (
+                    <span className="text-muted-foreground">
+                      {' '}
+                      ×{item.quantity}
+                    </span>
+                  )}
+                </span>
+                <span className="amount shrink-0 text-muted-foreground">
+                  {itemAmountText(item.amount)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-muted-foreground">這張發票沒有品項</p>
+        )}
+        <div className="min-w-0 break-words">
+          {problem && (
+            <p role="alert" className="text-destructive">
+              {problem}
+            </p>
+          )}
+          <p className={toneClass[statusTone(line)]}>{record}</p>
+          {details.map((d) => (
+            <p
+              key={d}
+              className="text-xs leading-relaxed text-muted-foreground"
+            >
+              {d}
+            </p>
+          ))}
+        </div>
+      </div>
+    </PreviewPanel>
   )
 }
 
@@ -1995,7 +2081,7 @@ function InvoiceRow({
                 key={c}
                 data-col={col}
                 className={cn(cell, 'font-mono text-xs')}
-                title={`${inv.number} · ${inv.issuedAt.slice(0, 16).replace('T', ' ')}`}
+                title={`${inv.number} · ${issuedText(inv)}`}
               >
                 {text(c)}
               </span>

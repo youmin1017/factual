@@ -21,6 +21,8 @@ import {
   isBrandGuess,
   isChanged,
   isShown,
+  issuedText,
+  itemAmountText,
   mergeSaved,
   parsePeriod,
   patchBrand,
@@ -29,6 +31,7 @@ import {
   payerChanged,
   periodText,
   pickTransaction,
+  recordTexts,
   registerLink,
   shiftPeriod,
   sourceText,
@@ -238,6 +241,51 @@ assert.deepEqual(
 )
 assert.equal(cell(unrecorded, 'items'), '牛奶 ×2、麵包')
 assert.equal(cell(unrecorded, 'amount'), '1,280')
+assert.equal(issuedText(unrecorded.base), '11/05 18:00', 'in Taiwan')
+assert.equal(itemAmountText(1200), '1,200')
+assert.equal(itemAmountText(-12.5), '-12.5')
+
+// The panel under the list: where it is recorded or would be (ADR-255).
+assert.deepEqual(recordTexts(unrecorded, ctx), [
+  '沒有相符的交易',
+  '採用建議會新增：大大 · 玉山卡 · 飲食',
+])
+assert.deepEqual(recordTexts(suggested, ctx), [
+  '有相符交易：11/05 大大超市 · 玉山卡',
+  '這筆付了 80',
+])
+assert.deepEqual(recordTexts({ ...unrecorded, on: NEW }, ctx), [
+  '新增交易：大大 · 玉山卡 · 飲食',
+  '備註：用品項',
+])
+assert.deepEqual(
+  recordTexts(
+    invoiceLines([
+      invoice({
+        status: 'recorded',
+        amount: 80,
+        transaction: {
+          ...tx('tx-9', '2026-11-04', '大大超市'),
+          categoryId: food,
+          note: ' 早餐 ',
+          numbers: ['AB00000001', 'AB00000002'],
+        },
+      }),
+    ])[0],
+    ctx,
+  ),
+  [
+    '記在 11/04 大大超市 · 玉山卡',
+    '類別：飲食',
+    '同一筆還有 AB00000002',
+    '備註：早餐',
+  ],
+)
+assert.deepEqual(recordTexts({ ...recorded, on: null }, ctx), [
+  '從交易拿掉號碼，交易留著',
+])
+assert.deepEqual(recordTexts(dismissed, ctx), ['不記錄'])
+assert.deepEqual(recordTexts(elsewhere, ctx), ['記在公司帳'])
 assert.equal(cell(unrecorded, 'carrier'), '手機條碼')
 assert.equal(cell(suggested, 'transaction'), '11/05 大大超市 · 玉山卡')
 assert.equal(cell(unrecorded, 'account'), '玉山卡')

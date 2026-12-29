@@ -417,6 +417,30 @@ export function itemsText(inv: Invoice): string {
     .join('、')
 }
 
+/** An item's amount, which may be a fraction of a dollar or negative (a discount). */
+export function itemAmountText(amount: number): string {
+  return Number.isInteger(amount) ? formatAmount(amount, 0) : String(amount)
+}
+
+const issuedFormat = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Taipei',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+})
+
+/** When it was issued, in Taiwan as its day is: 11/05 18:00. */
+export function issuedText(inv: Invoice): string {
+  const parts = new Map(
+    issuedFormat
+      .formatToParts(new Date(inv.issuedAt))
+      .map((p) => [p.type, p.value]),
+  )
+  return `${parts.get('month')}/${parts.get('day')} ${parts.get('hour')}:${parts.get('minute')}`
+}
+
 export interface InvoiceContext extends Context {
   carriers: Map<string, InvoiceCarrier>
 }
@@ -1053,16 +1077,83 @@ export function sourceText(
   return [text, tone]
 }
 
+/**
+ * Where the invoice is recorded or would be, for the panel under the list
+ * (ADR-255): the main thing first, then what the cells have no room for.
+ */
+export function recordTexts(
+  line: InvoiceLine,
+  ctx: InvoiceContext,
+): Array<string> {
+  const inv = line.base
+  if (line.on === NEW) return [choiceText(line, ctx), ...noteText(line, null)]
+  if (line.on !== null) {
+    const t = transactionOf(line, line.on)
+    if (!t) return [choiceText(line, ctx)]
+    const saved = line.on === savedOn(inv)
+    return [
+      saved && !payerChanged(line)
+        ? `記在 ${describeTransaction(t, ctx)}`
+        : choiceText(line, ctx),
+      ...transactionTexts(t, inv, ctx),
+      ...noteText(line, t),
+    ]
+  }
+  if (line.dismissed) return ['不記錄']
+  if (savedOn(inv) !== null) return ['從交易拿掉號碼，交易留著']
+  if (inv.status === 'elsewhere') return [`記在${inv.elsewhere ?? '其他帳本'}`]
+  const t = transactionOf(line, inv.suggestion)
+  if (!t) return ['沒有相符的交易', `採用建議會新增：${newParts(line, ctx)}`]
+  return [
+    `有相符交易：${describeTransaction(t, ctx)}`,
+    ...(inv.together.length > 0
+      ? [`和 ${inv.together.join('、')} 合計相符`]
+      : []),
+    ...transactionTexts(t, inv, ctx),
+    ...noteText(line, t),
+  ]
+}
+
+/** A transaction's category, and what else it says beside this invoice. */
+function transactionTexts(
+  t: InvoiceTransaction,
+  inv: Invoice,
+  ctx: InvoiceContext,
+): Array<string> {
+  const category = ctx.categories.get(t.categoryId ?? '')?.path
+  const others = t.numbers.filter((n) => n !== inv.number)
+  return [
+    ...(category ? [`類別：${category}`] : []),
+    ...(t.paid !== inv.amount
+      ? [`這筆付了 ${formatAmount(t.paid, ctx.minorUnits)}`]
+      : []),
+    ...(others.length > 0 ? [`同一筆還有 ${others.join('、')}`] : []),
+  ]
+}
+
+/** The transaction's note, or that the items replace it (ADR-218). */
+function noteText(
+  line: InvoiceLine,
+  t: InvoiceTransaction | null,
+): Array<string> {
+  if (takesItemsNote(line) && itemsNoteOf(line)) return ['備註：用品項']
+  return t?.note.trim() ? [`備註：${t.note.trim()}`] : []
+}
+
+/** A new transaction from the line: 大大 · 玉山卡 · 飲食. */
+function newParts(line: InvoiceLine, ctx: InvoiceContext): string {
+  const parts = [line.brand || '（沒有品牌）']
+  if (line.split) parts.push(`和${line.split.name}`)
+  parts.push(ctx.accounts.get(line.accountId ?? '')?.name ?? '（選帳戶）')
+  const category = ctx.categories.get(line.categoryId ?? '')?.path
+  if (category) parts.push(category)
+  return parts.join(' · ')
+}
+
 /** What a line's choice does, in a sentence (the phone's 採用建議). */
 export function choiceText(line: InvoiceLine, ctx: InvoiceContext): string {
-  if (line.on === NEW) {
-    const parts = [line.brand || '（沒有品牌）']
-    if (line.split) parts.push(`和${line.split.name}`)
-    parts.push(ctx.accounts.get(line.accountId ?? '')?.name ?? '（選帳戶）')
-    const category = ctx.categories.get(line.categoryId ?? '')?.path
-    if (category) parts.push(category)
-    return `${line.split ? '新增分帳' : '新增交易'}：${parts.join(' · ')}`
-  }
+  if (line.on === NEW)
+    return `${line.split ? '新增分帳' : '新增交易'}：${newParts(line, ctx)}`
   const t = transactionOf(line, line.on)
   if (t) {
     const payer = confirmsPayment(line)

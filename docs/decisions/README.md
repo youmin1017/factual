@@ -288,5 +288,6 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 252 | Cards sharing a limit are listed together | [ledger](ledger.md) | current |
 | 253 | The notification under the cursor is read in full below the list | [connector](connector.md) | current |
 | 254 | Vim mode can be used with the mouse alone | [editor](editor.md) | current |
+| 255 | The invoice under the cursor is read in full below the list | [invoices](invoices.md) | current |
 
 <!-- index:end -->

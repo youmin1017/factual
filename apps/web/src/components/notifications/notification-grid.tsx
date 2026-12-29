@@ -4,6 +4,7 @@ import { ArrowUpRightIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
 import { Hints } from '#/components/hints'
+import { PreviewPanel } from '#/components/preview-panel'
 import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
@@ -1153,35 +1154,21 @@ function LineView({
   )
 }
 
-/**
- * The cursor's notification as the phone showed it, line breaks and all: the
- * foot of the list's own frame, always as high, so nothing moves with the
- * cursor and a long one scrolls. Its text can be selected with the mouse.
- */
+/** The cursor's notification as the phone showed it, line breaks and all. */
 function FullText({ line }: { line: NotificationLine }) {
   const n = line.base
   return (
-    <section
-      // Each notification from its beginning.
+    <PreviewPanel
       key={line.id}
-      aria-label="通知全文"
-      className="h-34 shrink-0 cursor-text overflow-y-auto border-t border-rule bg-card px-4 py-2 text-sm leading-relaxed"
+      label="通知全文"
+      title={n.title || n.app}
+      facts={[
+        n.title && n.app,
+        receivedText(n.receivedAt),
+        n.times > 1 && `收到 ${n.times} 次`,
+      ]}
     >
-      <div className="flex items-baseline justify-between gap-x-6">
-        <span className="min-w-0 font-medium break-words">
-          {n.title || n.app}
-        </span>
-        <span className="shrink-0 text-xs text-muted-foreground">
-          {[
-            n.title && n.app,
-            receivedText(n.receivedAt),
-            n.times > 1 && `收到 ${n.times} 次`,
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-        </span>
-      </div>
       <p className="mt-1 break-words whitespace-pre-wrap">{n.text}</p>
-    </section>
+    </PreviewPanel>
   )
 }

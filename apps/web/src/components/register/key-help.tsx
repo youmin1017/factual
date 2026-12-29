@@ -1153,7 +1153,7 @@ export const invoiceKeys: Array<KeyGroup> = [
   {
     title: '移動',
     entries: [
-      ['j k', '下一張、上一張'],
+      ['j k', '下一張、上一張；游標那張的品項和記錄在清單下方'],
       ['h l', '左右一欄'],
       ['gg G', '第一張、最後一張'],
       ['Ctrl-d Ctrl-u', '往下、往上半頁（Ctrl-f Ctrl-b 一頁）'],
@@ -1387,6 +1387,7 @@ export const reportStandard: Array<Entry> = [
 
 /** What the 發票 page adds in standard mode. */
 export const invoiceStandard: Array<Entry> = [
+  ['點一張', '品項明細和記到哪筆在清單下方，文字可以選取'],
   ['點「交易」', '從候選交易、新增交易、不記錄裡選；金額不同的交易排在最後'],
   ['點「品牌」', '打店家的品牌，這家公司以後的發票都用它'],
   [
