@@ -6,9 +6,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	openapi_types "github.com/oapi-codegen/runtime/types"
 
 	"factual/apps/api/internal/api"
 )
@@ -269,6 +271,132 @@ func TestMCPSetBalance(t *testing.T) {
 	}
 	if b := balanceOf(t, admin, f.budget, f.loan.Id); b != -600000 {
 		t.Fatalf("the refused loan's balance = %d", b)
+	}
+}
+
+// One payment to the bank for several of its cards is one transaction with
+// a part per card (ADR-249): each statement counts its part, autopay asks
+// only for the rest, and the parts can be given anew.
+func TestMCPPaysSeveralCards(t *testing.T) {
+	hs := newHarness(t)
+	srv := newTestServer(t, hs)
+	admin := hs.browser().mustLogin(adminName, adminPassword)
+	f := newLedgerFixture(t, admin)
+	_, token := newToken(t, admin, "Claude", true)
+	s, err := connect(t, srv, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	setClock := func(d openapi_types.Date) { hs.ledger.SetClock(func() time.Time { return d.Time }) }
+	defer hs.ledger.SetClock(func() time.Time { return testToday })
+	closeAndPost := func() int {
+		t.Helper()
+		if _, err := hs.ledger.CloseStatements(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		n, err := hs.ledger.PostAllDue(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	latest := func(card string) api.Statement {
+		t.Helper()
+		var out api.CardStatements
+		call(t, s, "list_statements", map[string]any{"account": card}, &out)
+		return out.Statements[0]
+	}
+
+	second := createAccount(t, admin, f.budget, accountInput("玉山二卡", api.NewAccountKindCreditCard, true, 0))
+	for _, name := range []string{f.card.Name, second.Name} {
+		call(t, s, "update_account", map[string]any{"account": name, "card": map[string]any{
+			"statementDay": 5, "dueDay": 25, "autopayFrom": "台新",
+		}}, &struct{}{})
+	}
+	call(t, s, "add_transactions", map[string]any{"transactions": []map[string]any{
+		{"account": "玉山卡", "date": "2026-11-10", "amount": -5000, "payee": "家樂福", "category": "飲食"},
+		{"account": "玉山二卡", "date": "2026-11-10", "amount": -3000, "payee": "全聯", "category": "飲食"},
+	}}, &struct{}{})
+	setClock(date(2026, 12, 6))
+	closeAndPost()
+	if a, b := latest("玉山卡"), latest("玉山二卡"); a.Remaining != 5000 || b.Remaining != 3000 {
+		t.Fatalf("asked %d and %d", a.Remaining, b.Remaining)
+	}
+
+	// Paid at once, short on the second card, with the bank's fee.
+	var added struct {
+		Transactions []transactionOut `json:"transactions"`
+	}
+	payment := map[string]any{"account": "台新", "date": "2026-12-10", "amount": -7015, "cleared": true, "splits": []map[string]any{
+		{"transferTo": "玉山卡", "amount": -5000}, {"transferTo": "玉山二卡", "amount": -2000},
+		{"category": "飲食", "amount": -15, "memo": "手續費"},
+	}}
+	call(t, s, "add_transactions", map[string]any{"transactions": []any{payment}}, &added)
+	entries := added.Transactions[0].Entries
+	if len(entries) != 5 || entries[1].Account != "玉山卡" || entries[1].Amount != 5000 || entries[1].Category != "" ||
+		entries[0].Cleared != "cleared" || entries[1].Cleared != "uncleared" || entries[4].Category != "飲食" || entries[4].Memo != "手續費" {
+		t.Fatalf("entries = %+v", entries)
+	}
+	if a, b := latest("玉山卡"), latest("玉山二卡"); a.State != api.Paid || b.State != api.Partial || b.Remaining != 1000 {
+		t.Fatalf("after paying: %+v, %+v", a, b)
+	}
+
+	// What cannot be recorded or changed, and changes nothing.
+	id := added.Transactions[0].ID.String()
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+		want string
+	}{
+		{"add_transactions", map[string]any{"account": "台新", "amount": -100, "transferTo": "玉山卡", "splits": []map[string]any{{"transferTo": "玉山二卡", "amount": -100}}}, "on each part"},
+		{"add_transactions", map[string]any{"account": "台新", "amount": -100, "splits": []map[string]any{{"transferTo": "台新", "amount": -100}}}, "another account"},
+		{"add_transactions", map[string]any{"account": "台新", "amount": -100, "splits": []map[string]any{{"transferTo": "玉山卡", "amount": -60}, {"amount": -40}}}, "part 2"},
+		{"add_transactions", map[string]any{"account": "台新", "amount": -100, "splits": []map[string]any{{"transferTo": "車貸", "amount": -100}}}, "needs a category"},
+		{"add_transactions", map[string]any{"account": "台新", "amount": -100, "splits": []map[string]any{{"category": "餘額調整", "amount": -100}}}, "set_balance"},
+		{"update_transaction", map[string]any{"id": id, "splits": []map[string]any{{"transferTo": "玉山卡", "amount": -7015}}}, "(account)"},
+		{"update_transaction", map[string]any{"id": id, "account": "車貸", "splits": []map[string]any{{"transferTo": "玉山卡", "amount": -7015}}}, "not on that account"},
+		{"update_transaction", map[string]any{"id": id, "account": "台新", "splits": []map[string]any{{"transferTo": "玉山卡", "amount": -8000}}}, "splits come to"},
+		{"update_transaction", map[string]any{"id": id, "account": "台新", "category": "飲食", "splits": []map[string]any{{"transferTo": "玉山卡", "amount": -7015}}}, "leave out category"},
+		{"update_transaction", map[string]any{"id": id, "account": "台新", "amount": -8000}, "give them in splits"},
+	} {
+		args := tc.args
+		if tc.tool == "add_transactions" {
+			args = map[string]any{"transactions": []any{tc.args}}
+		}
+		if text, isErr := callText(t, s, tc.tool, args); !isErr || !strings.Contains(text, tc.want) {
+			t.Errorf("%s %v: %q", tc.tool, tc.args, text)
+		}
+	}
+	if b := latest("玉山二卡"); b.Remaining != 1000 {
+		t.Fatalf("a refused call changed the payment: %+v", b)
+	}
+
+	// The parts anew: 500 more for the second card and no fee. The bank's
+	// side stays cleared.
+	var updated struct {
+		Transaction transactionOut `json:"transaction"`
+	}
+	call(t, s, "update_transaction", map[string]any{"id": id, "account": "台新", "amount": -7500, "splits": []map[string]any{
+		{"transferTo": "玉山卡", "amount": -5000}, {"transferTo": "玉山二卡", "amount": -2500},
+	}}, &updated)
+	if e := updated.Transaction.Entries; len(e) != 4 || e[2].Cleared != "cleared" || e[3].Cleared != "uncleared" || e[3].Amount != 2500 {
+		t.Fatalf("updated = %+v", updated)
+	}
+	if b := latest("玉山二卡"); b.Remaining != 500 {
+		t.Fatalf("after the change: %+v", b)
+	}
+
+	// The due date: autopay takes only what is left, on the second card.
+	setClock(date(2026, 12, 26))
+	if n := closeAndPost(); n != 1 {
+		t.Fatalf("autopay posted %d", n)
+	}
+	if b := latest("玉山二卡"); b.State != api.Paid || b.Paid != 3000 {
+		t.Fatalf("after autopay: %+v", b)
+	}
+	if b := balanceOf(t, admin, f.budget, f.bank.Id); b != 50000-8000 {
+		t.Fatalf("bank balance = %d", b)
 	}
 }
 

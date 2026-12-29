@@ -3,10 +3,11 @@ select s.id, s.source, s.rrule, s.start_date, s.holiday_shift, s.payee_id, p.nam
        s.note, s.amount_is_estimate, s.next_occurrence, (s.paused_at is not null)::boolean as paused,
        s.budget_mode, s.created_by, s.created_at, s.card_id, s.loan_account_id,
        l.pay_from_account_id as loan_pay_from, s.installment_of, s.installment_total,
-       s.installment_count, s.installment_rate
+       s.installment_count, s.installment_rate, coalesce(ca.sort_order, 0)::integer as card_order
   from schedules s
   left join payees p on p.id = s.payee_id
   left join loans l on l.account_id = s.loan_account_id
+  left join accounts ca on ca.id = s.card_id
  where s.budget_id = $1
  order by s.created_at, s.id;
 
@@ -83,11 +84,13 @@ select schedule_id::uuid as schedule_id, occurrence_date::date as occurrence_dat
 
 -- name: ListDueSchedules :many
 -- Schedules that may have an occurrence to post: next occurrence up to the
--- date given (today plus the longest shift back to a working day).
+-- date given (today plus the longest shift back to a working day). Cards in
+-- the order of the accounts, so that the first of a group posts for all.
 select s.id, s.budget_id
   from schedules s
+  left join accounts ca on ca.id = s.card_id
  where s.next_occurrence <= $1 and s.paused_at is null
- order by s.next_occurrence;
+ order by s.next_occurrence, ca.sort_order, s.id;
 
 -- name: LockSchedule :one
 select s.id, s.budget_id, s.rrule, s.start_date, s.holiday_shift, s.payee_id, s.note,
@@ -96,6 +99,22 @@ select s.id, s.budget_id, s.rrule, s.start_date, s.holiday_shift, s.payee_id, s.
   from schedules s
  where s.id = $1
    for update;
+
+-- name: LockAutopayGroup :many
+-- The autopay schedules paid together with this one (ADR-251), itself among
+-- them: of the cards sharing its limit group and autopay account; none for
+-- any other schedule. Locked in one order, before anything else is, so two
+-- cards of a group posting at once wait for each other.
+select s.id, s.budget_id, s.card_id, s.rrule, s.start_date, s.holiday_shift, s.next_occurrence,
+       (s.paused_at is not null)::boolean as paused, a.sort_order
+  from schedules own
+  join credit_cards mine on mine.account_id = own.card_id
+  join credit_cards c on c.limit_group_id = mine.limit_group_id and c.autopay_account_id = mine.autopay_account_id
+  join accounts a on a.id = c.account_id
+  join schedules s on s.card_id = c.account_id
+ where own.id = $1
+ order by s.id
+   for update of s;
 
 -- name: ScheduleEntriesOf :many
 select account_id, category_id, amount, memo from schedule_entries where schedule_id = $1 order by amount, id;

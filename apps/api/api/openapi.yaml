@@ -2082,6 +2082,9 @@ paths:
       tags:
         - ledger
       summary: Skip one occurrence (:skip)
+      description: |
+        A card's autopay paid together with other cards' (ADR-251) is skipped
+        for that card alone, or with `together` for all of them.
       x-auth: authenticated
       x-budget: write
       requestBody:
@@ -2089,7 +2092,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/OccurrenceRef'
+              $ref: '#/components/schemas/OccurrenceSkip'
       responses:
         '204':
           description: Skipped
@@ -2116,6 +2119,12 @@ paths:
       summary: Bring a skipped occurrence back (:unskip)
       x-auth: authenticated
       x-budget: write
+      parameters:
+        - name: together
+          in: query
+          description: The whole payment, every card in it (ADR-251).
+          schema:
+            type: boolean
       responses:
         '204':
           description: Brought back
@@ -6531,7 +6540,20 @@ components:
             $ref: '#/components/schemas/OccurrenceEntry'
           description: |
             Every entry the occurrence posts, when it is more than one line
-            (a loan payment, principal and interest, ADR-097).
+            (a loan payment, principal and interest, ADR-097; one autopay
+            payment for several cards of a limit group, ADR-251, whose
+            transferAccountId is the first of them and amount the sum).
+    OccurrenceSkip:
+      type: object
+      required:
+        - occurrence
+      properties:
+        occurrence:
+          type: string
+          format: date
+        together:
+          type: boolean
+          description: Skip the whole payment listUpcoming shows, every card in it.
     OccurrenceRef:
       type: object
       required:

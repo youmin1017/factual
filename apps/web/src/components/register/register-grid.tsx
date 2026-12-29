@@ -34,8 +34,10 @@ import { api } from '#/lib/api'
 import { errorCodeMessage } from '#/lib/apiError'
 import {
   billingText,
+  cardsPaid,
   deferPlan,
   isCardPayment,
+  paidFrom,
   paymentDue,
   paymentRow,
 } from '#/lib/card'
@@ -2365,19 +2367,18 @@ export function RegisterGrid({
     try {
       let done = 0
       for (const o of occurrences) {
-        const path = {
-          params: { path: { budgetId, scheduleId: o.scheduleId } },
-          body: { occurrence: o.occurrence },
-        }
+        const params = { path: { budgetId, scheduleId: o.scheduleId } }
+        const body = { occurrence: o.occurrence }
         const { error } =
           action === 'post'
             ? await api.POST(
                 '/budgets/{budgetId}/schedules/{scheduleId}/post',
-                path,
+                { params, body },
               )
             : await api.POST(
                 '/budgets/{budgetId}/schedules/{scheduleId}/skips',
-                path,
+                // The row may pay several cards (ADR-251): all of it.
+                { params, body: { ...body, together: true } },
               )
         if (error) {
           await refresh()
@@ -4216,7 +4217,11 @@ function RowView({
   const estimate = (planned && row.planned?.estimate) || waits === 'estimate'
   const money = (value: number) =>
     `${estimate ? '~' : ''}${formatAmount(value, ctx.minorUnits)}`
-  const transfer = row.transferTo ? ctx.accounts.get(row.transferTo) : undefined
+  // One payment for several cards (ADR-249) reads as a payment for one does:
+  // on the account the cards it paid, on a card the account it came from.
+  const cards = cardsPaid(row, ctx)
+  const from = row.transferTo ?? paidFrom(row, ctx)
+  const transfer = (from ? ctx.accounts.get(from)?.name : undefined) ?? cards
   const mode = categoryMode(row, ctx)
   const category = row.splits
     ? row.splits
@@ -4307,17 +4312,17 @@ function RowView({
             data-col={col}
             className={cell}
             title={
-              transfer && row.payee && row.payee !== transfer.name
-                ? `${transfer.name}・${row.payee}`
-                : row.payee || undefined
+              transfer && row.payee && row.payee !== transfer
+                ? `${transfer}・${row.payee}`
+                : row.payee || cards || undefined
             }
           >
             {transfer ? (
               <span className="flex min-w-0 items-center gap-1.5">
                 <ArrowRightLeftIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="truncate">{transfer.name}</span>
+                <span className="truncate">{transfer}</span>
                 {/* Who paid back in a group (ADR-162). */}
-                {row.payee && row.payee !== transfer.name && (
+                {row.payee && row.payee !== transfer && (
                   // The account keeps its room; this gives way first.
                   <span className="min-w-0 shrink-[999] truncate text-muted-foreground">
                     ・{row.payee}
@@ -4383,7 +4388,9 @@ function RowView({
             title={
               history
                 ? `${category ?? ''}：在期初餘額之前，已含在期初餘額裡，不從預算扣`
-                : row.splits || categoryShown !== category
+                : row.splits ||
+                    row.locked === 'foreign' ||
+                    categoryShown !== category
                   ? category
                   : undefined
             }
@@ -4392,7 +4399,9 @@ function RowView({
               <SplitIcon className="mr-1.5 size-3.5 shrink-0 text-kraft-ink" />
             )}
             <span className="truncate">
-              {categoryShown ??
+              {(cards || (from && row.locked === 'foreign')
+                ? '繳卡費'
+                : categoryShown) ??
                 (row.locked === 'opening'
                   ? '期初餘額'
                   : isCardPayment(row, ctx)

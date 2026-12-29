@@ -1431,7 +1431,11 @@ export interface paths {
     }
     get?: never
     put?: never
-    /** Skip one occurrence (:skip) */
+    /**
+     * Skip one occurrence (:skip)
+     * @description A card's autopay paid together with other cards' (ADR-251) is skipped
+     *     for that card alone, or with `together` for all of them.
+     */
     post: operations['skipOccurrence']
     delete?: never
     options?: never
@@ -3980,9 +3984,17 @@ export interface components {
       estimate: boolean
       /**
        * @description Every entry the occurrence posts, when it is more than one line
-       *     (a loan payment, principal and interest, ADR-097).
+       *     (a loan payment, principal and interest, ADR-097; one autopay
+       *     payment for several cards of a limit group, ADR-251, whose
+       *     transferAccountId is the first of them and amount the sum).
        */
       entries?: components['schemas']['OccurrenceEntry'][]
+    }
+    OccurrenceSkip: {
+      /** Format: date */
+      occurrence: string
+      /** @description Skip the whole payment listUpcoming shows, every card in it. */
+      together?: boolean
     }
     OccurrenceRef: {
       /** Format: date */
@@ -6871,7 +6883,7 @@ export interface operations {
     }
     requestBody: {
       content: {
-        'application/json': components['schemas']['OccurrenceRef']
+        'application/json': components['schemas']['OccurrenceSkip']
       }
     }
     responses: {
@@ -6889,7 +6901,10 @@ export interface operations {
   }
   unskipOccurrence: {
     parameters: {
-      query?: never
+      query?: {
+        /** @description The whole payment, every card in it (ADR-251). */
+        together?: boolean
+      }
       header?: never
       path: {
         budgetId: components['parameters']['BudgetId']

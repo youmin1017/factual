@@ -2,7 +2,7 @@
  * A credit card's register and its statements (ADR-088): which statement a
  * row is billed in, and what `:defer` moves. Pure, tested with plain node.
  */
-import { formatDate, newRow } from './register.ts'
+import { foreignAccount, formatDate, newRow } from './register.ts'
 import type { Schemas } from './api'
 import type { Context, Row } from './register.ts'
 
@@ -70,14 +70,63 @@ export function deferPlan(
  * Whether a row is a card payment, 繳卡費: a transfer into a credit card,
  * seen from the account it is paid from or from the card (money coming in
  * from an account that is not a card); a new one with no amount yet too.
+ * So is one payment for several cards (ADR-249), a split whose lines are
+ * all transfers into cards, on either side.
  */
 export function isCardPayment(row: Row, ctx: Context): boolean {
-  if (!row.transferTo || row.splits) return false
-  const self = ctx.accounts.get(row.accountId)
-  const other = ctx.accounts.get(row.transferTo)
-  if (other?.creditCard && !self?.creditCard) return row.amount <= 0
-  if (self?.creditCard && !other?.creditCard) return row.amount >= 0
+  const card = (id: string | null) =>
+    Boolean(id && ctx.accounts.get(id)?.creditCard)
+  const mine = card(row.accountId)
+  if (row.splits) {
+    return (
+      !mine &&
+      row.amount <= 0 &&
+      row.splits.length > 0 &&
+      row.splits.every((l) => card(l.transferTo))
+    )
+  }
+  if (row.locked === 'foreign') return paidFrom(row, ctx) !== null
+  if (!row.transferTo) return false
+  if (card(row.transferTo) && !mine) return row.amount <= 0
+  if (mine && !card(row.transferTo)) return row.amount >= 0
   return false
+}
+
+/**
+ * On a card's register, the account a payment for several cards came from
+ * (its row is split there, ADR-249); null when the row is no such payment.
+ */
+export function paidFrom(row: Row, ctx: Context): string | null {
+  if (row.locked !== 'foreign' || row.amount <= 0) return null
+  if (!ctx.accounts.get(row.accountId)?.creditCard) return null
+  const from = foreignAccount(row)
+  if (!from || from === row.accountId) return null
+  const account = ctx.accounts.get(from)
+  if (!account || account.creditCard) return null
+  const mine = row.base?.entries.filter((e) => e.accountId === row.accountId)
+  return mine?.every((e) => e.categoryId === null) ? from : null
+}
+
+/**
+ * The names of the cards an occurrence pays, when it is one autopay payment
+ * for the cards of a limit group (ADR-251); none for any other occurrence.
+ */
+export function cardsPaidBy(
+  o: Pick<Schemas['Occurrence'], 'accountId' | 'entries'>,
+  ctx: Context,
+): Array<string> {
+  const others = (o.entries ?? [])
+    .filter((e) => e.accountId !== o.accountId)
+    .map((e) => ctx.accounts.get(e.accountId))
+  return others.every((a) => a?.creditCard) ? others.map((a) => a!.name) : []
+}
+
+/** The names of the cards a split pays, 台新、玉山; null for another split. */
+export function cardsPaid(row: Row, ctx: Context): string | null {
+  if (!row.splits || !isCardPayment(row, ctx)) return null
+  return row.splits
+    .map((l) => ctx.accounts.get(l.transferTo ?? '')?.name ?? '')
+    .join('、')
 }
 
 /** What a card's latest bill still asks, and the day it closed; 0 when paid. */

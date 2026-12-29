@@ -54,6 +54,7 @@ import {
   schedulesQuery,
   upcomingQuery,
 } from '#/lib/budget'
+import { cardsPaidBy } from '#/lib/card'
 import { amountInputValue, formatAmount } from '#/lib/money'
 import {
   asKind,
@@ -139,6 +140,14 @@ function nameOf(
   )
 }
 
+/** An occurrence's name: with every card one autopay payment pays (ADR-251). */
+function occurrenceName(o: Upcoming, ctx: Context): string {
+  const cards = cardsPaidBy(o, ctx)
+  return cards.length > 1
+    ? `繳卡費 ${cards.join('、')}`
+    : nameOf({ ...o, transferTo: o.transferAccountId }, ctx)
+}
+
 /**
  * Schedules on the phone (ADR-084, ADR-234): first what is due in the next
  * thirty days, to post now or leave out, then every schedule with its rule.
@@ -192,6 +201,8 @@ export function PhoneSchedules({ budget }: { budget: Budget }) {
   async function act(o: Upcoming, what: 'post' | 'skip' | 'unskip') {
     const params = { path: { budgetId: budget.id, scheduleId: o.scheduleId } }
     const body = { occurrence: o.occurrence }
+    // One payment for several cards is left out, or back, whole (ADR-251).
+    const together = true
     setBusy(true)
     try {
       const { error } =
@@ -203,11 +214,16 @@ export function PhoneSchedules({ budget }: { budget: Budget }) {
           : what === 'skip'
             ? await api.POST(
                 '/budgets/{budgetId}/schedules/{scheduleId}/skips',
-                { params, body },
+                { params, body: { ...body, together } },
               )
             : await api.DELETE(
                 '/budgets/{budgetId}/schedules/{scheduleId}/skips/{occurrence}',
-                { params: { path: { ...params.path, ...body } } },
+                {
+                  params: {
+                    path: { ...params.path, ...body },
+                    query: { together },
+                  },
+                },
               )
       if (error) return say(problemText(error, problemMessages), 'error')
       await ledgerChanged(queryClient, budget.id)
@@ -283,10 +299,7 @@ export function PhoneSchedules({ budget }: { budget: Budget }) {
                     >
                       <span className="min-w-0 flex-1">
                         <span className="block truncate">
-                          {nameOf(
-                            { ...o, transferTo: o.transferAccountId },
-                            ctx,
-                          )}
+                          {occurrenceName(o, ctx)}
                         </span>
                         <span className="block truncate text-xs text-muted-foreground">
                           {dayLabel(o.date, today)}，
@@ -349,11 +362,7 @@ export function PhoneSchedules({ budget }: { budget: Budget }) {
             onOpenChange={(o) => {
               if (!o) setDue(null)
             }}
-            title={
-              due
-                ? nameOf({ ...due, transferTo: due.transferAccountId }, ctx)
-                : ''
-            }
+            title={due ? occurrenceName(due, ctx) : ''}
             description={due ? dayLabel(due.date, today) : undefined}
             items={
               due

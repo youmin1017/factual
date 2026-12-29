@@ -22,10 +22,13 @@ import (
 	"factual/apps/api/internal/domain/ledger"
 )
 
+// splitIn is a line of the register's split window: in a category, or a
+// transfer of that part to another account (ADR-249).
 type splitIn struct {
-	Category string `json:"category" jsonschema:"the category's path (飲食/外食) or name"`
-	Amount   int64  `json:"amount" jsonschema:"this part, in minor units, signed as amount is"`
-	Memo     string `json:"memo,omitempty" jsonschema:"a note for this part"`
+	Category   string `json:"category,omitempty" jsonschema:"the category's path (飲食/外食) or name; left out for a transfer between two on-budget accounts, e.g. a card's payment"`
+	TransferTo string `json:"transferTo,omitempty" jsonschema:"when this part went to another account: its id or name, e.g. the credit card this part paid"`
+	Amount     int64  `json:"amount" jsonschema:"this part, in minor units, signed as the transaction's amount is (its account's side)"`
+	Memo       string `json:"memo,omitempty" jsonschema:"a note for this part"`
 }
 
 type newTransactionIn struct {
@@ -35,9 +38,9 @@ type newTransactionIn struct {
 	Payee      string    `json:"payee,omitempty" jsonschema:"whom the money went to or came from (made if new); left out for a transfer"`
 	Category   string    `json:"category,omitempty" jsonschema:"the category's path (飲食/外食) or name: an expense category for spending, an income category for income (it goes to the pool). Required on an on-budget account, except for a transfer between two on-budget accounts"`
 	Note       string    `json:"note,omitempty"`
-	TransferTo string    `json:"transferTo,omitempty" jsonschema:"for a transfer: the other account's id or name, which gets the opposite amount"`
+	TransferTo string    `json:"transferTo,omitempty" jsonschema:"for a transfer: the other account's id or name, which gets the opposite amount (to several accounts at once, give splits instead)"`
 	Cleared    bool      `json:"cleared,omitempty" jsonschema:"already on the bank or card statement"`
-	Splits     []splitIn `json:"splits,omitempty" jsonschema:"instead of category: the amount divided over several categories, the parts summing to amount"`
+	Splits     []splitIn `json:"splits,omitempty" jsonschema:"instead of category and transferTo: the amount divided over several categories, transfers to other accounts (the credit cards one payment paid) or both, the parts summing to amount"`
 	// ADR-209, ADR-217.
 	InvoiceNumbers []string `json:"invoiceNumbers,omitempty" jsonschema:"the numbers of the e-invoices (統一發票) it paid for, e.g. [XY12345678] (list_invoices): usually one, several when one payment had several invoices; a number is on one transaction only (record_invoices records invoices more simply)"`
 	// ADR-242.
@@ -66,10 +69,12 @@ type updateTransactionIn struct {
 	Date     *string `json:"date,omitempty" jsonschema:"a new date, YYYY-MM-DD"`
 	Payee    *string `json:"payee,omitempty" jsonschema:"a new payee (empty for none)"`
 	Note     *string `json:"note,omitempty" jsonschema:"a new note"`
-	Category *string `json:"category,omitempty" jsonschema:"a new category, by path or name (only for a transaction in one category)"`
-	Amount   *int64  `json:"amount,omitempty" jsonschema:"a new amount: the change in account's balance (for a transfer the other side follows); not for a transaction divided over several categories"`
-	Account  string  `json:"account,omitempty" jsonschema:"whose balance amount is: needed for a transfer, by id or name"`
-	Cleared  *bool   `json:"cleared,omitempty" jsonschema:"mark it cleared (on the statement) or not"`
+	Category *string `json:"category,omitempty" jsonschema:"a new category, by path or name (only for a transaction in one category; else give splits)"`
+	Amount   *int64  `json:"amount,omitempty" jsonschema:"a new amount: the change in account's balance (for a transfer the other side follows); for a transaction divided into parts, give splits too"`
+	Account  string  `json:"account,omitempty" jsonschema:"whose balance amount and splits are about: needed for a transfer, by id or name"`
+	// ADR-249.
+	Splits  []splitIn `json:"splits,omitempty" jsonschema:"every part of the transaction anew, in place of those it has (one part makes it whole again): in a category or a transfer to another account, summing to amount, or to what it is now when amount is left out"`
+	Cleared *bool     `json:"cleared,omitempty" jsonschema:"mark it cleared (on the statement) or not"`
 	// ADR-239.
 	PaidFrom string `json:"paidFrom,omitempty" jsonschema:"for a shared expense someone else recorded that the caller paid, still on 待確認付款: the budget's own account that paid, by id or name; this confirms it"`
 	// ADR-209, ADR-217.
@@ -122,7 +127,7 @@ func addWriteTools(srv *mcp.Server, m *mcpCaller) {
 	}
 
 	mcp.AddTool(srv, writes("add_transactions", "Record transactions",
-		"Record one or more transactions, as the register does: spending (negative amount) or income (positive) on an account with its payee and category, a transfer between two accounts, or an amount divided over categories, with the e-invoice numbers it paid for when there are any (invoiceNumbers, from list_invoices). What a schedule was going to post is recorded as its occurrence (scheduleId and occurrence, from list_upcoming), so it is not posted again. To make an account show the balance it really has (餘額調整), use set_balance instead. All are saved or none. Returns them as saved, with their ids.", false),
+		"Record one or more transactions, as the register does: spending (negative amount) or income (positive) on an account with its payee and category, a transfer between two accounts, or an amount divided (splits) over categories, transfers to other accounts or both, with the e-invoice numbers it paid for when there are any (invoiceNumbers, from list_invoices). What a schedule was going to post is recorded as its occurrence (scheduleId and occurrence, from list_upcoming), so it is not posted again. One payment to the bank for several of its credit cards is one transaction on the account it left, with a part per card (transferTo the card): list_statements says what each card still asks, limitGroup in list_accounts which cards are the same bank's. To make an account show the balance it really has (餘額調整), use set_balance instead. All are saved or none. Returns them as saved, with their ids.", false),
 		answer(m.addTransactions))
 
 	mcp.AddTool(srv, writes("set_balance", "Set an account's balance",
@@ -130,7 +135,7 @@ func addWriteTools(srv *mcp.Server, m *mcpCaller) {
 		answer(m.setBalance))
 
 	mcp.AddTool(srv, writes("update_transaction", "Change a transaction",
-		"Change a transaction's date, payee, note, category, amount, cleared state or e-invoice number (put an invoice from list_invoices on the transaction it paid for), or say which phone notifications it was (phoneNotifications); what is left out stays. A transaction made from a shared expense can only change its category, cleared state, invoice number and phone notifications here, and name the account that paid (paidFrom) while it is on 待確認付款; the rest is changed on the splitting pages.", false),
+		"Change a transaction's date, payee, note, category, amount, parts (splits: over categories, transfers to other accounts or both), cleared state or e-invoice number (put an invoice from list_invoices on the transaction it paid for), or say which phone notifications it was (phoneNotifications); what is left out stays. A transaction made from a shared expense can only change its category, cleared state, invoice number and phone notifications here, and name the account that paid (paidFrom) while it is on 待確認付款; the rest is changed on the splitting pages.", false),
 		answer(m.updateTransaction))
 
 	mcp.AddTool(srv, writes("delete_transactions", "Delete transactions",
@@ -278,77 +283,129 @@ func transactionInput(n names, t newTransactionIn) (api.TransactionInput, error)
 		return in, err
 	}
 	state := cleared(t.Cleared)
-	category := func() (*uuid.UUID, error) {
-		id, err := findCategory(n, t.Category)
+	if len(t.Splits) > 0 {
+		if strings.TrimSpace(t.TransferTo) != "" {
+			return in, toolError{"with splits, say transferTo on each part that went to another account, not on the transaction"}
+		}
+		in.Entries, err = splitEntries(n, a, t.Amount, t.Splits, state)
+		return in, err
+	}
+	if strings.TrimSpace(t.TransferTo) != "" {
+		in.Payee = ""
+	}
+	in.Entries, err = partEntries(n, a, splitIn{Category: t.Category, TransferTo: t.TransferTo, Amount: t.Amount}, state)
+	return in, err
+}
+
+// partEntries are the entries of one part of a transaction on account a, or
+// of all of it: in its category, or a transfer's two sides (lineEntries in
+// the web app's register.ts).
+func partEntries(n names, a api.Account, p splitIn, state api.ClearedState) ([]api.EntryInput, error) {
+	memo := strings.TrimSpace(p.Memo)
+	if strings.TrimSpace(p.TransferTo) == "" {
+		var c *uuid.UUID
+		if a.OnBudget {
+			id, err := findCategory(n, p.Category)
+			if err != nil {
+				return nil, err
+			}
+			// An adjustment is told by the balance, not by the change (ADR-240).
+			if key := n.categories[id].SystemKey; key != nil && *key == api.BalanceAdjustment {
+				return nil, toolError{"餘額調整 is not recorded as an amount: give the account's balance to set_balance"}
+			}
+			c = &id
+		}
+		return []api.EntryInput{{AccountId: a.Id, CategoryId: c, Amount: p.Amount, Memo: memo, Cleared: state}}, nil
+	}
+	o, err := n.findAccount(p.TransferTo)
+	if err != nil {
+		return nil, err
+	}
+	if o.Id == a.Id {
+		return nil, toolError{"a transfer goes to another account"}
+	}
+	// Money leaving or entering the budget needs a category on its budget
+	// side; between two accounts on the same side it needs none.
+	var mine, theirs *uuid.UUID
+	if a.OnBudget != o.OnBudget {
+		id, err := findCategory(n, p.Category)
+		if err != nil {
+			return nil, toolError{"a transfer between an on-budget and an off-budget account needs a category: " + err.Error()}
+		}
+		if a.OnBudget {
+			mine = &id
+		} else {
+			theirs = &id
+		}
+	}
+	return []api.EntryInput{
+		{AccountId: a.Id, CategoryId: mine, Amount: p.Amount, Memo: memo, Cleared: state},
+		{AccountId: o.Id, CategoryId: theirs, Amount: -p.Amount, Memo: memo, Cleared: api.Uncleared},
+	}, nil
+}
+
+// splitEntries are the entries of an amount on account a divided into parts.
+func splitEntries(n names, a api.Account, amount int64, parts []splitIn, state api.ClearedState) ([]api.EntryInput, error) {
+	var out []api.EntryInput
+	var sum int64
+	for i, p := range parts {
+		entries, err := partEntries(n, a, p, state)
+		if err != nil {
+			return nil, toolError{fmt.Sprintf("part %d of the splits: %s", i+1, err.Error())}
+		}
+		out = append(out, entries...)
+		sum += p.Amount
+	}
+	if sum != amount {
+		return nil, toolError{fmt.Sprintf("the splits come to %d, not the amount %d", sum, amount)}
+	}
+	return out, nil
+}
+
+// resplit gives a saved transaction's parts anew, as closing the split
+// window does: seen from the account named, or from the only one it is on;
+// each account's entries keep their cleared state.
+func resplit(n names, entries []api.EntryInput, in updateTransactionIn) ([]api.EntryInput, error) {
+	var id uuid.UUID
+	if in.Account != "" {
+		a, err := n.findAccount(in.Account)
 		if err != nil {
 			return nil, err
 		}
-		return &id, nil
+		id = a.Id
+	} else {
+		id = entries[0].AccountId
+		if slices.ContainsFunc(entries, func(e api.EntryInput) bool { return e.AccountId != id }) {
+			return nil, toolError{"the transaction is on several accounts: say whose side splits is (account)"}
+		}
 	}
-	switch {
-	case t.TransferTo != "":
-		if len(t.Splits) > 0 {
-			return in, toolError{"a transfer is not divided over categories"}
+	var amount int64
+	states := map[uuid.UUID]api.ClearedState{}
+	for _, e := range entries {
+		if _, ok := states[e.AccountId]; !ok {
+			states[e.AccountId] = e.Cleared
 		}
-		o, err := n.findAccount(t.TransferTo)
-		if err != nil {
-			return in, err
+		if e.AccountId == id {
+			amount += e.Amount
 		}
-		if o.Id == a.Id {
-			return in, toolError{"a transfer goes to another account"}
-		}
-		in.Payee = ""
-		var mine, theirs *uuid.UUID
-		// Money leaving or entering the budget needs a category on its
-		// budget side; between two accounts on the same side it needs none.
-		if a.OnBudget != o.OnBudget {
-			c, err := category()
-			if err != nil {
-				return in, toolError{"a transfer between an on-budget and an off-budget account needs a category: " + err.Error()}
-			}
-			if a.OnBudget {
-				mine = c
-			} else {
-				theirs = c
-			}
-		}
-		in.Entries = []api.EntryInput{
-			{AccountId: a.Id, CategoryId: mine, Amount: t.Amount, Cleared: state},
-			{AccountId: o.Id, CategoryId: theirs, Amount: -t.Amount, Cleared: api.Uncleared},
-		}
-	case len(t.Splits) > 0:
-		var sum int64
-		for _, sp := range t.Splits {
-			var c *uuid.UUID
-			if a.OnBudget {
-				id, err := findCategory(n, sp.Category)
-				if err != nil {
-					return in, err
-				}
-				c = &id
-			}
-			sum += sp.Amount
-			in.Entries = append(in.Entries, api.EntryInput{
-				AccountId: a.Id, CategoryId: c, Amount: sp.Amount, Memo: strings.TrimSpace(sp.Memo), Cleared: state,
-			})
-		}
-		if sum != t.Amount {
-			return in, toolError{fmt.Sprintf("the splits come to %d, not the amount %d", sum, t.Amount)}
-		}
-	default:
-		var c *uuid.UUID
-		if a.OnBudget {
-			if c, err = category(); err != nil {
-				return in, err
-			}
-			// An adjustment is told by the balance, not by the change (ADR-240).
-			if key := n.categories[*c].SystemKey; key != nil && *key == api.BalanceAdjustment {
-				return in, toolError{"餘額調整 is not recorded as an amount: give the account's balance to set_balance"}
-			}
-		}
-		in.Entries = []api.EntryInput{{AccountId: a.Id, CategoryId: c, Amount: t.Amount, Cleared: state}}
 	}
-	return in, nil
+	state, ok := states[id]
+	if !ok {
+		return nil, toolError{"the transaction is not on that account"}
+	}
+	if in.Amount != nil {
+		amount = *in.Amount
+	}
+	out, err := splitEntries(n, n.accounts[id], amount, in.Splits, state)
+	if err != nil {
+		return nil, err
+	}
+	for i, e := range out {
+		if was, ok := states[e.AccountId]; ok {
+			out[i].Cleared = was
+		}
+	}
+	return out, nil
 }
 
 func (m *mcpCaller) addTransactions(ctx context.Context, in addTransactionsIn) (any, error) {
@@ -500,6 +557,14 @@ func (m *mcpCaller) updateTransaction(ctx context.Context, in updateTransactionI
 	if in.Note != nil {
 		input.Note = strings.TrimSpace(*in.Note)
 	}
+	if len(in.Splits) > 0 {
+		if in.Category != nil || in.PaidFrom != "" {
+			return nil, toolError{"splits gives every part with its own category: leave out category and paidFrom"}
+		}
+		if input.Entries, err = resplit(n, input.Entries, in); err != nil {
+			return nil, err
+		}
+	}
 	if in.Category != nil {
 		c, err := findCategory(n, *in.Category)
 		if err != nil {
@@ -512,18 +577,18 @@ func (m *mcpCaller) updateTransaction(ctx context.Context, in updateTransactionI
 			}
 		}
 		if len(categorized) != 1 {
-			return nil, toolError{"the transaction is not in exactly one category: change it on the register page, or delete it and record it again"}
+			return nil, toolError{"the transaction is not in exactly one category: give its parts in splits"}
 		}
 		input.Entries[categorized[0]].CategoryId = &c
 	}
-	if in.Amount != nil {
+	if in.Amount != nil && len(in.Splits) == 0 {
 		switch len(input.Entries) {
 		case 1:
 			input.Entries[0].Amount = *in.Amount
 		case 2:
 			e0, e1 := input.Entries[0], input.Entries[1]
 			if e0.AccountId == e1.AccountId || e0.Amount != -e1.Amount {
-				return nil, toolError{"the transaction is divided over categories: change its parts on the register page"}
+				return nil, toolError{"the transaction is divided into parts: give them in splits"}
 			}
 			if in.Account == "" {
 				return nil, toolError{"for a transfer, say whose balance amount is (account)"}
@@ -541,7 +606,7 @@ func (m *mcpCaller) updateTransaction(ctx context.Context, in updateTransactionI
 				return nil, toolError{"the transfer is not on that account"}
 			}
 		default:
-			return nil, toolError{"the transaction is divided over categories: change its parts on the register page"}
+			return nil, toolError{"the transaction is divided into parts: give them in splits"}
 		}
 	}
 	if in.PaidFrom != "" {

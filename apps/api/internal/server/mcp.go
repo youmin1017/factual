@@ -339,11 +339,11 @@ func newMCPServer(m *mcpCaller, cache *mcp.SchemaCache, write bool) *mcp.Server 
 		answer(m.schedules))
 
 	mcp.AddTool(srv, tool("list_upcoming", "Upcoming transactions",
-		"What the schedules will post from today until a date (30 days by default), with account and category names: date is the day it posts, occurrence the date that names it (they differ when it is moved off a holiday). One whose money has already moved is recorded with add_transactions naming its scheduleId and occurrence, so the schedule does not post it again."),
+		"What the schedules will post from today until a date (30 days by default), with account and category names, and the entries of one with several lines (a loan's payment; one autopay payment for all the cards of a limit group paid from the same account on the same day, a part per card): date is the day it posts, occurrence the date that names it (they differ when it is moved off a holiday). One whose money has already moved is recorded with add_transactions naming its scheduleId and occurrence, so the schedule does not post it again."),
 		answer(m.upcoming))
 
 	mcp.AddTool(srv, tool("list_statements", "Card statements",
-		"A credit card's statements: each statement's period, due date, amount due and paid, and the open (not yet closed) statement."),
+		"A credit card's statements: each statement's period, due date, amount due and paid, and the open (not yet closed) statement. What the card asks to be paid now is remaining of the newest of statements (the first), 0 once it is paid; the open statement asks nothing yet. A payment is a transfer into the card (add_transactions): one to the bank for several cards is one transaction with a part per card."),
 		answer(func(ctx context.Context, in accountIn) (any, error) {
 			b, a, err := m.account(ctx, in)
 			if err != nil {
@@ -736,6 +736,11 @@ func (m *mcpCaller) upcoming(ctx context.Context, in upcomingIn) (any, error) {
 		}
 		if o.TransferAccountId != nil {
 			item.Transfer = n.account(*o.TransferAccountId)
+		}
+		if o.Entries != nil && o.TransferAccountId != nil && slices.ContainsFunc(*o.Entries, func(e api.OccurrenceEntry) bool {
+			return e.AccountId != o.AccountId && e.AccountId != *o.TransferAccountId
+		}) {
+			item.Transfer = "" // to several cards (ADR-251), all in entries
 		}
 		if o.Entries != nil {
 			for _, e := range *o.Entries {

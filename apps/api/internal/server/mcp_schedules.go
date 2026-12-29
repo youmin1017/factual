@@ -63,7 +63,7 @@ func addScheduleTools(srv *mcp.Server, m *mcpCaller) {
 		"Delete schedules by id; what they posted stays. All are deleted or none.", true),
 		answer(m.deleteSchedules))
 	mcp.AddTool(srv, writes("skip_occurrence", "Skip an occurrence",
-		"Skip one occurrence of a schedule (it will not post), e.g. a month a bill does not come.", false),
+		"Skip one occurrence of a schedule (it will not post), e.g. a month a bill does not come. One autopay payment for several cards is skipped whole, every card in its entries.", false),
 		answer(m.skipOccurrence))
 	mcp.AddTool(srv, writes("post_occurrence", "Post an occurrence now",
 		"Post one upcoming occurrence of a schedule now, as it is, before its date comes. One paid with another amount or on another day is recorded with add_transactions instead (scheduleId and occurrence).", false),
@@ -417,7 +417,8 @@ func (m *mcpCaller) skipOccurrence(ctx context.Context, in occurrenceIn) (any, e
 	if err != nil {
 		return nil, err
 	}
-	if err := m.call(ctx, "POST", path+"/skips", nil, ref, nil); err != nil {
+	skip := api.OccurrenceSkip{Occurrence: ref.Occurrence, Together: new(true)}
+	if err := m.call(ctx, "POST", path+"/skips", nil, skip, nil); err != nil {
 		return nil, err
 	}
 	return map[string]any{"skipped": ref.Occurrence.String()}, nil

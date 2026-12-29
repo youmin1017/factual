@@ -237,7 +237,7 @@ export function CardFields({
           </SelectContent>
         </Select>
         <p className="text-xs leading-relaxed text-muted-foreground">
-          結帳後，截止日的繳款會以預定列出現在登記簿，到期自動記下還沒繳的金額；先繳了一部分，扣繳就只扣剩下的。
+          結帳後，截止日的繳款會以預定列出現在登記簿，到期自動記下還沒繳的金額；先繳了一部分，扣繳就只扣剩下的。同一個額度群組裡，從同一個帳戶、同一天扣的卡會合成一筆，跟銀行一樣。
         </p>
       </div>
       <div className="space-y-2 pt-2">

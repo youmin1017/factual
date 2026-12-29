@@ -2,13 +2,16 @@
 import assert from 'node:assert/strict'
 import {
   billingText,
+  cardsPaid,
+  cardsPaidBy,
   deferPlan,
   isCardPayment,
+  paidFrom,
   paymentDue,
   paymentRow,
   rowStatement,
 } from './card.ts'
-import { rowFromTransaction } from './register.ts'
+import { plannedRows, rowFromTransaction } from './register.ts'
 import type { CardStatements } from './card.ts'
 import type { Context, Transaction } from './register.ts'
 
@@ -171,5 +174,106 @@ assert.ok(
   !isCardPayment({ ...fromCard, amount: -100 }, ctx),
   'money out of the card (a refund to the bank) is not a payment',
 )
+
+// One payment for several cards (ADR-249): a split on the account it left,
+// a row edited there on each card.
+const two: Context = {
+  ...ctx,
+  accounts: new Map([
+    ...ctx.accounts,
+    [
+      'jcb',
+      {
+        id: 'jcb',
+        name: '永豐',
+        onBudget: true,
+        closed: false,
+        creditCard: true,
+      },
+    ],
+  ]),
+}
+const part = (id: string, accountId: string, amount: number) => ({
+  id,
+  accountId,
+  categoryId: null,
+  amount,
+  memo: '',
+  cleared: 'uncleared' as const,
+})
+const both = {
+  ...tx('both', '2026-12-10', null),
+  entries: [
+    part('1', 'bank', -5000),
+    part('2', card, 5000),
+    part('3', 'bank', -3000),
+    part('4', 'jcb', 3000),
+  ],
+}
+const onBank = rowFromTransaction(both, 'bank')
+assert.ok(isCardPayment(onBank, two))
+assert.equal(cardsPaid(onBank, two), '台新、永豐')
+assert.equal(paidFrom(onBank, two), null)
+const onCard = rowFromTransaction(both, 'jcb')
+assert.ok(isCardPayment(onCard, two))
+assert.equal(paidFrom(onCard, two), 'bank')
+assert.equal(cardsPaid(onCard, two), null)
+const partly = {
+  ...onBank,
+  splits: onBank.splits!.map((l, i) => (i ? { ...l, transferTo: null } : l)),
+}
+assert.ok(!isCardPayment(partly, two), 'a part of it was spent')
+assert.equal(cardsPaid(partly, two), null)
+const refund = rowFromTransaction(
+  { ...both, entries: both.entries.map((e) => ({ ...e, amount: -e.amount })) },
+  'jcb',
+)
+assert.ok(!isCardPayment(refund, two), 'money back from the cards')
+
+// The bank's one autopay payment for them (ADR-251), still to come: its 預定
+// row reads the same on the account and on each card.
+const occurrence = {
+  scheduleId: 's',
+  occurrence: '2026-12-25',
+  date: '2026-12-25',
+  payee: '',
+  note: '自動扣繳',
+  accountId: 'bank',
+  transferAccountId: card,
+  categoryId: null,
+  amount: -8000,
+  estimate: false,
+  entries: both.entries.map(({ accountId, amount }) => ({
+    accountId,
+    categoryId: null,
+    amount,
+    memo: '',
+  })),
+}
+assert.deepEqual(cardsPaidBy(occurrence, two), ['台新', '永豐'])
+assert.deepEqual(cardsPaidBy({ accountId: 'bank' }, two), [])
+assert.deepEqual(
+  cardsPaidBy(
+    {
+      accountId: 'bank',
+      entries: [{ ...occurrence.entries[0], accountId: 'cash' }],
+    },
+    two,
+  ),
+  [],
+)
+const coming = ['bank', card, 'jcb'].flatMap((id) =>
+  plannedRows([occurrence], [id]),
+)
+assert.deepEqual(
+  coming.map((r) => [r.accountId, r.amount, isCardPayment(r, two)]),
+  [
+    ['bank', -8000, true],
+    [card, 5000, true],
+    ['jcb', 3000, true],
+  ],
+)
+assert.equal(cardsPaid(coming[0], two), '台新、永豐')
+assert.equal(paidFrom(coming[2], two), 'bank')
 
 console.log('card: ok')

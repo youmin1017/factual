@@ -492,7 +492,7 @@ func (h *Handlers) SaveTransactions(ctx context.Context, req api.SaveTransaction
 	}
 	for _, u := range b.Upserts {
 		if u.Occurrence != nil {
-			if err := h.s.advanceNext(ctx, u.Occurrence.ScheduleId); err != nil {
+			if err := h.s.advanceNext(ctx, *u.Occurrence, u.Entries); err != nil {
 				return nil, err
 			}
 		}

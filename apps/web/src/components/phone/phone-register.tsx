@@ -56,6 +56,7 @@ import {
   splittingKind,
   upcomingQuery,
 } from '#/lib/budget'
+import { cardsPaid, paidFrom } from '#/lib/card'
 import { labelsOf } from '#/lib/labels'
 import { amountInputValue, formatAmount } from '#/lib/money'
 import {
@@ -670,7 +671,8 @@ function Lines({
   const planned = (upcoming.data ?? []).filter(
     (o) =>
       shown.includes(o.accountId) ||
-      (o.transferAccountId !== null && shown.includes(o.transferAccountId)),
+      (o.transferAccountId !== null && shown.includes(o.transferAccountId)) ||
+      o.entries?.some((e) => shown.includes(e.accountId)),
   )
 
   /**
@@ -1049,7 +1051,10 @@ function Line({
   /** Dated before its account's opening balance, which holds it (ADR-199). */
   history: boolean
 }) {
-  const other = row.transferTo ? ctx.accounts.get(row.transferTo) : null
+  // One payment for several cards (ADR-249), on the account or on a card.
+  const cards = cardsPaid(row, ctx)
+  const from = row.transferTo ?? paidFrom(row, ctx)
+  const other = from ? ctx.accounts.get(from) : null
   const category = row.categoryId ? ctx.categories.get(row.categoryId) : null
   const account = ctx.accounts.get(row.accountId)
   // A transfer into a card is its payment, 繳卡費 (ADR-170).
@@ -1058,6 +1063,7 @@ function Line({
       ? `繳卡費 ${other.name}`
       : `${row.amount < 0 ? '轉到' : '來自'} ${other.name}`
     : row.payee ||
+      (cards ? `繳卡費 ${cards}` : '') ||
       (row.base?.isOpening
         ? '期初餘額'
         : row.anchor

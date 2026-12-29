@@ -11,6 +11,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -110,7 +111,7 @@ func addBudgetTools(srv *mcp.Server, m *mcpCaller) {
 		"Tidy a budget's payees (收付款對象), as the payees page saves them, all or none: rename one, say whether it is a person or a business, merge one into another (its transactions, schedules and companies move there), or delete payees nothing uses.", false),
 		answer(m.savePayees))
 	mcp.AddTool(srv, writes("unskip_occurrence", "Bring back a skipped occurrence",
-		"Bring back an occurrence of a schedule that was skipped (skipped in list_schedules), so it posts again, as :unskip does.", false),
+		"Bring back an occurrence of a schedule that was skipped (skipped in list_schedules), so it posts again, as :unskip does. One autopay payment for several cards comes back whole.", false),
 		answer(m.unskipOccurrence))
 }
 
@@ -635,7 +636,7 @@ func (m *mcpCaller) unskipOccurrence(ctx context.Context, in occurrenceIn) (any,
 	if err != nil {
 		return nil, err
 	}
-	if err := m.call(ctx, "DELETE", path+"/skips/"+ref.Occurrence.String(), nil, nil, nil); err != nil {
+	if err := m.call(ctx, "DELETE", path+"/skips/"+ref.Occurrence.String(), url.Values{"together": {"true"}}, nil, nil); err != nil {
 		return nil, err
 	}
 	return map[string]any{"restored": ref.Occurrence.String()}, nil

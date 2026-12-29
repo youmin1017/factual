@@ -1,10 +1,12 @@
 package ledger
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -508,6 +510,10 @@ func (h *Handlers) SaveSchedules(ctx context.Context, req api.SaveSchedulesReque
 func (s *Service) postDue(ctx context.Context, scheduleID uuid.UUID, today time.Time) (int, error) {
 	count := 0
 	err := s.inTx(ctx, func(q *db.Queries) error {
+		group, err := lockAutopayGroup(ctx, q, scheduleID)
+		if err != nil {
+			return err
+		}
 		sc, err := q.LockSchedule(ctx, scheduleID)
 		if isNoRows(err) {
 			return nil
@@ -563,7 +569,7 @@ func (s *Service) postDue(ctx context.Context, scheduleID uuid.UUID, today time.
 				continue
 			}
 			if sc.CardID.Valid {
-				id, err := s.postAutopay(ctx, q, sc, o, sc.CreatedBy)
+				id, err := s.postAutopay(ctx, q, group, sc, o, sc.CreatedBy)
 				if err != nil {
 					return err
 				}
@@ -718,7 +724,9 @@ func (h *Handlers) ListUpcoming(ctx context.Context, req api.ListUpcomingRequest
 	if err != nil {
 		return nil, err
 	}
-	out := []api.Occurrence{}
+	out, autopays := []api.Occurrence{}, []api.Occurrence{}
+	// The cards in the order of the accounts, as they post.
+	slices.SortStableFunc(d.rows, func(a, b db.ListSchedulesRow) int { return cmp.Compare(a.CardOrder, b.CardOrder) })
 	for _, r := range d.rows {
 		if r.Paused || !r.NextOccurrence.Valid {
 			continue
@@ -771,7 +779,7 @@ func (h *Handlers) ListUpcoming(ctx context.Context, req api.ListUpcomingRequest
 				}
 				if due > 0 {
 					card := r.CardID.UUID
-					out = append(out, api.Occurrence{
+					autopays = append(autopays, api.Occurrence{
 						ScheduleId: r.ID, Occurrence: apiDate(o.Nominal), Date: apiDate(o.Date), Note: r.Note,
 						AccountId: autopayFrom, TransferAccountId: &card, Amount: -due,
 					})
@@ -784,6 +792,7 @@ func (h *Handlers) ListUpcoming(ctx context.Context, req api.ListUpcomingRequest
 			})
 		}
 	}
+	out = append(out, mergeAutopays(autopays, cards)...)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Date.Before(out[j].Date.Time) })
 	return api.ListUpcoming200JSONResponse(out), nil
 }
@@ -826,6 +835,10 @@ func notAnOccurrence() error {
 func (h *Handlers) SkipOccurrence(ctx context.Context, req api.SkipOccurrenceRequestObject) (api.SkipOccurrenceResponseObject, error) {
 	occ := day(req.Body.Occurrence.Time)
 	err := h.s.inTx(ctx, func(q *db.Queries) error {
+		group, err := lockAutopayGroup(ctx, q, req.ScheduleId)
+		if err != nil {
+			return err
+		}
 		sc, err := lockOwned(ctx, q, req.BudgetId, req.ScheduleId)
 		if err != nil {
 			return err
@@ -844,6 +857,18 @@ func (h *Handlers) SkipOccurrence(ctx context.Context, req api.SkipOccurrenceReq
 		if posted[sc.ID][occ] {
 			return alreadyPosted()
 		}
+		if req.Body.Together != nil && *req.Body.Together {
+			// All of a payment for several cards (ADR-251).
+			others, err := h.s.paidWith(ctx, q, group, sc.ID, r.move(occ))
+			if err != nil {
+				return err
+			}
+			for _, g := range others {
+				if err := h.s.useUp(ctx, q, g); err != nil {
+					return err
+				}
+			}
+		}
 		if err := q.AddSkip(ctx, db.AddSkipParams{ScheduleID: sc.ID, OccurrenceDate: occ}); err != nil {
 			return err
 		}
@@ -861,6 +886,10 @@ func (h *Handlers) SkipOccurrence(ctx context.Context, req api.SkipOccurrenceReq
 func (h *Handlers) UnskipOccurrence(ctx context.Context, req api.UnskipOccurrenceRequestObject) (api.UnskipOccurrenceResponseObject, error) {
 	occ := day(req.Occurrence.Time)
 	err := h.s.inTx(ctx, func(q *db.Queries) error {
+		group, err := lockAutopayGroup(ctx, q, req.ScheduleId)
+		if err != nil {
+			return err
+		}
 		sc, err := lockOwned(ctx, q, req.BudgetId, req.ScheduleId)
 		if err != nil {
 			return err
@@ -880,6 +909,11 @@ func (h *Handlers) UnskipOccurrence(ctx context.Context, req api.UnskipOccurrenc
 		if err != nil {
 			return err
 		}
+		if req.Params.Together != nil && *req.Params.Together {
+			if err := h.s.giveBack(ctx, q, group, sc.ID, r.move(occ)); err != nil {
+				return err
+			}
+		}
 		return h.s.refreshNext(ctx, q, sc, r, floor)
 	})
 	if err != nil {
@@ -896,6 +930,10 @@ func (h *Handlers) PostOccurrence(ctx context.Context, req api.PostOccurrenceReq
 	occ := day(req.Body.Occurrence.Time)
 	var id uuid.UUID
 	err := h.s.inTx(ctx, func(q *db.Queries) error {
+		group, err := lockAutopayGroup(ctx, q, req.ScheduleId)
+		if err != nil {
+			return err
+		}
 		sc, err := lockOwned(ctx, q, req.BudgetId, req.ScheduleId)
 		if err != nil {
 			return err
@@ -937,7 +975,7 @@ func (h *Handlers) PostOccurrence(ctx context.Context, req api.PostOccurrenceReq
 			if amount == 0 {
 				return apperr.New(http.StatusConflict, "nothing_due", "the statement this autopay pays asks for nothing")
 			}
-			if id, err = h.s.postAutopay(ctx, q, sc, o, by); err != nil {
+			if id, err = h.s.postAutopay(ctx, q, group, sc, o, by); err != nil {
 				return err
 			}
 		} else {
@@ -1180,6 +1218,12 @@ func (s *Service) checkOccurrences(ctx context.Context, budgetID uuid.UUID, upse
 		rr, err := parseRule(row.Rrule, row.StartDate)
 		if err != nil || !(rule{rr: rr, off: weekend}).isOccurrence(day(o.Occurrence.Time)) {
 			p.add(u.Id, "date", "not_an_occurrence", "the schedule has no occurrence on that date")
+			continue
+		}
+		// A card's is skipped once another card's payment paid it too
+		// (ADR-251): a 預定 row edited before that must not pay it again.
+		if row.CardID.Valid && d.skips[row.ID][day(o.Occurrence.Time)] {
+			p.add(u.Id, "", "occurrence_skipped", "this occurrence is skipped, or was paid together with another card's")
 		}
 	}
 	return nil
@@ -1193,15 +1237,16 @@ func (s *Service) checkOccurrences(ctx context.Context, budgetID uuid.UUID, upse
 // at once.
 func (s *Service) restoreOccurrence(ctx context.Context, scheduleID uuid.UUID, occ time.Time) error {
 	return s.inTx(ctx, func(q *db.Queries) error {
+		group, err := lockAutopayGroup(ctx, q, scheduleID)
+		if err != nil {
+			return err
+		}
 		sc, err := q.LockSchedule(ctx, scheduleID)
 		if isNoRows(err) {
 			return nil
 		}
 		if err != nil {
 			return err
-		}
-		if sc.NextOccurrence.Valid && !occ.Before(day(sc.NextOccurrence.Time)) {
-			return nil // still ahead of the next occurrence: already 預定
 		}
 		r, err := s.scheduleRule(ctx, sc.Rrule, sc.StartDate, sc.HolidayShift, occ, occ)
 		if err != nil {
@@ -1210,20 +1255,36 @@ func (s *Service) restoreOccurrence(ctx context.Context, scheduleID uuid.UUID, o
 		if !r.isOccurrence(occ) || !r.move(occ).After(s.today()) {
 			return nil
 		}
+		if err := s.giveBack(ctx, q, group, sc.ID, r.move(occ)); err != nil {
+			return err
+		}
+		if sc.NextOccurrence.Valid && !occ.Before(day(sc.NextOccurrence.Time)) {
+			return nil // still ahead of the next occurrence: already 預定
+		}
 		return s.refreshNext(ctx, q, sc, r, occ)
 	})
 }
 
-// advanceNext moves a schedule's next occurrence past those posted or
-// skipped since.
-func (s *Service) advanceNext(ctx context.Context, scheduleID uuid.UUID) error {
+// advanceNext moves a schedule's next occurrence past the one just recorded
+// with these entries, and uses up those of the other cards it paid (ADR-251).
+func (s *Service) advanceNext(ctx context.Context, posted api.ScheduledOccurrence, entries []api.EntryInput) error {
 	return s.inTx(ctx, func(q *db.Queries) error {
-		sc, err := q.LockSchedule(ctx, scheduleID)
+		group, err := lockAutopayGroup(ctx, q, posted.ScheduleId)
+		if err != nil {
+			return err
+		}
+		sc, err := q.LockSchedule(ctx, posted.ScheduleId)
 		if isNoRows(err) {
 			return nil
 		}
-		if err != nil || !sc.NextOccurrence.Valid {
+		if err != nil {
 			return err
+		}
+		if err := s.useUpPaid(ctx, q, group, sc, day(posted.Occurrence.Time), entries); err != nil {
+			return err
+		}
+		if !sc.NextOccurrence.Valid {
+			return nil
 		}
 		floor := day(sc.NextOccurrence.Time)
 		r, err := s.scheduleRule(ctx, sc.Rrule, sc.StartDate, sc.HolidayShift, floor, floor)
