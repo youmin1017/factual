@@ -85,6 +85,12 @@ import { plainWords } from '#/lib/standard'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, invoiceKeys, invoiceStandard } from '../register/key-help'
+import {
+  EXTEND,
+  clickOf,
+  pressedBeside,
+  useLineDrag,
+} from '../register/use-grid-mouse'
 import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
 import type { GridLayout } from '#/lib/grid-layout'
@@ -100,6 +106,7 @@ import type { Key, Keymap } from '#/lib/keymap'
 import type { InvoiceFacts } from '#/lib/query'
 import type { Context } from '#/lib/register'
 import type { Suggestion } from '../register/cell-editor'
+import type { Click } from '../register/use-grid-mouse'
 
 // The 發票 page's grid (ADR-212): one period of the caller's invoices,
 // matched on the server (ADR-211, ADR-217). A line's choice (the
@@ -170,14 +177,6 @@ interface Message {
 interface Range {
   from: number
   to: number
-}
-
-interface Click {
-  enter: boolean
-  extend: boolean
-  toggle: boolean
-  x: number
-  y: number
 }
 
 /** A step of the history: the lines and the carriers' accounts, as wanted. */
@@ -296,10 +295,6 @@ export function InvoiceGrid({
   const [anchor, setAnchor] = useState(0)
   const [help, setHelp] = useState(false)
   const [ticked, setTicked] = useState<Set<string>>(new Set())
-  const [caretPoint, setCaretPoint] = useState<{
-    x: number
-    y: number
-  } | null>(null)
   const [savedAt, setSavedAt] = useState<number | null>(null)
 
   const gridRef = useRef<HTMLDivElement>(null)
@@ -835,7 +830,6 @@ export function InvoiceGrid({
     }
     setCursor((at) => ({ ...at, col }))
     setEdit(editText(line, invoiceColumns[col], ctx))
-    setCaretPoint(null)
     setPick(0)
     setNavigated(false)
     return true
@@ -1270,7 +1264,6 @@ export function InvoiceGrid({
       if (click.extend) return tickRange(tickFrom.current, index)
       if (click.toggle) return toggleTick(index)
       tickFrom.current = index
-      setCaretPoint({ x: click.x, y: click.y })
       return actOnCell(index, col)
     }
     if (click.extend) {
@@ -1335,7 +1328,6 @@ export function InvoiceGrid({
         return true
       case 'Enter':
       case 'F2':
-        setCaretPoint(null)
         actOnCell(cursor.row, cursor.col)
         return true
       case ' ':
@@ -1357,7 +1349,6 @@ export function InvoiceGrid({
     }
     // Typing a character in a cell of the choice starts it with that.
     if ([...e.key].length === 1 && editableColumns.has(column)) {
-      setCaretPoint(null)
       actOnCell(cursor.row, cursor.col, true)
       setEdit(e.key)
       return true
@@ -1445,7 +1436,6 @@ export function InvoiceGrid({
             {one && (
               <ContextMenuItem
                 onSelect={act(() => {
-                  setCaretPoint(null)
                   startInsertAt(visible.indexOf(one), transactionCol)
                 })}
               >
@@ -1455,7 +1445,6 @@ export function InvoiceGrid({
             {one && (
               <ContextMenuItem
                 onSelect={act(() => {
-                  setCaretPoint(null)
                   startInsertAt(visible.indexOf(one), brandCol)
                 })}
               >
@@ -1516,6 +1505,13 @@ export function InvoiceGrid({
       </ContextMenuContent>
     )
   }
+
+  useLineDrag(
+    scrollRef,
+    !standard && (mode === 'normal' || mode === 'visual')
+      ? (line) => pickCell(line, cursor.col, EXTEND)
+      : null,
+  )
 
   const feed = useKeyFeed(keymap, 'invoices', (k) => {
     if (mode === 'insert') return runInsert(k)
@@ -1657,6 +1653,14 @@ export function InvoiceGrid({
               ref={scrollRef}
               className="min-h-0 flex-1 overflow-auto"
               onContextMenu={onContextLine}
+              onMouseDown={(e) => {
+                // A click beside the lines keeps what is typed.
+                if (!pressedBeside(e)) return
+                if (mode === 'visual') setMode('normal')
+                if (mode !== 'insert') return
+                e.preventDefault()
+                if (leaveCell()) gridRef.current?.focus({ preventScroll: true })
+              }}
             >
               <div style={{ width: layout.width }} className="relative">
                 <div
@@ -1806,7 +1810,6 @@ export function InvoiceGrid({
                         minListWidth={column === 'transaction' ? 380 : 240}
                         options={feed.waiting ? [] : options}
                         pick={takenIndex(options)}
-                        caretPoint={caretPoint}
                         onChange={(value) => {
                           setEdit(value)
                           setPick(0)
@@ -1953,13 +1956,7 @@ function InvoiceRow({
         if (!target || (e.target as HTMLElement).closest('a')) return
         e.preventDefault()
         if (e.button !== 0) return
-        onPick(Number(target.dataset.col), {
-          enter: e.detail === 2,
-          extend: e.shiftKey,
-          toggle: e.ctrlKey || e.metaKey,
-          x: e.clientX,
-          y: e.clientY,
-        })
+        onPick(Number(target.dataset.col), clickOf(e))
       }}
     >
       <span

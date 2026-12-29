@@ -2,9 +2,19 @@ import { useLayoutEffect, useRef } from 'react'
 import { zhTW } from 'react-day-picker/locale'
 import { Calendar } from '#/components/ui/calendar'
 import { caretAfterGrouping, groupAmountText } from '#/lib/money'
+import { pressPoint } from '#/lib/pointer'
 import { fitPath, isoDate } from '#/lib/register'
 import { textWidth } from '#/lib/text-width'
 import { cn } from '#/lib/utils'
+
+/**
+ * How far in from its left edge the editor's text starts, as a cell's does
+ * (px-2). Where a cell's text starts further in (an indent, an arrow), the
+ * grid puts the editor there less this, so the text stays where it was.
+ */
+export const EDITOR_PAD = 8
+/** What an arrow opening a line's details takes before the cell's text. */
+export const ARROW_ROOM = 14
 
 export interface Suggestion {
   value: string
@@ -36,7 +46,6 @@ export function CellEditor({
   chips,
   enterHint,
   secret,
-  caretPoint,
   minListWidth = 240,
 }: {
   inputRef: React.RefObject<HTMLElement | null>
@@ -66,14 +75,31 @@ export function CellEditor({
   enterHint?: string
   /** A password: shown as dots and kept from spell checkers. */
   secret?: boolean
-  /** Where the cell was clicked: the caret goes there (standard mode). */
-  caretPoint?: { x: number; y: number } | null
   /** How wide the list is at least, for options with long hints. */
   minListWidth?: number
 }) {
   const day = calendar ? fromIso(calendar.value) : undefined
   const thisYear = new Date().getFullYear()
   const listWidth = Math.max(width, minListWidth)
+  const listRef = useRef<HTMLDivElement>(null)
+  // The list keeps inside the grid's view: moved left where it would pass
+  // its edge, since scrolling to it would move the grid under the mouse.
+  // Down it scrolls, and Ctrl-n/Ctrl-p past the list's own edge scroll it.
+  useLayoutEffect(() => {
+    const list = listRef.current
+    if (!list) return
+    list.style.marginLeft = ''
+    const view = scrollerOf(list)
+    if (view) {
+      const over =
+        list.getBoundingClientRect().right -
+        (view.getBoundingClientRect().left + view.clientWidth)
+      if (over > 0) list.style.marginLeft = `${-Math.ceil(over)}px`
+    }
+    list
+      .querySelector('[aria-selected=true]')
+      ?.scrollIntoView({ block: 'nearest' })
+  }, [options.length, pick, listWidth])
   // An option's room beside its padding and the gap before the hint.
   const optionRoom = listWidth - 30
   // A hint takes what its label leaves, at most half when the label needs
@@ -93,7 +119,6 @@ export function CellEditor({
         listed={options.length > 0}
         chips={chips}
         secret={secret}
-        caretPoint={caretPoint}
         onChange={onChange}
         onKeyDown={onKeyDown}
       />
@@ -123,6 +148,7 @@ export function CellEditor({
       )}
       {options.length > 0 && (
         <div
+          ref={listRef}
           className="mt-1 min-w-full overflow-hidden rounded-md border bg-popover text-sm shadow-md"
           style={{ width: listWidth }}
         >
@@ -132,12 +158,6 @@ export function CellEditor({
                 key={o.value}
                 role="option"
                 aria-selected={i === pick}
-                // Ctrl-n/Ctrl-p past the edge of the list scroll it along.
-                ref={
-                  i === pick
-                    ? (el) => el?.scrollIntoView({ block: 'nearest' })
-                    : undefined
-                }
                 onMouseDown={(e) => {
                   e.preventDefault()
                   onChoose(i)
@@ -224,8 +244,29 @@ function caretAt(el: HTMLElement, at: number) {
   sel.addRange(range)
 }
 
-/** The offset in `el`'s text under the point (x, y), or null when it is not over it. */
+/** What scrolls the grid an element is in. */
+function scrollerOf(el: HTMLElement): HTMLElement | null {
+  let at = el.parentElement
+  while (at && !/auto|scroll/.test(getComputedStyle(at).overflowX))
+    at = at.parentElement
+  return at
+}
+
+/** How far before the text a press still is on it: the cell's padding. */
+const BEFORE_TEXT = 8
+
+/**
+ * The offset in `el`'s text under the point (x, y), or null when it is not
+ * over the text: beside it (before an amount, which stands at the right)
+ * nothing says where, and the end is where one goes on typing.
+ */
 function offsetAt(el: HTMLElement, x: number, y: number): number | null {
+  const text = document.createRange()
+  text.selectNodeContents(el)
+  const box = text.getBoundingClientRect()
+  // An amount stands at the right: before it is nowhere near its start.
+  const before = getComputedStyle(el).textAlign === 'right' ? 0 : BEFORE_TEXT
+  if (x < box.left - before || x > box.right) return null
   let node: Node | null = null
   let offset = 0
   // Safari before 26 has only the older caretRangeFromPoint.
@@ -271,7 +312,6 @@ function TextField({
   listed,
   chips,
   secret,
-  caretPoint,
   onChange,
   onKeyDown,
 }: {
@@ -282,8 +322,6 @@ function TextField({
   listed: boolean
   chips?: React.ReactNode
   secret?: boolean
-  /** Where the cell was clicked: the caret goes there (standard mode). */
-  caretPoint?: { x: number; y: number } | null
   onChange: (value: string) => void
   onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => void
 }) {
@@ -303,11 +341,11 @@ function TextField({
     const el = fieldRef.current
     if (!el) return
     el.focus({ preventScroll: true })
-    const at = caretPoint ? offsetAt(el, caretPoint.x, caretPoint.y) : null
+    // Where the press that opened it was, when it was on the text.
+    const press = pressPoint()
+    const at = press ? offsetAt(el, press.x, press.y) : null
     if (at === null) caretToEnd(el)
     else caretAt(el, at)
-    // Only where editing started; later clicks are the field's own.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fieldRef])
   // The native beforeinput (React's onBeforeInput only sees typed text, not
   // deletions): Enter never makes a line break, and Backspace or Delete on

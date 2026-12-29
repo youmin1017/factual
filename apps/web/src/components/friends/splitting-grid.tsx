@@ -1,7 +1,6 @@
 import { Link, useNavigate } from '@tanstack/react-router'
 import {
   ArrowUpRightIcon,
-  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   LockIcon,
@@ -11,7 +10,7 @@ import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
 import { CopyButton } from '#/components/copy-button'
 import { ConfirmDialog } from '#/components/dialogs'
-import { Hints } from '#/components/hints'
+import { Hints, KeyHint } from '#/components/hints'
 import { StandardBar } from '#/components/standard-bar'
 import { TreeLines } from '#/components/tree-lines'
 import { Checkbox } from '#/components/ui/checkbox'
@@ -118,8 +117,20 @@ import {
 } from '#/lib/splitting'
 import { plainWords, rebaseLines } from '#/lib/standard'
 import { cn } from '#/lib/utils'
-import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
+import {
+  ARROW_ROOM,
+  CellEditor,
+  eraseBeforeCaret,
+  nextPick,
+} from '../register/cell-editor'
 import { KeyHelp, splittingKeys, splittingStandard } from '../register/key-help'
+import { Tick } from '../register/tick'
+import {
+  EXTEND,
+  clickOf,
+  pressedBeside,
+  useLineDrag,
+} from '../register/use-grid-mouse'
 import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
 import type { GridLayout } from '#/lib/grid-layout'
@@ -141,6 +152,7 @@ import type {
 } from '#/lib/splitting'
 import type { TreeGuide } from '#/lib/tree'
 import type { Suggestion } from '../register/cell-editor'
+import type { Click } from '../register/use-grid-mouse'
 
 // The 分帳 page (ADR-116): groups and friends as one grid, edited as the
 // accounts page is (ADR-108) and saved with :w in one request; gx opens a
@@ -220,18 +232,6 @@ interface Message {
 interface Range {
   from: number
   to: number
-}
-
-/** A left click on a cell, and the keys held. */
-interface Click {
-  /** A double click. */
-  enter: boolean
-  /** Shift held. */
-  extend: boolean
-  /** Ctrl or ⌘ held. */
-  toggle: boolean
-  x: number
-  y: number
 }
 
 /** The settings of 設定為 asked about before they are saved (ADR-153), by line and in words. */
@@ -447,11 +447,6 @@ export function SplittingGrid({
   } | null>(null)
   /** The ticked lines, by id (standard mode). */
   const [ticked, setTicked] = useState<Set<string>>(new Set())
-  /** Where a click opened the cell editor, for its caret. */
-  const [caretPoint, setCaretPoint] = useState<{
-    x: number
-    y: number
-  } | null>(null)
   /** Standard mode: when the changes were last saved by themselves. */
   const [savedAt, setSavedAt] = useState<number | null>(null)
 
@@ -857,7 +852,6 @@ export function SplittingGrid({
     setEdit('')
     setPick(0)
     setNavigated(false)
-    setCaretPoint(null)
     setMode('insert')
     say(
       kind === 'group'
@@ -1531,7 +1525,6 @@ export function SplittingGrid({
       return true
     }
     setEdit(partyCellText(row, columns[col], rows))
-    setCaretPoint(null)
     setPick(0)
     setNavigated(false)
     return true
@@ -2146,12 +2139,18 @@ export function SplittingGrid({
       // changes; cells that cannot be edited only say why.
       const reason = cellBlocked(list[at], columns[col])
       if (reason) return say(reason)
-      setCaretPoint({ x: click.x, y: click.y })
       startInsertAt(at, col)
       return
     }
     if (mode === 'insert') {
       if (picker ? !applyMembers() : !commitCell(chosenText())) return
+    }
+    if (click.extend) {
+      if (mode !== 'visual') setAnchor(cursor.row)
+      setMode('visual')
+      setCursor({ row: index, col })
+      gridRef.current?.focus({ preventScroll: true })
+      return
     }
     setMode('normal')
     setCursor({ row: index, col })
@@ -2167,7 +2166,6 @@ export function SplittingGrid({
 
   /** Starts editing the cursor's cell from the keyboard; a character typed starts it. */
   function editHere(first?: string) {
-    setCaretPoint(null)
     // Typing does not change a tick.
     if (first !== undefined && current && isTick(current, column)) return
     startInsertAt(cursor.row, cursor.col, first !== undefined)
@@ -2520,7 +2518,6 @@ export function SplittingGrid({
         {canSet && (
           <ContextMenuItem
             onSelect={act(() => {
-              setCaretPoint(null)
               startInsertAt(cursor.row, columns.indexOf('becomes'))
               setCursor((c) => ({ ...c, col: columns.indexOf('becomes') }))
             })}
@@ -2560,6 +2557,19 @@ export function SplittingGrid({
       </ContextMenuContent>
     )
   }
+
+  /** A group's name starts after its arrow: the editor there too. */
+  const editorIn =
+    column === 'name' && current?.kind === 'group' && !current.ref
+      ? ARROW_ROOM
+      : 0
+
+  useLineDrag(
+    scrollRef,
+    !standard && (mode === 'normal' || mode === 'visual')
+      ? (line) => pickCell(line, lines[line].id, cursor.col, EXTEND)
+      : null,
+  )
 
   const feed = useKeyFeed(keymap, 'friends', (k) => {
     if (mode === 'insert') return runInsert(k)
@@ -2654,15 +2664,10 @@ export function SplittingGrid({
               className="min-h-0 flex-1 overflow-auto"
               onContextMenu={onContextLine}
               onMouseDown={(e) => {
-                // Standard mode: a click beside the lines keeps what is typed.
-                const target = e.target as HTMLElement
-                if (
-                  !standard ||
-                  mode !== 'insert' ||
-                  e.button !== 0 ||
-                  target.closest('[data-row-id], [data-cell-editor]')
-                )
-                  return
+                // A click beside the lines keeps what is typed.
+                if (!pressedBeside(e)) return
+                if (mode === 'visual') setMode('normal')
+                if (mode !== 'insert') return
                 e.preventDefault()
                 if (leaveCell()) gridRef.current?.focus({ preventScroll: true })
               }}
@@ -2727,8 +2732,7 @@ export function SplittingGrid({
                       '按「新增朋友」'
                     ) : (
                       <>
-                        按{' '}
-                        <kbd className="font-mono text-foreground">o</kbd>{' '}
+                        按 <KeyHint keys="o" />{' '}
                       </>
                     )}
                     輸入朋友的名字；類型改成「群組」就是一起出遊或同住的群組。
@@ -2841,8 +2845,8 @@ export function SplittingGrid({
                       className="absolute z-30"
                       style={{
                         top: cursor.row * ROW_HEIGHT,
-                        left: layout.lefts[column],
-                        width: layout.widths[column],
+                        left: layout.lefts[column] + editorIn,
+                        width: layout.widths[column] - editorIn,
                       }}
                     >
                       <CellEditor
@@ -2862,7 +2866,6 @@ export function SplittingGrid({
                               : -1
                             : takenIndex(options)
                         }
-                        caretPoint={caretPoint}
                         chips={
                           picker
                             ? picker.members.map((id) => (
@@ -3421,13 +3424,12 @@ function PartyLine({
           >
             {row.kind !== 'group' ? (
               '—'
-            ) : row.archived ? (
-              <CheckIcon
-                className="size-4 text-foreground"
-                aria-label="已封存"
-              />
             ) : (
-              ''
+              <Tick
+                on={row.archived}
+                can={!lockedReason(row, 'archived')}
+                label="已封存"
+              />
             )}
           </span>
         )
@@ -3462,13 +3464,7 @@ function PartyLine({
         e.preventDefault()
         // Right clicks are the context menu's.
         if (e.button !== 0) return
-        onPick(Number(target.dataset.col), {
-          enter: e.detail === 2,
-          extend: e.shiftKey,
-          toggle: e.ctrlKey || e.metaKey,
-          x: e.clientX,
-          y: e.clientY,
-        })
+        onPick(Number(target.dataset.col), clickOf(e))
       }}
     >
       <span

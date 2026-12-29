@@ -1,5 +1,4 @@
 import {
-  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   LinkIcon,
@@ -65,6 +64,13 @@ import { BrandIcon } from '../brand-icon'
 import { CopyButton } from '../copy-button'
 import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, userKeys, userStandard } from '../register/key-help'
+import { Tick } from '../register/tick'
+import {
+  EXTEND,
+  clickOf,
+  pressedBeside,
+  useLineDrag,
+} from '../register/use-grid-mouse'
 import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
 import type { GridLayout } from '#/lib/grid-layout'
@@ -86,6 +92,7 @@ import type {
   UsersBatch,
 } from '#/lib/users'
 import type { Suggestion } from '../register/cell-editor'
+import type { Click } from '../register/use-grid-mouse'
 
 // The users page (ADR-131, ADR-132, ADR-136): users and open links as one
 // grid, edited as the 分帳 page is (ADR-116) and saved with :w. The caller's
@@ -142,18 +149,6 @@ export interface Message {
 interface Range {
   from: number
   to: number
-}
-
-/** A left click on a cell, and the keys held. */
-interface Click {
-  /** A double click. */
-  enter: boolean
-  /** Shift held. */
-  extend: boolean
-  /** Ctrl or ⌘ held. */
-  toggle: boolean
-  x: number
-  y: number
 }
 
 const DRAFT_KEY = 'factual:users'
@@ -306,11 +301,6 @@ export function UserGrid({
   const [tokens, setTokens] = useState<ReadonlyMap<string, string>>(new Map())
   /** The ticked lines, by id (standard mode). */
   const [ticked, setTicked] = useState<Set<string>>(new Set())
-  /** Where a click opened the cell editor, for its caret. */
-  const [caretPoint, setCaretPoint] = useState<{
-    x: number
-    y: number
-  } | null>(null)
   /** Standard mode: when the changes were last saved by themselves. */
   const [savedAt, setSavedAt] = useState<number | null>(null)
 
@@ -584,7 +574,6 @@ export function UserGrid({
       )
     opened.current = { id: row.id, from: cursor }
     setEdit('')
-    setCaretPoint(null)
     setPick(0)
     setNavigated(false)
     setMode('insert')
@@ -1529,9 +1518,15 @@ export function UserGrid({
   /** A click on a cell of a line. */
   function pickCell(index: number, col: number, click: Click) {
     if (!finishEditing()) return
-    setMode('normal')
     setSub(null)
     setCursor({ row: index, col })
+    if (!standard && click.extend) {
+      if (mode !== 'visual') setAnchor(cursor.row)
+      setMode('visual')
+      gridRef.current?.focus({ preventScroll: true })
+      return
+    }
+    setMode('normal')
     if (!standard) {
       if (click.enter) startInsertAt(index, col)
       return
@@ -1547,13 +1542,11 @@ export function UserGrid({
         ? null
         : lockedReason(row, columns[col], me, manage)
     if (reason) return say(reason)
-    setCaretPoint({ x: click.x, y: click.y })
     startInsertAt(index, col)
   }
 
   /** Starts editing the cursor's cell (or own line) from the keyboard. */
   function editHere(first?: string) {
-    setCaretPoint(null)
     if (ownLine) {
       if (ownLine.kind === 'password') {
         startOwn(ownLine, first !== undefined)
@@ -1880,6 +1873,13 @@ export function UserGrid({
     )
   }
 
+  useLineDrag(
+    scrollRef,
+    !standard && (mode === 'normal' || mode === 'visual')
+      ? (line) => pickCell(line, cursor.col, EXTEND)
+      : null,
+  )
+
   const feed = useKeyFeed(keymap, 'users', (k) => {
     if (mode === 'insert') return runInsert(k)
     if (mode === 'command') return runCommandKey(k)
@@ -2158,17 +2158,10 @@ export function UserGrid({
               className="min-h-0 flex-1 overflow-auto"
               onContextMenu={onContextLine}
               onMouseDown={(e) => {
-                // Standard mode: a click beside the lines keeps what is typed.
-                const target = e.target as HTMLElement
-                if (
-                  !standard ||
-                  mode !== 'insert' ||
-                  e.button !== 0 ||
-                  target.closest(
-                    '[data-row-id], [data-own], [data-cell-editor]',
-                  )
-                )
-                  return
+                // A click beside the lines keeps what is typed.
+                if (!pressedBeside(e, '[data-row-id], [data-own]')) return
+                if (mode === 'visual') setMode('normal')
+                if (mode !== 'insert') return
                 e.preventDefault()
                 if (finishEditing())
                   gridRef.current?.focus({ preventScroll: true })
@@ -2275,6 +2268,7 @@ export function UserGrid({
                           row.kind !== 'user'
                         }
                         standard={standard}
+                        canSwitch={!lockedReason(row, 'active', me, manage)}
                         ticked={standard ? ticked.has(row.id) : null}
                         onTick={(shift) => {
                           if (!finishEditing()) return
@@ -2307,7 +2301,6 @@ export function UserGrid({
                             width={layout.widths[column]}
                             options={feed.waiting ? [] : options}
                             pick={takenIndex(options)}
-                            caretPoint={caretPoint}
                             onChange={(value) => {
                               setEdit(value)
                               setPick(0)
@@ -2411,6 +2404,7 @@ function UserLine({
   copied,
   first,
   standard,
+  canSwitch,
   ticked,
   onTick,
   onPick,
@@ -2430,6 +2424,8 @@ function UserLine({
   /** The first link after the users: a rule above it. */
   first: boolean
   standard: boolean
+  /** Whether 啟用 can be switched. */
+  canSwitch: boolean
   /** Standard mode's tick box: whether it is ticked; null in Vim mode. */
   ticked: boolean | null
   onTick: (shift: boolean) => void
@@ -2528,8 +2524,8 @@ function UserLine({
             data-col={col}
             className={cn(cell, 'justify-center', muted, bad)}
           >
-            {row.kind === 'user' && row.active && (
-              <CheckIcon className="size-4 text-foreground" aria-label="啟用" />
+            {row.kind === 'user' && (
+              <Tick on={row.active} can={canSwitch} label="啟用" />
             )}
           </span>
         )
@@ -2558,13 +2554,7 @@ function UserLine({
         e.preventDefault()
         // Right clicks are the context menu's.
         if (e.button !== 0) return
-        onPick(Number(target.dataset.col), {
-          enter: e.detail === 2,
-          extend: e.shiftKey,
-          toggle: e.ctrlKey || e.metaKey,
-          x: e.clientX,
-          y: e.clientY,
-        })
+        onPick(Number(target.dataset.col), clickOf(e))
       }}
     >
       <span

@@ -1,7 +1,7 @@
 import { ChevronDownIcon, ChevronRightIcon, LockIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
-import { Hints } from '#/components/hints'
+import { Hints, KeyHint } from '#/components/hints'
 import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
@@ -90,6 +90,12 @@ import { plainWords, rebaseLines } from '#/lib/standard'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, friendKeys, friendStandard } from '../register/key-help'
+import {
+  EXTEND,
+  clickOf,
+  pressedBeside,
+  useLineDrag,
+} from '../register/use-grid-mouse'
 import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
 import type { GridLayout } from '#/lib/grid-layout'
@@ -114,6 +120,7 @@ import type {
   Tally,
 } from '#/lib/split-lines'
 import type { Suggestion } from '../register/cell-editor'
+import type { Click } from '../register/use-grid-mouse'
 
 // The shared expenses with a friend (M12, ADR-106) or in a group (M13,
 // ADR-115): a grid edited as the goals page is, saved with :w through the
@@ -187,18 +194,6 @@ interface Message {
 interface Range {
   from: number
   to: number
-}
-
-/** A left click on a cell, and the keys held. */
-interface Click {
-  /** A double click. */
-  enter: boolean
-  /** Shift held. */
-  extend: boolean
-  /** Ctrl or ⌘ held. */
-  toggle: boolean
-  x: number
-  y: number
 }
 
 /** Whose expenses the grid edits. */
@@ -400,11 +395,6 @@ export function ExpenseGrid({
   const [sub, setSub] = useState<number | null>(null)
   /** The ticked lines, by id (standard mode). */
   const [ticked, setTicked] = useState<Set<string>>(new Set())
-  /** Where a click opened the cell editor, for its caret. */
-  const [caretPoint, setCaretPoint] = useState<{
-    x: number
-    y: number
-  } | null>(null)
   /** Standard mode: when the changes were last saved by themselves. */
   const [savedAt, setSavedAt] = useState<number | null>(null)
 
@@ -717,7 +707,6 @@ export function ExpenseGrid({
     setPick(0)
     setNavigated(false)
     setBulk(false)
-    setCaretPoint(null)
     setMode('insert')
     say(hint)
   }
@@ -1606,7 +1595,6 @@ export function ExpenseGrid({
     }
     setCursor((c) => ({ ...c, col }))
     setEdit(cellText(row, columns[col]))
-    setCaretPoint(null)
     setPick(0)
     setNavigated(false)
     return true
@@ -2181,7 +2169,6 @@ export function ExpenseGrid({
       const row = rows.at(index)
       const reason = row ? cellLocked(row, columns[col]) : null
       if (reason) return say(reason)
-      setCaretPoint({ x: click.x, y: click.y })
       startInsertAt(index, col, false, null)
       return
     }
@@ -2215,7 +2202,6 @@ export function ExpenseGrid({
       // The 合計 line says where to fix the total; a member's name is shown only.
       if (k === memberCount) return footerAction(index)
       if (!lineField(columns[col])) return
-      setCaretPoint({ x: click.x, y: click.y })
       startInsertAt(index, col, false, k)
       return
     }
@@ -2243,7 +2229,6 @@ export function ExpenseGrid({
 
   /** Starts editing the cursor's cell from the keyboard. */
   function editHere(first?: string) {
-    setCaretPoint(null)
     startInsertAt(cursor.row, cursor.col, first !== undefined)
     if (first !== undefined) setEdit(first)
   }
@@ -2541,6 +2526,13 @@ export function ExpenseGrid({
     )
   }
 
+  useLineDrag(
+    scrollRef,
+    !standard && (mode === 'normal' || mode === 'visual')
+      ? (line) => pickCell(line, cursor.col, EXTEND)
+      : null,
+  )
+
   const feed = useKeyFeed(keymap, 'friends', (k) => {
     if (mode === 'insert') return runInsert(k)
     if (mode === 'command') return runCommandKey(k)
@@ -2654,15 +2646,10 @@ export function ExpenseGrid({
               className="min-h-0 flex-1 overflow-auto"
               onContextMenu={onContextLine}
               onMouseDown={(e) => {
-                // Standard mode: a click beside the lines keeps what is typed.
-                const target = e.target as HTMLElement
-                if (
-                  !standard ||
-                  mode !== 'insert' ||
-                  e.button !== 0 ||
-                  target.closest('[data-row-id], [data-cell-editor]')
-                )
-                  return
+                // A click beside the lines keeps what is typed.
+                if (!pressedBeside(e)) return
+                if (mode === 'visual') endVisual()
+                if (mode !== 'insert') return
                 e.preventDefault()
                 if (leaveCell()) gridRef.current?.focus({ preventScroll: true })
               }}
@@ -2728,8 +2715,7 @@ export function ExpenseGrid({
                       '按「新增分帳」新增一筆'
                     ) : (
                       <>
-                        按 <kbd className="font-mono text-foreground">o</kbd>{' '}
-                        新增一筆
+                        按 <KeyHint keys="o" /> 新增一筆
                       </>
                     )}
                     ，例如：晚餐 2400，我付的，平分。
@@ -2885,7 +2871,6 @@ export function ExpenseGrid({
                         width={layout.widths[column]}
                         options={feed.waiting ? [] : options}
                         pick={takenIndex(options)}
-                        caretPoint={caretPoint}
                         onChange={(value) => {
                           setEdit(value)
                           setPick(0)
@@ -2977,17 +2962,6 @@ export function ExpenseGrid({
       </div>
     </div>
   )
-}
-
-/** A left click on a cell as the grid takes it. */
-function clickOf(e: React.MouseEvent): Click {
-  return {
-    enter: e.detail === 2,
-    extend: e.shiftKey,
-    toggle: e.ctrlKey || e.metaKey,
-    x: e.clientX,
-    y: e.clientY,
-  }
 }
 
 function ExpenseLine({

@@ -14,12 +14,6 @@ import {
   ContextMenuShortcut,
   ContextMenuTrigger,
 } from '#/components/ui/context-menu'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from '#/components/ui/tooltip'
 import { api } from '#/lib/api'
 import { apiErrorMessage, errorCodeMessage } from '#/lib/apiError'
 import { commandsOf } from '#/lib/commands'
@@ -51,9 +45,14 @@ import {
   notificationKeys,
   notificationStandard,
 } from '../register/key-help'
+import {
+  EXTEND,
+  clickOf,
+  pressedBeside,
+  useLineDrag,
+} from '../register/use-grid-mouse'
 import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
-import { usePeek } from '../register/use-peek'
 import type { Key, Keymap } from '#/lib/keymap'
 import type {
   BudgetsById,
@@ -64,9 +63,10 @@ import type {
   Want,
   Wants,
 } from '#/lib/phone-notifications'
+import type { Click } from '../register/use-grid-mouse'
 
-// The 手機通知 page's grid (ADR-243): a notification a line, in full in a
-// popover under the mouse or with K (ADR-247). Nothing is typed here: `dd` deletes or brings back, and
+// The 手機通知 page's grid (ADR-243): a notification a line, the cursor's
+// in full below them (ADR-253). Nothing is typed here: `dd` deletes or brings back, and
 // `gx` opens the transaction one was recorded on. What waits for :w is kept
 // beside the notifications by id, so new ones appear meanwhile; the cursor
 // and the selection keep to their notifications by id too. Lines mean what
@@ -194,8 +194,6 @@ export function NotificationGrid({
   const [problems, setProblems] = useState<Map<string, string>>(new Map())
   const [saving, setSaving] = useState(false)
   const [help, setHelp] = useState(false)
-  /** The notification K shows in full. */
-  const [peek, setPeek] = usePeek()
   const [ticked, setTicked] = useState<Set<string>>(new Set())
   const [savedAt, setSavedAt] = useState<number | null>(null)
 
@@ -539,8 +537,6 @@ export function NotificationGrid({
         return done(toFilter)
       case '?':
         return done(() => setHelp(true))
-      case 'K':
-        return done(() => setPeek(current?.id ?? null))
       case '<C-s>':
       case '<D-s>':
         return done(() => {
@@ -646,14 +642,14 @@ export function NotificationGrid({
     tickFrom.current = placeAt(index)
   }
 
-  function pickLine(index: number, e: React.MouseEvent) {
+  function pickLine(index: number, click: Click) {
     const at = placeAt(index)
     if (standard) {
       setCursor(at)
-      if (e.shiftKey) return tickRange(index)
-      if (e.ctrlKey || e.metaKey) return toggleTick(index)
+      if (click.extend) return tickRange(index)
+      if (click.toggle) return toggleTick(index)
       tickFrom.current = at
-    } else if (e.shiftKey) {
+    } else if (click.extend) {
       if (mode !== 'visual') setAnchor(placeAt(row))
       setMode('visual')
       setCursor(at)
@@ -663,7 +659,7 @@ export function NotificationGrid({
       setCursor(at)
     }
     gridRef.current?.focus({ preventScroll: true })
-    if (e.detail === 2 && notificationLink(lines[index].base))
+    if (click.enter && notificationLink(lines[index].base))
       openTransaction(lines[index])
   }
 
@@ -808,11 +804,16 @@ export function NotificationGrid({
     )
   }
 
-  const feed = useKeyFeed(keymap, 'notifications', (k) => {
-    // K's popover stays until the next key.
-    if (peek !== null) setPeek(null)
-    return mode === 'command' ? runCommandKey(k) : runNormal(k)
-  })
+  useLineDrag(
+    scrollRef,
+    !standard && (mode === 'normal' || mode === 'visual')
+      ? (line) => pickLine(line, EXTEND)
+      : null,
+  )
+
+  const feed = useKeyFeed(keymap, 'notifications', (k) =>
+    mode === 'command' ? runCommandKey(k) : runNormal(k),
+  )
 
   // ---------- render
 
@@ -871,6 +872,10 @@ export function NotificationGrid({
               ref={scrollRef}
               className="min-h-0 flex-1 overflow-auto"
               onContextMenu={onContextLine}
+              onMouseDown={(e) => {
+                if (mode === 'visual' && pressedBeside(e, '[data-line]'))
+                  setMode('normal')
+              }}
             >
               <div style={{ width: layout.width }} className="relative">
                 <div
@@ -946,35 +951,31 @@ export function NotificationGrid({
                       />
                     </>
                   )}
-                  {/* A pause before each, so that crossing the list with
-                      the mouse opens none. */}
-                  <TooltipProvider delayDuration={400} skipDelayDuration={0}>
-                    {virtualizer.getVirtualItems().map((item) => (
-                      <LineView
-                        key={lines[item.index].id}
-                        line={lines[item.index]}
-                        index={item.index}
-                        budgets={budgets}
-                        template={layout.template}
-                        problem={problems.get(lines[item.index].id)}
-                        ticked={
-                          standard ? ticked.has(lines[item.index].id) : null
-                        }
-                        onPick={(e) => pickLine(item.index, e)}
-                        onTick={(e) => {
-                          if (e.shiftKey) tickRange(item.index)
-                          else toggleTick(item.index)
-                        }}
-                        peek={peek === lines[item.index].id}
-                      />
-                    ))}
-                  </TooltipProvider>
+                  {virtualizer.getVirtualItems().map((item) => (
+                    <LineView
+                      key={lines[item.index].id}
+                      line={lines[item.index]}
+                      index={item.index}
+                      budgets={budgets}
+                      template={layout.template}
+                      problem={problems.get(lines[item.index].id)}
+                      ticked={
+                        standard ? ticked.has(lines[item.index].id) : null
+                      }
+                      onPick={(click) => pickLine(item.index, click)}
+                      onTick={(e) => {
+                        if (e.shiftKey) tickRange(item.index)
+                        else toggleTick(item.index)
+                      }}
+                    />
+                  ))}
                 </div>
               </div>
             </div>
           </ContextMenuTrigger>
           {lineMenu()}
         </ContextMenu>
+        {current && <FullText line={current} />}
       </div>
 
       <KeyHelp
@@ -1013,7 +1014,7 @@ export function NotificationGrid({
             text={
               standard
                 ? 'Delete 刪除 · Enter 開啟交易 · 右鍵更多動作 · 改完自動儲存'
-                : 'jk 移動 · K 看全文 · dd 刪除 · gx 開啟交易 · V 選取 · / 篩選 · :w 儲存 · ? 快捷鍵'
+                : 'jk 移動 · dd 刪除 · gx 開啟交易 · V 選取 · / 篩選 · :w 儲存 · ? 快捷鍵'
             }
           />
         )}
@@ -1037,7 +1038,6 @@ function LineView({
   ticked,
   onPick,
   onTick,
-  peek,
 }: {
   line: NotificationLine
   index: number
@@ -1046,10 +1046,8 @@ function LineView({
   problem: string | undefined
   /** null outside standard mode. */
   ticked: boolean | null
-  onPick: (e: React.MouseEvent) => void
+  onPick: (click: Click) => void
   onTick: (e: React.MouseEvent) => void
-  /** Whether K shows it in full. */
-  peek: boolean
 }) {
   const link = line.status === 'recorded' ? notificationLink(line.base) : null
   const text = (c: NotificationColumn) => notificationCellText(line, c, budgets)
@@ -1075,7 +1073,7 @@ function LineView({
       onMouseDown={(e) => {
         if (e.button !== 0 || (e.target as HTMLElement).closest('a')) return
         e.preventDefault()
-        onPick(e)
+        onPick(clickOf(e))
       }}
     >
       <span
@@ -1118,22 +1116,20 @@ function LineView({
       <span className={cell}>
         <span className="truncate">{text('app')}</span>
       </span>
-      <InFull line={line} budgets={budgets} peek={peek}>
-        <span className={cell}>
-          <span className="truncate">{text('title')}</span>
-        </span>
-        <span className={cn(cell, 'gap-2')}>
-          <span className="truncate">{text('text')}</span>
-          {line.base.times > 1 && (
-            <span
-              className="shrink-0 font-mono text-xs text-muted-foreground"
-              title={`兩分鐘內收到 ${line.base.times} 次`}
-            >
-              ×{line.base.times}
-            </span>
-          )}
-        </span>
-      </InFull>
+      <span className={cell}>
+        <span className="truncate">{text('title')}</span>
+      </span>
+      <span className={cn(cell, 'gap-2')}>
+        <span className="truncate">{text('text')}</span>
+        {line.base.times > 1 && (
+          <span
+            className="shrink-0 font-mono text-xs text-muted-foreground"
+            title={`兩分鐘內收到 ${line.base.times} 次`}
+          >
+            ×{line.base.times}
+          </span>
+        )}
+      </span>
       <span
         className={cn(cell, 'gap-1', tone[line.status])}
         title={recordHint(line, budgets)}
@@ -1158,62 +1154,34 @@ function LineView({
 }
 
 /**
- * A line's 標題 and 內容 cells, with the notification as the phone showed it,
- * line breaks and all, in a popover: opened with K, or by hovering them
- * when they are cut off (as the register's 發票 cell, ADR-231).
+ * The cursor's notification as the phone showed it, line breaks and all: the
+ * foot of the list's own frame, always as high, so nothing moves with the
+ * cursor and a long one scrolls. Its text can be selected with the mouse.
  */
-function InFull({
-  line,
-  budgets,
-  peek,
-  children,
-}: {
-  line: NotificationLine
-  budgets: BudgetsById
-  peek: boolean
-  children: React.ReactNode
-}) {
-  const [hovered, setHovered] = useState(false)
-  const cells = useRef<HTMLDivElement>(null)
+function FullText({ line }: { line: NotificationLine }) {
   const n = line.base
-  const cutOff = () =>
-    [...(cells.current?.querySelectorAll('.truncate') ?? [])].some(
-      (e) => e.scrollWidth > e.clientWidth,
-    )
   return (
-    <Tooltip
-      open={peek || hovered}
-      onOpenChange={(open) => setHovered(open && cutOff())}
+    <section
+      // Each notification from its beginning.
+      key={line.id}
+      aria-label="通知全文"
+      className="h-34 shrink-0 cursor-text overflow-y-auto border-t border-rule bg-card px-4 py-2 text-sm leading-relaxed"
     >
-      <TooltipTrigger asChild>
-        <div ref={cells} className="col-span-2 grid grid-cols-subgrid">
-          {children}
-        </div>
-      </TooltipTrigger>
-      <TooltipContent
-        side="top"
-        align="start"
-        sideOffset={4}
-        collisionPadding={8}
-        className="max-w-xl p-0 text-sm"
-      >
-        <div className="max-h-[calc(var(--radix-tooltip-content-available-height)-1rem)] overflow-y-auto px-3 py-2 leading-relaxed">
-          <p className="font-medium break-words">{n.title || n.app}</p>
-          <p className="text-xs text-muted-foreground">
-            {[
-              n.title && n.app,
-              receivedText(n.receivedAt),
-              n.times > 1 && `收到 ${n.times} 次`,
-              recordHint(line, budgets),
-            ]
-              .filter(Boolean)
-              .join(' · ')}
-          </p>
-          {n.text && (
-            <p className="mt-1.5 break-words whitespace-pre-wrap">{n.text}</p>
-          )}
-        </div>
-      </TooltipContent>
-    </Tooltip>
+      <div className="flex items-baseline justify-between gap-x-6">
+        <span className="min-w-0 font-medium break-words">
+          {n.title || n.app}
+        </span>
+        <span className="shrink-0 text-xs text-muted-foreground">
+          {[
+            n.title && n.app,
+            receivedText(n.receivedAt),
+            n.times > 1 && `收到 ${n.times} 次`,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </span>
+      </div>
+      <p className="mt-1 break-words whitespace-pre-wrap">{n.text}</p>
+    </section>
   )
 }

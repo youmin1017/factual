@@ -1,7 +1,6 @@
 import { Link, useNavigate } from '@tanstack/react-router'
 import {
   ArrowRightLeftIcon,
-  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   LockIcon,
@@ -10,7 +9,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
-import { Hints } from '#/components/hints'
+import { Hints, KeyHint } from '#/components/hints'
 import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
@@ -81,6 +80,13 @@ import { plainWords, rebaseLines } from '#/lib/standard'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, scheduleKeys, scheduleStandard } from '../register/key-help'
+import { Tick } from '../register/tick'
+import {
+  EXTEND,
+  clickOf,
+  pressedBeside,
+  useLineDrag,
+} from '../register/use-grid-mouse'
 import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
 import type { GridLayout } from '#/lib/grid-layout'
@@ -95,6 +101,7 @@ import type {
   ScheduleStatus,
 } from '#/lib/schedules'
 import type { Suggestion } from '../register/cell-editor'
+import type { Click } from '../register/use-grid-mouse'
 
 // The schedules page (ADR-084): a grid edited as the register is, saved
 // with :w through the batch endpoint, drafts kept locally (ADR-043).
@@ -160,18 +167,6 @@ interface Message {
 interface Range {
   from: number
   to: number
-}
-
-/** A left click on a cell, and the keys held. */
-interface Click {
-  /** A double click. */
-  enter: boolean
-  /** Shift held. */
-  extend: boolean
-  /** Ctrl or ⌘ held. */
-  toggle: boolean
-  x: number
-  y: number
 }
 
 interface Props {
@@ -307,11 +302,6 @@ export function ScheduleGrid({
   )
   /** The ticked lines, by id (standard mode). */
   const [ticked, setTicked] = useState<Set<string>>(new Set())
-  /** Where a click opened the cell editor, for its caret. */
-  const [caretPoint, setCaretPoint] = useState<{
-    x: number
-    y: number
-  } | null>(null)
   /** Standard mode: when the changes were last saved by themselves. */
   const [savedAt, setSavedAt] = useState<number | null>(null)
 
@@ -576,7 +566,6 @@ export function ScheduleGrid({
     setPick(0)
     setNavigated(false)
     setBulk(false)
-    setCaretPoint(null)
     setMode('insert')
     tell(
       '選週期：從清單選或打字；Tab 到下一行，Enter 完成，Ctrl-c 取消',
@@ -1021,7 +1010,6 @@ export function ScheduleGrid({
     }
     setRuleAt({ id: row.id, field: to })
     setEdit(fieldEditText(formOf(row), to))
-    setCaretPoint(null)
     setPick(0)
     setNavigated(false)
     return true
@@ -1240,7 +1228,6 @@ export function ScheduleGrid({
     }
     setCursor((c) => ({ ...c, col }))
     setEdit(scheduleCellText(row, columns[col], ctx, nextOf(row, today, off)))
-    setCaretPoint(null)
     setPick(0)
     setNavigated(false)
     return true
@@ -1822,7 +1809,6 @@ export function ScheduleGrid({
     setRuleAt({ id: row.id, field })
     gridRef.current?.focus({ preventScroll: true })
     if (!standard && !click.enter) return
-    setCaretPoint({ x: click.x, y: click.y })
     startRuleEdit(index, field)
   }
 
@@ -1831,6 +1817,8 @@ export function ScheduleGrid({
     if (standard) {
       if (!leaveCell()) return
       setCursor({ row: index, col })
+      // From the rule's lines back to the schedule's own.
+      setRuleAt(null)
       if (click.extend) return tickRange(tickFrom.current, index)
       if (click.toggle) return toggleTick(index)
       tickFrom.current = index
@@ -1843,7 +1831,6 @@ export function ScheduleGrid({
         return
       }
       // A click edits the cell at once, the caret where it was.
-      setCaretPoint({ x: click.x, y: click.y })
       startInsertAt(index, col)
       return
     }
@@ -1852,6 +1839,7 @@ export function ScheduleGrid({
       !(ruleEdit ? commitRule(chosenText()) : commitCell(edit))
     )
       return
+    setRuleAt(null)
     if (click.extend) {
       if (mode !== 'visual') setAnchor(cursor.row)
       setMode('visual')
@@ -1867,7 +1855,6 @@ export function ScheduleGrid({
 
   /** Starts editing the cursor's cell from the keyboard. */
   function editHere(first?: string) {
-    setCaretPoint(null)
     if (column === 'rule')
       return startRuleEdit(cursor.row, ruleField ?? 'freq', first)
     startInsertAt(cursor.row, cursor.col, first !== undefined)
@@ -2169,6 +2156,13 @@ export function ScheduleGrid({
     )
   }
 
+  useLineDrag(
+    scrollRef,
+    !standard && (mode === 'normal' || mode === 'visual')
+      ? (line) => pickCell(line, cursor.col, EXTEND)
+      : null,
+  )
+
   const feed = useKeyFeed(keymap, 'schedules', (k) => {
     if (mode === 'insert') return runInsert(k)
     if (mode === 'command') return runCommandKey(k)
@@ -2224,13 +2218,7 @@ export function ScheduleGrid({
                 e.preventDefault()
                 // Right clicks are the context menu's.
                 if (e.button !== 0) return
-                pickRuleLine(index, field, {
-                  enter: e.detail === 2,
-                  extend: false,
-                  toggle: false,
-                  x: e.clientX,
-                  y: e.clientY,
-                })
+                pickRuleLine(index, field, clickOf(e))
               }}
             >
               {on && (
@@ -2285,7 +2273,6 @@ export function ScheduleGrid({
                     width={ruleValueWidth}
                     options={feed.waiting ? [] : choices}
                     pick={takenIndex(choices)}
-                    caretPoint={caretPoint}
                     onChange={(value) => {
                       setEdit(value)
                       setPick(0)
@@ -2415,15 +2402,10 @@ export function ScheduleGrid({
               className="min-h-0 flex-1 overflow-auto"
               onContextMenu={onContextLine}
               onMouseDown={(e) => {
-                // Standard mode: a click beside the lines keeps what is typed.
-                const target = e.target as HTMLElement
-                if (
-                  !standard ||
-                  mode !== 'insert' ||
-                  e.button !== 0 ||
-                  target.closest('[data-row-id], [data-cell-editor]')
-                )
-                  return
+                // A click beside the lines keeps what is typed.
+                if (!pressedBeside(e, '[data-row-id], [data-rule-line]')) return
+                if (mode === 'visual') endVisual()
+                if (mode !== 'insert') return
                 e.preventDefault()
                 if (leaveCell()) gridRef.current?.focus({ preventScroll: true })
               }}
@@ -2487,8 +2469,7 @@ export function ScheduleGrid({
                       '按「新增排程」'
                     ) : (
                       <>
-                        按{' '}
-                        <kbd className="font-mono text-foreground">o</kbd>{' '}
+                        按 <KeyHint keys="o" />{' '}
                       </>
                     )}
                     新增一個，例如每月 5 日的房租、每年 3/15 的保費。
@@ -2594,7 +2575,6 @@ export function ScheduleGrid({
                         width={layout.widths[column]}
                         options={feed.waiting ? [] : options}
                         pick={takenIndex(options)}
-                        caretPoint={caretPoint}
                         onChange={(value) => {
                           setEdit(value)
                           setPick(0)
@@ -2894,12 +2874,12 @@ function ScheduleLine({
             className={cn(cell, 'justify-center')}
             title={row.estimate ? '預估金額：入帳後要確認' : undefined}
           >
-            {row.estimate && (
-              <CheckIcon
-                className="size-3.5 text-kraft-ink"
-                aria-label="預估"
-              />
-            )}
+            <Tick
+              on={row.estimate}
+              can={!managed && !row.deleted}
+              label="預估"
+              className="size-3.5 text-kraft-ink"
+            />
           </span>
         )
       case 'mode':
@@ -2948,13 +2928,7 @@ function ScheduleLine({
         e.preventDefault()
         // Right clicks are the context menu's.
         if (e.button !== 0) return
-        onPick(Number(target.dataset.col), {
-          enter: e.detail === 2,
-          extend: e.shiftKey,
-          toggle: e.ctrlKey || e.metaKey,
-          x: e.clientX,
-          y: e.clientY,
-        })
+        onPick(Number(target.dataset.col), clickOf(e))
       }}
     >
       <span

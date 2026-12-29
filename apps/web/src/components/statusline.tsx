@@ -1,13 +1,15 @@
 import { useQuery } from '@tanstack/react-query'
 import { useMatches, useParams } from '@tanstack/react-router'
+import { SaveIcon, Undo2Icon } from 'lucide-react'
 import { $api } from '#/lib/api'
 import { can } from '#/lib/auth'
 import { accountsQuery, friendsQuery, groupsQuery } from '#/lib/budget'
-import { useEditorStatus } from '#/lib/editorStatus'
+import { pressKeys, useEditorStatus } from '#/lib/editorStatus'
 import { isRegisterGroup, registerGroups } from '#/lib/register-view'
 import { cn } from '#/lib/utils'
 import type { CurrentUser } from '#/lib/auth'
 import type { Budget } from '#/lib/budget'
+import type { EditorStatus } from '#/lib/editorStatus'
 
 declare module '@tanstack/react-router' {
   interface StaticDataRouteOption {
@@ -107,13 +109,56 @@ export function Statusline({ place: { section, page } }: { place: Place }) {
         </span>
       )}
       <span className="flex-1" />
-      {editor && editor.dirty > 0 && (
-        <span className="flex items-center border-l px-3 text-kraft-ink">
-          {editor.dirty} 筆未儲存
-        </span>
-      )}
+      {editor && !editor.standard && <EditorButtons editor={editor} />}
       <Connection />
     </footer>
+  )
+}
+
+/**
+ * What a hand on the mouse needs in Vim mode, whose grids have no bar
+ * (ADR-254): undo, and saving what is not saved.
+ */
+function EditorButtons({ editor }: { editor: EditorStatus }) {
+  if (editor.dirty === 0) return null
+  const button =
+    'flex cursor-pointer items-center gap-1.5 border-l px-3 hover:bg-accent hover:text-foreground'
+  // The grid keeps the focus, and what is being typed.
+  const keep = (e: React.MouseEvent) => e.preventDefault()
+  return (
+    <>
+      {editor.mode === 'normal' && (
+        <button
+          type="button"
+          tabIndex={-1}
+          className={button}
+          onMouseDown={keep}
+          onClick={() => pressKeys(['u'])}
+          title="復原上一個變更（u）；重做是 Ctrl-r"
+        >
+          <Undo2Icon className="size-3.5" />
+          復原
+        </button>
+      )}
+      <button
+        type="button"
+        tabIndex={-1}
+        className={cn(button, 'text-kraft-ink')}
+        onMouseDown={keep}
+        onClick={() =>
+          pressKeys(
+            // Esc keeps the cell being typed in, and leaves the command line.
+            editor.mode === 'insert' || editor.mode === 'command'
+              ? ['<Esc>', '<C-s>']
+              : ['<C-s>'],
+          )
+        }
+        title="儲存（:w）"
+      >
+        <SaveIcon className="size-3.5" />
+        {editor.dirty} 筆未儲存
+      </button>
+    </>
   )
 }
 

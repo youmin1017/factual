@@ -1,5 +1,6 @@
 import { useRouter } from '@tanstack/react-router'
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { addKeyFeed } from '#/lib/editorStatus'
 import {
   InsertMapper,
   NormalMapper,
@@ -80,6 +81,18 @@ export function useKeyFeed(
     queue.current.push(...keys.map((key) => ({ key, jumps })))
     setTick((t) => t + 1)
   }
+
+  // The hint line's and the status line's keys are pressed with the mouse.
+  const press = useEffectEvent((keys: Array<Key>) => {
+    push(keys)
+  })
+  useEffect(
+    () =>
+      addKeyFeed((keys) => {
+        press(keys)
+      }),
+    [],
+  )
 
   /** keydown where nothing is typed into a field, through `mapper`. */
   function mappedKeyDown(mapper: NormalMapper, event: React.KeyboardEvent) {

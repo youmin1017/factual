@@ -3,7 +3,7 @@ import { useNavigate } from '@tanstack/react-router'
 import { ChevronDownIcon, ChevronRightIcon, LayersIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
-import { Hints } from '#/components/hints'
+import { Hints, KeyHint } from '#/components/hints'
 import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
@@ -86,8 +86,19 @@ import {
 } from '#/lib/register'
 import { plainWords, rebaseLines } from '#/lib/standard'
 import { cn } from '#/lib/utils'
-import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
+import {
+  ARROW_ROOM,
+  CellEditor,
+  eraseBeforeCaret,
+  nextPick,
+} from '../register/cell-editor'
 import { KeyHelp, accountKeys, accountStandard } from '../register/key-help'
+import {
+  EXTEND,
+  clickOf,
+  pressedBeside,
+  useLineDrag,
+} from '../register/use-grid-mouse'
 import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
 import { LoanPreviewLine, LoanTermsPlaceholder } from './loan-preview-line'
@@ -107,6 +118,7 @@ import type { Key, Keymap } from '#/lib/keymap'
 import type { LoanFieldValues } from '#/lib/loan'
 import type { LoanCell, LoanRefs } from '#/lib/loan-lines'
 import type { Suggestion } from '../register/cell-editor'
+import type { Click } from '../register/use-grid-mouse'
 
 // The accounts page (ADR-108): a grid edited as the goals page is, whose
 // line order is the accounts' order; saved with :w through the batch
@@ -209,18 +221,6 @@ interface Message {
 interface Range {
   from: number
   to: number
-}
-
-/** A left click on a cell, and the keys held. */
-interface Click {
-  /** A double click. */
-  enter: boolean
-  /** Shift held. */
-  extend: boolean
-  /** Ctrl or ⌘ held. */
-  toggle: boolean
-  x: number
-  y: number
 }
 
 /** A line's state: its content, or only its place in the order. */
@@ -388,11 +388,6 @@ export function AccountGrid({
   const [cellEdit, setCellEdit] = useState<TypedColumn>('name')
   /** The ticked lines, by id (standard mode). */
   const [ticked, setTicked] = useState<Set<string>>(new Set())
-  /** Where a click opened the cell editor, for its caret. */
-  const [caretPoint, setCaretPoint] = useState<{
-    x: number
-    y: number
-  } | null>(null)
   /** Standard mode: when the changes were last saved by themselves. */
   const [savedAt, setSavedAt] = useState<number | null>(null)
 
@@ -799,7 +794,6 @@ export function AccountGrid({
     setEdit('')
     setPick(0)
     setNavigated(false)
-    setCaretPoint(null)
     setMode('insert')
     say('輸入帳戶名稱，例如：台新活存；Tab 到類型和期初餘額')
   }
@@ -1361,7 +1355,6 @@ export function AccountGrid({
     }
     setSub(to)
     setEdit(d.text(cells(to.line)[to.cell]))
-    setCaretPoint(null)
     setPick(0)
     setNavigated(false)
   }
@@ -1455,7 +1448,6 @@ export function AccountGrid({
       setEdit(loanCellText(next, lines[line].cells[0], refs))
       setPick(0)
       setNavigated(false)
-      setCaretPoint(null)
       setSubEdit(true)
       setMode('insert')
     }
@@ -1608,7 +1600,6 @@ export function AccountGrid({
       setEdit(d && first ? d.text(first) : '')
       setPick(0)
       setNavigated(false)
-      setCaretPoint(null)
       setSubEdit(true)
       setMode('insert')
       say(
@@ -1652,7 +1643,6 @@ export function AccountGrid({
   function finishCell(move: 'stay' | 'next' | 'prev' | 'down' | 'up'): boolean {
     const row = commitCell(chosen())
     if (!row) return false
-    setCaretPoint(null)
     if (!row.base && move === 'next') {
       if (cellEdit === 'name') {
         startCell(row, 'kind')
@@ -2283,17 +2273,13 @@ export function AccountGrid({
       const reason =
         lockedHere(row, c) ?? (c === 'cleared' ? '這一欄是算出來的' : null)
       if (reason) return say(reason)
-      const typed =
-        c === 'name' ||
-        c === 'kind' ||
-        (c === 'balance' && row.kind !== 'credit_card')
-      setCaretPoint(typed ? { x: click.x, y: click.y } : null)
       startEdit(index, col)
       return
     }
     if (click.extend) {
       if (mode !== 'visual') setAnchor(cursor.row)
       setMode('visual')
+      setSub(null)
       setCursor({ row: index, col })
       gridRef.current?.focus({ preventScroll: true })
       return
@@ -2307,7 +2293,6 @@ export function AccountGrid({
 
   /** Starts editing the cursor's cell from the keyboard, with `first` typed. */
   function editHere(first?: string) {
-    setCaretPoint(null)
     const clear = first !== undefined
     if (sub) {
       startSubEdit(clear)
@@ -2646,6 +2631,20 @@ export function AccountGrid({
     )
   }
 
+  /** Where a name starts in its cell, indented under a group's head and after its arrow. */
+  const editorIn =
+    mode === 'insert' && cellEdit === 'name' && current
+      ? (runs.has(cursor.row) ? GROUP_INDENT : 0) +
+        (foldable(current) ? ARROW_ROOM : 0)
+      : 0
+
+  useLineDrag(
+    scrollRef,
+    !standard && (mode === 'normal' || mode === 'visual')
+      ? (line) => pickCell(line, cursor.col, EXTEND)
+      : null,
+  )
+
   const feed = useKeyFeed(keymap, 'accounts', (k) => {
     if (mode === 'insert') return runInsert(k)
     if (mode === 'command') return runCommandKey(k)
@@ -2737,15 +2736,10 @@ export function AccountGrid({
               className="min-h-0 flex-1 overflow-auto"
               onContextMenu={onContextLine}
               onMouseDown={(e) => {
-                // Standard mode: a click beside the lines keeps what is typed.
-                const target = e.target as HTMLElement
-                if (
-                  !standard ||
-                  mode !== 'insert' ||
-                  e.button !== 0 ||
-                  target.closest('[data-row-id], [data-cell-editor]')
-                )
-                  return
+                // A click beside the lines keeps what is typed.
+                if (!pressedBeside(e)) return
+                if (mode === 'visual') endVisual()
+                if (mode !== 'insert') return
                 e.preventDefault()
                 if (finishEditing())
                   gridRef.current?.focus({ preventScroll: true })
@@ -2810,8 +2804,7 @@ export function AccountGrid({
                       '按「新增帳戶」'
                     ) : (
                       <>
-                        按{' '}
-                        <kbd className="font-mono text-foreground">o</kbd>{' '}
+                        按 <KeyHint keys="o" />{' '}
                       </>
                     )}
                     新增你的銀行帳戶、信用卡和現金，填入今天的餘額，預算就從這些錢開始。
@@ -2879,8 +2872,11 @@ export function AccountGrid({
                             data-cell-editor
                             className="absolute top-0 z-30"
                             style={{
-                              left: layout.lefts[cellEdit],
-                              width: Math.max(layout.widths[cellEdit], 120),
+                              left: layout.lefts[cellEdit] + editorIn,
+                              width: Math.max(
+                                layout.widths[cellEdit] - editorIn,
+                                120,
+                              ),
                             }}
                           >
                             <CellEditor
@@ -2897,7 +2893,6 @@ export function AccountGrid({
                               width={Math.max(layout.widths[cellEdit], 120)}
                               options={feed.waiting ? [] : editOptions()}
                               pick={taken(editOptions())}
-                              caretPoint={caretPoint}
                               onChange={(value) => {
                                 setEdit(value)
                                 setPick(0)
@@ -2993,19 +2988,13 @@ export function AccountGrid({
                                   cell: Number(cell?.dataset.cell ?? 0),
                                 }
                                 // A double click edits the cell, as on any
-                                // line; in standard mode a click does, the
-                                // caret where it was.
+                                // line; in standard mode a click does.
                                 if ((standard || e.detail === 2) && cell) {
                                   setCursor((c) => ({ ...c, row: index }))
                                   setSub({
                                     line: target.line,
                                     cell: target.cell,
                                   })
-                                  setCaretPoint(
-                                    standard
-                                      ? { x: e.clientX, y: e.clientY }
-                                      : null,
-                                  )
                                   startSubEdit(false, target)
                                   return
                                 }
@@ -3098,7 +3087,6 @@ export function AccountGrid({
                                         feed.waiting ? [] : editOptions()
                                       }
                                       pick={taken(editOptions())}
-                                      caretPoint={caretPoint}
                                       onChange={(value) => {
                                         setEdit(value)
                                         setPick(0)
@@ -3237,6 +3225,8 @@ export function AccountGrid({
  * under the middle of the head's icon, as the tree lines of the budget page.
  */
 const GROUP_STROKE = 11
+/** How much further in its cards' names start than the others' (pl-7 for px-2). */
+const GROUP_INDENT = 20
 
 /**
  * The head over cards sharing a limit: the group's name, the limit and what
@@ -3522,13 +3512,7 @@ function AccountLine({
         e.preventDefault()
         // Right clicks are the context menu's.
         if (e.button !== 0) return
-        onPick(Number(target.dataset.col), {
-          enter: e.detail === 2,
-          extend: e.shiftKey,
-          toggle: e.ctrlKey || e.metaKey,
-          x: e.clientX,
-          y: e.clientY,
-        })
+        onPick(Number(target.dataset.col), clickOf(e))
       }}
     >
       <span

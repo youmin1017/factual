@@ -1,7 +1,7 @@
 import { CheckIcon, LinkIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
-import { Hints } from '#/components/hints'
+import { Hints, KeyHint } from '#/components/hints'
 import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
@@ -57,6 +57,12 @@ import { plainWords, rebaseLines } from '#/lib/standard'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, goalKeys, goalStandard } from '../register/key-help'
+import {
+  EXTEND,
+  clickOf,
+  pressedBeside,
+  useLineDrag,
+} from '../register/use-grid-mouse'
 import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
 import type {
@@ -72,6 +78,7 @@ import type { GridLayout } from '#/lib/grid-layout'
 import type { Key, Keymap } from '#/lib/keymap'
 import type { Context } from '#/lib/register'
 import type { Suggestion } from '../register/cell-editor'
+import type { Click } from '../register/use-grid-mouse'
 
 // The goals page (ADR-094): a grid edited as the schedules page is, whose
 // line order is the goals' priority; saved with :w through the batch
@@ -148,18 +155,6 @@ interface Message {
 interface Range {
   from: number
   to: number
-}
-
-/** A left click on a cell, and the keys held. */
-interface Click {
-  /** A double click. */
-  enter: boolean
-  /** Shift held. */
-  extend: boolean
-  /** Ctrl or ⌘ held. */
-  toggle: boolean
-  x: number
-  y: number
 }
 
 /** A line's state: its content, or only its place in the priority. */
@@ -291,11 +286,6 @@ export function GoalGrid({
   const [help, setHelp] = useState(false)
   /** The ticked lines, by id (standard mode). */
   const [ticked, setTicked] = useState<Set<string>>(new Set())
-  /** Where a click opened the cell editor, for its caret. */
-  const [caretPoint, setCaretPoint] = useState<{
-    x: number
-    y: number
-  } | null>(null)
   /** Standard mode: when the changes were last saved by themselves. */
   const [savedAt, setSavedAt] = useState<number | null>(null)
 
@@ -508,7 +498,6 @@ export function GoalGrid({
     setPick(0)
     setNavigated(false)
     setBulk(false)
-    setCaretPoint(null)
     setMode('insert')
     say('輸入名稱，例如：羽球拍、日本旅遊、備用金；Tab 到下一欄')
   }
@@ -967,7 +956,6 @@ export function GoalGrid({
     }
     setCursor((c) => ({ ...c, col }))
     setEdit(goalCellText(row, columns[col], ctx))
-    setCaretPoint(null)
     setPick(0)
     setNavigated(false)
     return true
@@ -1447,7 +1435,6 @@ export function GoalGrid({
       const row = rows.at(index)
       const reason = row ? editable(row, columns[col]) : null
       if (reason) return say(reason)
-      setCaretPoint({ x: click.x, y: click.y })
       startInsertAt(index, col)
       return
     }
@@ -1467,7 +1454,6 @@ export function GoalGrid({
 
   /** Starts editing the cursor's cell from the keyboard. */
   function editHere(first?: string) {
-    setCaretPoint(null)
     startInsertAt(cursor.row, cursor.col, first !== undefined)
     if (first !== undefined) setEdit(first)
   }
@@ -1748,6 +1734,13 @@ export function GoalGrid({
     )
   }
 
+  useLineDrag(
+    scrollRef,
+    !standard && (mode === 'normal' || mode === 'visual')
+      ? (line) => pickCell(line, cursor.col, EXTEND)
+      : null,
+  )
+
   const feed = useKeyFeed(keymap, 'goals', (k) => {
     if (mode === 'insert') return runInsert(k)
     if (mode === 'command') return runCommandKey(k)
@@ -1884,15 +1877,10 @@ export function GoalGrid({
               className="min-h-0 flex-1 overflow-auto"
               onContextMenu={onContextLine}
               onMouseDown={(e) => {
-                // Standard mode: a click beside the lines keeps what is typed.
-                const target = e.target as HTMLElement
-                if (
-                  !standard ||
-                  mode !== 'insert' ||
-                  e.button !== 0 ||
-                  target.closest('[data-row-id], [data-cell-editor]')
-                )
-                  return
+                // A click beside the lines keeps what is typed.
+                if (!pressedBeside(e)) return
+                if (mode === 'visual') endVisual()
+                if (mode !== 'insert') return
                 e.preventDefault()
                 if (leaveCell()) gridRef.current?.focus({ preventScroll: true })
               }}
@@ -1956,8 +1944,7 @@ export function GoalGrid({
                       '按「新增目標」'
                     ) : (
                       <>
-                        按{' '}
-                        <kbd className="font-mono text-foreground">o</kbd>{' '}
+                        按 <KeyHint keys="o" />{' '}
                       </>
                     )}
                     新增一個，例如想買的羽球拍、明年一月的旅行、六個月的備用金。上面的優先。
@@ -2057,7 +2044,6 @@ export function GoalGrid({
                         width={layout.widths[column]}
                         options={feed.waiting ? [] : options}
                         pick={takenIndex(options)}
-                        caretPoint={caretPoint}
                         onChange={(value) => {
                           setEdit(value)
                           setPick(0)
@@ -2412,13 +2398,7 @@ function GoalLine({
         e.preventDefault()
         // Right clicks are the context menu's.
         if (e.button !== 0) return
-        onPick(Number(target.dataset.col), {
-          enter: e.detail === 2,
-          extend: e.shiftKey,
-          toggle: e.ctrlKey || e.metaKey,
-          x: e.clientX,
-          y: e.clientY,
-        })
+        onPick(Number(target.dataset.col), clickOf(e))
       }}
     >
       <span

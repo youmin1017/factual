@@ -13,6 +13,7 @@ import {
   splitLinesOf,
 } from '#/lib/register'
 import { cn } from '#/lib/utils'
+import { Hints, KeyHint } from '../hints'
 import { CellEditor, eraseBeforeCaret, nextPick } from './cell-editor'
 import { useKeyFeed } from './use-key-feed'
 import type { Key, Keymap } from '#/lib/keymap'
@@ -118,11 +119,6 @@ export function SplitEditor({
     redo: Array<Array<SplitLine>>
   }>({ undo: [], redo: [] })
   const pending = useRef('')
-  /** Where a click opened the cell editor, for its caret (standard mode). */
-  const [caretPoint, setCaretPoint] = useState<{
-    x: number
-    y: number
-  } | null>(null)
   const boxRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLElement>(null)
 
@@ -213,7 +209,6 @@ export function SplitEditor({
     const index = Math.max(0, Math.min(at, lines.length))
     change(lines.toSpliced(index, 0, line))
     setCursor({ line: index, col: splitColumns.indexOf('category') })
-    setCaretPoint(null)
     setEdit('')
     setPick(0)
     setNavigated(false)
@@ -403,7 +398,6 @@ export function SplitEditor({
       if (!editable(line, splitColumns[col])) break
     }
     setCursor((c) => ({ ...c, col }))
-    setCaretPoint(null)
     setEdit(cellText(line, splitColumns[col]))
     setPick(0)
     setNavigated(false)
@@ -449,7 +443,6 @@ export function SplitEditor({
         return true
       case 'Enter':
       case 'F2':
-        setCaretPoint(null)
         startInsert()
         return true
       case 'Delete':
@@ -460,7 +453,6 @@ export function SplitEditor({
         return true
     }
     if ([...e.key].length === 1) {
-      setCaretPoint(null)
       startInsert(true)
       setEdit(e.key)
       return true
@@ -697,8 +689,8 @@ export function SplitEditor({
             </button>
           </span>
         ) : (
-          <span className="shrink-0 font-mono text-xs text-muted-foreground">
-            o 新增一行 · dd 刪除 · q 完成 · ? 快捷鍵
+          <span className="shrink-0 text-xs">
+            <Hints text="o 新增一行 · dd 刪除 · q 完成 · ? 快捷鍵" />
           </span>
         )}
       </header>
@@ -749,8 +741,7 @@ export function SplitEditor({
               </p>
             ) : (
               <p className="px-4 py-2 text-sm text-muted-foreground">
-                沒有拆分行。按{' '}
-                <kbd className="font-mono text-foreground">o</kbd> 新增一行。
+                沒有拆分行。按 <KeyHint keys="o" /> 新增一行。
               </p>
             ))}
           {lines.map((line, i) => {
@@ -817,7 +808,6 @@ export function SplitEditor({
                         setCursor({ line: i, col })
                         // Standard mode edits on one click, the caret where it was.
                         if (standard) {
-                          setCaretPoint({ x: e.clientX, y: e.clientY })
                           startInsert(false, { line: i, col })
                         } else if (e.detail === 2) {
                           startInsert(false, { line: i, col })
@@ -852,7 +842,6 @@ export function SplitEditor({
                                 : undefined
                             }
                             width={widths[c]}
-                            caretPoint={standard ? caretPoint : null}
                             options={feed.waiting ? [] : options}
                             pick={takenIndex(options)}
                             onChange={(v) => {

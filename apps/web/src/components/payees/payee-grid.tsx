@@ -49,6 +49,12 @@ import { plainWords } from '#/lib/standard'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, payeeKeys, payeeStandard } from '../register/key-help'
+import {
+  EXTEND,
+  clickOf,
+  pressedBeside,
+  useLineDrag,
+} from '../register/use-grid-mouse'
 import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
 import type { Payee } from '#/lib/budget'
@@ -57,6 +63,7 @@ import type { Key, Keymap } from '#/lib/keymap'
 import type { PayeeColumn, PayeeLine, PayeeRow } from '#/lib/payees'
 import type { PayeeFacts } from '#/lib/query'
 import type { Suggestion } from '../register/cell-editor'
+import type { Click } from '../register/use-grid-mouse'
 
 // The 收付款對象 page's grid (ADR-225): a payee a line, renamed in 名稱,
 // merged by naming another in 合併到, deleted with dd; the companies
@@ -222,10 +229,6 @@ export function PayeeGrid({
   const [anchor, setAnchor] = useState(0)
   const [help, setHelp] = useState(false)
   const [ticked, setTicked] = useState<Set<string>>(new Set())
-  const [caretPoint, setCaretPoint] = useState<{
-    x: number
-    y: number
-  } | null>(null)
   const [savedAt, setSavedAt] = useState<number | null>(null)
 
   const gridRef = useRef<HTMLDivElement>(null)
@@ -1026,24 +1029,13 @@ export function PayeeGrid({
     return true
   }
 
-  function pickCell(
-    index: number,
-    col: number,
-    click: {
-      enter: boolean
-      extend: boolean
-      toggle: boolean
-      x: number
-      y: number
-    },
-  ) {
+  function pickCell(index: number, col: number, click: Click) {
     if (!leaveCell()) return
     if (standard) {
       setCursor({ row: index, col })
       if (click.extend) return tickRange(tickFrom.current, index)
       if (click.toggle) return toggleTick(index)
       tickFrom.current = index
-      setCaretPoint({ x: click.x, y: click.y })
       return startInsertAt(index, col)
     }
     if (click.extend) {
@@ -1107,7 +1099,6 @@ export function PayeeGrid({
         return true
       case 'Enter':
       case 'F2':
-        setCaretPoint(null)
         startInsertAt(cursor.row, cursor.col)
         return true
       case ' ':
@@ -1131,7 +1122,6 @@ export function PayeeGrid({
       typed.has(column) &&
       current?.kind === 'payee'
     ) {
-      setCaretPoint(null)
       startInsertAt(cursor.row, cursor.col, true)
       setEdit(e.key)
       return true
@@ -1218,7 +1208,6 @@ export function PayeeGrid({
             <ContextMenuItem
               disabled={locked() !== null || one.line.deleted}
               onSelect={act(() => {
-                setCaretPoint(null)
                 startInsertAt(index, nameCol)
               })}
             >
@@ -1227,7 +1216,6 @@ export function PayeeGrid({
             <ContextMenuItem
               disabled={locked() !== null || one.line.deleted}
               onSelect={act(() => {
-                setCaretPoint(null)
                 startInsertAt(index, mergeCol)
               })}
             >
@@ -1339,6 +1327,13 @@ export function PayeeGrid({
     )
   }
 
+  useLineDrag(
+    scrollRef,
+    !standard && (mode === 'normal' || mode === 'visual')
+      ? (line) => pickCell(line, cursor.col, EXTEND)
+      : null,
+  )
+
   const feed = useKeyFeed(keymap, 'payees', (k) => {
     if (mode === 'insert') return runInsert(k)
     if (mode === 'command') return runCommandKey(k)
@@ -1422,6 +1417,14 @@ export function PayeeGrid({
               ref={scrollRef}
               className="min-h-0 flex-1 overflow-auto"
               onContextMenu={onContextLine}
+              onMouseDown={(e) => {
+                // A click beside the lines keeps what is typed.
+                if (!pressedBeside(e)) return
+                if (mode === 'visual') endVisual()
+                if (mode !== 'insert') return
+                e.preventDefault()
+                if (leaveCell()) gridRef.current?.focus({ preventScroll: true })
+              }}
             >
               <div style={{ width }} className="relative">
                 <div
@@ -1542,7 +1545,6 @@ export function PayeeGrid({
                         width={layout.widths[column]}
                         options={feed.waiting ? [] : options}
                         pick={takenIndex(options)}
-                        caretPoint={caretPoint}
                         onChange={(value) => {
                           setEdit(value)
                           setPick(0)
@@ -1645,16 +1647,7 @@ function PayeeRowView({
   ticked: boolean | null
   onTick: (shift: boolean) => void
   onToggle: () => void
-  onPick: (
-    col: number,
-    click: {
-      enter: boolean
-      extend: boolean
-      toggle: boolean
-      x: number
-      y: number
-    },
-  ) => void
+  onPick: (col: number, click: Click) => void
 }) {
   const l = row.line
   const cell = 'flex items-center overflow-hidden px-2 whitespace-nowrap'
@@ -1772,13 +1765,7 @@ function PayeeRowView({
         e.preventDefault()
         // Right clicks are the context menu's.
         if (e.button !== 0) return
-        onPick(Number(target.dataset.col), {
-          enter: e.detail === 2,
-          extend: e.shiftKey,
-          toggle: e.ctrlKey || e.metaKey,
-          x: e.clientX,
-          y: e.clientY,
-        })
+        onPick(Number(target.dataset.col), clickOf(e))
       }}
     >
       <span

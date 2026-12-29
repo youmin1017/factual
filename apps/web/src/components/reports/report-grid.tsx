@@ -596,6 +596,10 @@ export function ReportGrid({
   function onClick(e: React.MouseEvent) {
     const hit = cellAt(e)
     if (!hit) return
+    if (mode === 'command') {
+      setMode('normal')
+      gridRef.current?.focus({ preventScroll: true })
+    }
     setMessage(null)
     moveTo(hit.row, hit.col)
     if ((e.target as HTMLElement).closest('[data-fold]'))

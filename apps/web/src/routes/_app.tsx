@@ -78,6 +78,7 @@ import {
 import { useSplittingEvents } from '#/lib/events'
 import { formatAmount, setAmountGrouping } from '#/lib/money'
 import { useListKeys, usePaneNavigation } from '#/lib/panes'
+import { trackPointer } from '#/lib/pointer'
 import { preferencesQuery, useKeymap } from '#/lib/preferences'
 import { cn } from '#/lib/utils'
 import type { LinkProps } from '@tanstack/react-router'
@@ -135,6 +136,7 @@ function AppLayout() {
   useEffect(() => {
     document.title = title
   }, [title])
+  useEffect(() => (phone ? undefined : trackPointer()), [phone])
 
   if (phone) {
     // Keyed by the grouping too, so every amount is drawn again.

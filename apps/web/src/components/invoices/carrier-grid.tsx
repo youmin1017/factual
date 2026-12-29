@@ -35,6 +35,12 @@ import { plainWords } from '#/lib/standard'
 import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
 import { KeyHelp, carrierKeys, carrierStandard } from '../register/key-help'
+import {
+  EXTEND,
+  clickOf,
+  pressedBeside,
+  useLineDrag,
+} from '../register/use-grid-mouse'
 import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
 import type { CarrierColumn, CarrierLine } from '#/lib/carriers'
@@ -42,6 +48,7 @@ import type { InvoiceCarrier, InvoicePage } from '#/lib/invoices'
 import type { Key, Keymap } from '#/lib/keymap'
 import type { Context } from '#/lib/register'
 import type { Suggestion } from '../register/cell-editor'
+import type { Click } from '../register/use-grid-mouse'
 
 // The 發票 page's 載具 view (ADR-216): every carrier of the caller, with
 // the account it pays from in this budget, saved through the invoices
@@ -126,10 +133,6 @@ export function CarrierGrid({
   const [anchor, setAnchor] = useState(0)
   const [help, setHelp] = useState(false)
   const [ticked, setTicked] = useState<Set<string>>(new Set())
-  const [caretPoint, setCaretPoint] = useState<{
-    x: number
-    y: number
-  } | null>(null)
   const [savedAt, setSavedAt] = useState<number | null>(null)
 
   const gridRef = useRef<HTMLDivElement>(null)
@@ -664,24 +667,13 @@ export function CarrierGrid({
     return true
   }
 
-  function pickCell(
-    index: number,
-    col: number,
-    click: {
-      enter: boolean
-      extend: boolean
-      toggle: boolean
-      x: number
-      y: number
-    },
-  ) {
+  function pickCell(index: number, col: number, click: Click) {
     if (!leaveCell()) return
     if (standard) {
       setCursor({ row: index, col })
       if (click.extend) return tickRange(tickFrom.current, index)
       if (click.toggle) return toggleTick(index)
       tickFrom.current = index
-      setCaretPoint({ x: click.x, y: click.y })
       return startInsertAt(index, col)
     }
     if (click.extend) {
@@ -741,7 +733,6 @@ export function CarrierGrid({
         return true
       case 'Enter':
       case 'F2':
-        setCaretPoint(null)
         startInsertAt(cursor.row, cursor.col)
         return true
       case ' ':
@@ -761,7 +752,6 @@ export function CarrierGrid({
         return true
     }
     if ([...e.key].length === 1 && column === 'account') {
-      setCaretPoint(null)
       startInsertAt(cursor.row, cursor.col, true)
       setEdit(e.key)
       return true
@@ -838,7 +828,6 @@ export function CarrierGrid({
           <ContextMenuItem
             disabled={locked() !== null}
             onSelect={act(() => {
-              setCaretPoint(null)
               startInsertAt(lines.indexOf(one), accountCol)
             })}
           >
@@ -856,6 +845,13 @@ export function CarrierGrid({
       </ContextMenuContent>
     )
   }
+
+  useLineDrag(
+    scrollRef,
+    !standard && (mode === 'normal' || mode === 'visual')
+      ? (line) => pickCell(line, cursor.col, EXTEND)
+      : null,
+  )
 
   const feed = useKeyFeed(keymap, 'carriers', (k) => {
     if (mode === 'insert') return runInsert(k)
@@ -943,6 +939,14 @@ export function CarrierGrid({
               ref={scrollRef}
               className="min-h-0 flex-1 overflow-auto"
               onContextMenu={onContextLine}
+              onMouseDown={(e) => {
+                // A click beside the lines keeps what is typed.
+                if (!pressedBeside(e)) return
+                if (mode === 'visual') setMode('normal')
+                if (mode !== 'insert') return
+                e.preventDefault()
+                if (leaveCell()) gridRef.current?.focus({ preventScroll: true })
+              }}
             >
               <div style={{ width }} className="relative">
                 <div
@@ -1042,13 +1046,11 @@ export function CarrierGrid({
                           if (!target) return
                           e.preventDefault()
                           if (e.button !== 0) return
-                          pickCell(index, Number(target.dataset.col), {
-                            enter: e.detail === 2,
-                            extend: e.shiftKey,
-                            toggle: e.ctrlKey || e.metaKey,
-                            x: e.clientX,
-                            y: e.clientY,
-                          })
+                          pickCell(
+                            index,
+                            Number(target.dataset.col),
+                            clickOf(e),
+                          )
                         }}
                       >
                         <span
@@ -1124,7 +1126,6 @@ export function CarrierGrid({
                         width={widths[column]}
                         options={feed.waiting ? [] : options}
                         pick={takenIndex(options)}
-                        caretPoint={caretPoint}
                         onChange={(value) => {
                           setEdit(value)
                           setPick(0)

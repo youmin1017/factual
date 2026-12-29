@@ -871,6 +871,30 @@ export const providerKeys: Array<KeyGroup> = [
 // ---------- standard mode (ADR-155): the clicks and ordinary keys, the
 // same on every grid, and what each page adds
 
+/** The mouse in Vim mode, the same on every grid (ADR-254). */
+const vimMouse: KeyGroup = {
+  title: '滑鼠',
+  entries: [
+    ['點一下', '游標移到那一格；正在編輯的格子先收好'],
+    ['雙擊', '編輯那一格，游標在點的位置（不能編輯的列則是打開它）'],
+    ['點打勾欄', '直接打勾或取消'],
+    ['拖曳', '選取經過的列（同 V），拖到邊緣會繼續捲動'],
+    ['Shift-點', '從游標選取到這一列'],
+    ['右鍵', '這一列（或選取的列）能做的事'],
+    ['點下方的按鍵', '等於按那個鍵；有未儲存的變更時，右下角可以復原和儲存'],
+  ],
+}
+/** On a page that only shows. */
+const vimMouseReading: KeyGroup = {
+  title: '滑鼠',
+  entries: [
+    ['點一下', '游標移到那一格'],
+    ['雙擊', '打開那一格'],
+    ['右鍵', '這一列能做的事'],
+    ['點下方的按鍵', '等於按那個鍵'],
+  ],
+}
+
 /** Standard mode's clicks and keys, the same on every grid. */
 const standardBasics: Array<KeyGroup> = [
   {
@@ -1080,11 +1104,7 @@ export const notificationKeys: Array<KeyGroup> = [
   {
     title: '移動',
     entries: [
-      ['j k', '下一則、上一則'],
-      [
-        'K',
-        '看這一則的全文（按任何鍵或移動滑鼠關閉）；滑鼠停在被截掉的標題或內容上也看得到',
-      ],
+      ['j k', '下一則、上一則；游標那則的全文在清單下方'],
       ['gg G', '最新的、最早的'],
       ['Ctrl-d Ctrl-u', '往下、往上半頁（Ctrl-f Ctrl-b 一頁）'],
       ['Ctrl-e Ctrl-y', '畫面往下、往上捲一行，游標留在畫面裡'],
@@ -1123,7 +1143,7 @@ export const notificationKeys: Array<KeyGroup> = [
 export const notificationStandard: Array<Entry> = [
   ['Delete', '刪除勾選的；已刪除的（is:deleted）則是恢復'],
   ['Enter', '開啟記成的那筆交易（雙擊也可以）'],
-  ['滑鼠停在標題或內容上', '被截掉時看全文'],
+  ['點一則', '全文在清單下方，文字可以選取'],
   ['Ctrl-F', '篩選'],
   ['右鍵', '刪除、取消記帳、開啟交易'],
 ]
@@ -1508,7 +1528,7 @@ export function KeyHelp({
         ...(reading ? readingBasics : standardBasics),
         ...(commands.length > 0 ? [{ title: '指令', entries: commands }] : []),
       ]
-    : groups
+    : [...groups, reading ? vimMouseReading : vimMouse]
   const mappings = (Object.keys(modeNames) as Array<KeymapMode>).flatMap(
     (mode) =>
       keymap[mode].map((m) => ({

@@ -1,5 +1,4 @@
 import {
-  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   LockIcon,
@@ -8,7 +7,7 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
 import { ConfirmDialog } from '#/components/dialogs'
-import { Hints } from '#/components/hints'
+import { Hints, KeyHint } from '#/components/hints'
 import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
@@ -63,8 +62,20 @@ import { rankCell } from '#/lib/register'
 import { plainWords, rebaseLines } from '#/lib/standard'
 import { cn } from '#/lib/utils'
 import { BrandIcon, useIconSlugs } from '../brand-icon'
-import { CellEditor, eraseBeforeCaret, nextPick } from '../register/cell-editor'
+import {
+  ARROW_ROOM,
+  CellEditor,
+  eraseBeforeCaret,
+  nextPick,
+} from '../register/cell-editor'
 import { KeyHelp, providerKeys, providerStandard } from '../register/key-help'
+import { Tick } from '../register/tick'
+import {
+  EXTEND,
+  clickOf,
+  pressedBeside,
+  useLineDrag,
+} from '../register/use-grid-mouse'
 import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
 import type { GridLayout } from '#/lib/grid-layout'
@@ -78,6 +89,7 @@ import type {
   SettingKey,
 } from '#/lib/oidc-providers'
 import type { Suggestion } from '../register/cell-editor'
+import type { Click } from '../register/use-grid-mouse'
 
 // The identity providers page (ADR-126): a grid edited as the accounts page
 // is (ADR-108), whose line order is the order of the login buttons; saved
@@ -137,18 +149,6 @@ interface Message {
 interface Range {
   from: number
   to: number
-}
-
-/** A left click on a cell, and the keys held. */
-interface Click {
-  /** A double click. */
-  enter: boolean
-  /** Shift held. */
-  extend: boolean
-  /** Ctrl or ⌘ held. */
-  toggle: boolean
-  x: number
-  y: number
 }
 
 /** A line's state: its content, or only its place in the order. */
@@ -270,11 +270,6 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
   const [picker, setPicker] = useState<Array<string> | null>(null)
   /** The ticked lines, by id (standard mode). */
   const [ticked, setTicked] = useState<Set<string>>(new Set())
-  /** Where a click opened the cell editor, for its caret. */
-  const [caretPoint, setCaretPoint] = useState<{
-    x: number
-    y: number
-  } | null>(null)
   /** Standard mode: when the changes were last saved by themselves. */
   const [savedAt, setSavedAt] = useState<number | null>(null)
   /** Saved lines standard mode asks before deleting (their accounts go too). */
@@ -507,7 +502,6 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
     setPick(0)
     setNavigated(false)
     setSubEdit(false)
-    setCaretPoint(null)
     setMode('insert')
     say('選一個範本：Google、GitHub、Discord，或自架的 OIDC 服務（打字找）')
   }
@@ -523,7 +517,6 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
     opened.current = null
     setExpanded(new Set(expanded).add(row.id))
     setCursor({ row: index, col: columns.indexOf('kind') })
-    setCaretPoint(null)
     startSettingEdit(row, 0)
     const t = templateOf(template)
     if (t) say(t.help)
@@ -805,7 +798,6 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
   function finishCell(move: 'stay' | 'next' | 'prev'): boolean {
     const row = commitCell(chosenText())
     if (!row) return false
-    setCaretPoint(null)
     if (move === 'stay') {
       leaveInsert()
       return true
@@ -842,7 +834,6 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
    */
   function afterTemplate(row: ProviderRow) {
     setExpanded(new Set(expanded).add(row.id))
-    setCaretPoint(null)
     startSettingEdit(row, 0)
   }
 
@@ -915,7 +906,6 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
     if (!row || sub === null) return
     const to = sub + (move === 'next' ? 1 : -1)
     if (to >= settingKeys.length) return leaveInsert()
-    setCaretPoint(null)
     if (to < 0) {
       const col = columns.indexOf('icon')
       setSub(null)
@@ -1567,11 +1557,18 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
       tickFrom.current = index
       // A click edits the cell at once, the caret where it was; a yes/no
       // cell toggles, a list opens, a locked cell says why.
-      setCaretPoint({ x: click.x, y: click.y })
       startInsertAt(index, col)
       return
     }
     if (!finishEditing()) return
+    if (click.extend) {
+      if (mode !== 'visual') setAnchor(cursor.row)
+      setMode('visual')
+      setSub(null)
+      setCursor({ row: index, col })
+      gridRef.current?.focus({ preventScroll: true })
+      return
+    }
     setMode('normal')
     setSub(null)
     setCursor({ row: index, col })
@@ -1579,11 +1576,7 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
   }
 
   /** A click on a setting under a line. */
-  function pickSetting(
-    index: number,
-    li: number,
-    click: { enter: boolean; x: number; y: number },
-  ) {
+  function pickSetting(index: number, li: number, click: Pick<Click, 'enter'>) {
     if (!finishEditing()) return
     setMode('normal')
     setCursor((c) => ({ ...c, row: index }))
@@ -1592,7 +1585,6 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
       // A click edits the setting at once (the scopes open their picker).
       setSub(li)
       gridRef.current?.focus({ preventScroll: true })
-      setCaretPoint({ x: click.x, y: click.y })
       startSettingEdit(row, li)
       return
     }
@@ -1605,7 +1597,6 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
 
   /** Starts editing the cursor's cell (or setting) from the keyboard. */
   function editHere(first?: string) {
-    setCaretPoint(null)
     const clear = first !== undefined
     // A character typed on the Scopes looks for a scope to add.
     if (sub !== null && current)
@@ -1950,6 +1941,13 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
     )
   }
 
+  useLineDrag(
+    scrollRef,
+    !standard && (mode === 'normal' || mode === 'visual')
+      ? (line) => pickCell(line, cursor.col, EXTEND)
+      : null,
+  )
+
   const feed = useKeyFeed(keymap, 'providers', (k) => {
     if (mode === 'insert') return runInsert(k)
     if (mode === 'command') return runCommandKey(k)
@@ -1992,7 +1990,6 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
             : takenIndex(options)
         }
         enterHint={picker ? 'Enter 完成' : undefined}
-        caretPoint={caretPoint}
         chips={
           picker && current
             ? picker.map((s) => (
@@ -2104,15 +2101,10 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
               className="min-h-0 flex-1 overflow-auto"
               onContextMenu={onContextLine}
               onMouseDown={(e) => {
-                // Standard mode: a click beside the lines keeps what is typed.
-                const target = e.target as HTMLElement
-                if (
-                  !standard ||
-                  mode !== 'insert' ||
-                  e.button !== 0 ||
-                  target.closest('[data-row-id], [data-cell-editor]')
-                )
-                  return
+                // A click beside the lines keeps what is typed.
+                if (!pressedBeside(e)) return
+                if (mode === 'visual') setMode('normal')
+                if (mode !== 'insert') return
                 e.preventDefault()
                 if (finishEditing())
                   gridRef.current?.focus({ preventScroll: true })
@@ -2177,8 +2169,7 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
                       '按「新增登入方式」或在這裡按右鍵，'
                     ) : (
                       <>
-                        按{' '}
-                        <kbd className="font-mono text-foreground">o</kbd>{' '}
+                        按 <KeyHint keys="o" />{' '}
                       </>
                     )}
                     選一個範本：Google、GitHub、Discord，或自架的
@@ -2245,8 +2236,13 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
                             data-cell-editor
                             className="absolute top-0 z-30"
                             style={{
-                              left: layout.lefts[column],
-                              width: layout.widths[column],
+                              // A name starts after its arrow.
+                              left:
+                                layout.lefts[column] +
+                                (column === 'name' ? ARROW_ROOM : 0),
+                              width:
+                                layout.widths[column] -
+                                (column === 'name' ? ARROW_ROOM : 0),
                             }}
                           >
                             {editor(
@@ -2282,11 +2278,7 @@ export function ProviderGrid({ providers, keymap, reload }: Props) {
                                   e.preventDefault()
                                   // Right clicks are the context menu's.
                                   if (e.button !== 0) return
-                                  pickSetting(index, li, {
-                                    enter: e.detail === 2,
-                                    x: e.clientX,
-                                    y: e.clientY,
-                                  })
+                                  pickSetting(index, li, clickOf(e))
                                 }}
                               >
                                 {on && (
@@ -2554,9 +2546,7 @@ function ProviderLine({
             data-col={col}
             className={cn(cell, 'justify-center', muted, bad)}
           >
-            {row.enabled && (
-              <CheckIcon className="size-4 text-foreground" aria-label="啟用" />
-            )}
+            <Tick on={row.enabled} can={!row.deleted} label="啟用" />
           </span>
         )
       case 'trust':
@@ -2566,12 +2556,7 @@ function ProviderLine({
             data-col={col}
             className={cn(cell, 'justify-center', muted, bad)}
           >
-            {row.trustEmail && (
-              <CheckIcon
-                className="size-4 text-foreground"
-                aria-label="信任 email"
-              />
-            )}
+            <Tick on={row.trustEmail} can={!row.deleted} label="信任 email" />
           </span>
         )
     }
@@ -2599,13 +2584,7 @@ function ProviderLine({
         e.preventDefault()
         // Right clicks are the context menu's.
         if (e.button !== 0) return
-        onPick(Number(target.dataset.col), {
-          enter: e.detail === 2,
-          extend: e.shiftKey,
-          toggle: e.ctrlKey || e.metaKey,
-          x: e.clientX,
-          y: e.clientY,
-        })
+        onPick(Number(target.dataset.col), clickOf(e))
       }}
     >
       <span

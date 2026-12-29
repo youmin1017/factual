@@ -192,6 +192,20 @@
     -webkit-font-smoothing: antialiased;
   }
 
+  /*
+   * A grid's line under the mouse, until a key is pressed (lib/pointer.ts).
+   * The arrow says a click moves the cursor there; cells typed into at a
+   * click (standard mode) ask for the text cursor themselves.
+   */
+  [data-line] {
+    cursor: default;
+  }
+  @media (hover: hover) {
+    :root:not([data-keys]) [data-line]:hover {
+      background-color: color-mix(in oklab, var(--accent) 35%, transparent);
+    }
+  }
+
   /* Recursive's monospaced form; `font-mono` alone would only swap the family. */
   code,
   kbd,

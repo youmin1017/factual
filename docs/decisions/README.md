@@ -280,11 +280,13 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 244 | A notification not worth recording is deleted, softly | [connector](connector.md) | current |
 | 245 | A card's settings keep the last four digits of its number | [schedules-cards-loans](schedules-cards-loans.md) | current |
 | 246 | A payment a schedule was going to post is recorded as its occurrence | [connector](connector.md) | current |
-| 247 | A notification is read in full in a popover, with K or under the mouse | [connector](connector.md) | current |
+| 247 | A notification is read in full in a popover, with K or under the mouse | [connector](connector.md) | superseded by [ADR-253](connector.md) |
 | 248 | Cards of one bank may share a named credit limit, and every card shows what is still available | [schedules-cards-loans](schedules-cards-loans.md) | partly superseded by [ADR-249](connector.md) |
 | 249 | A part of a divided amount may be a transfer, so one payment for several cards is one transaction | [connector](connector.md) | current |
 | 250 | A feature is designed for the connector first, then for the pages | [connector](connector.md) | current |
 | 251 | Autopay of cards that share a limit is one payment, as the bank takes it | [schedules-cards-loans](schedules-cards-loans.md) | current |
 | 252 | Cards sharing a limit are listed together | [ledger](ledger.md) | current |
+| 253 | The notification under the cursor is read in full below the list | [connector](connector.md) | current |
+| 254 | Vim mode can be used with the mouse alone | [editor](editor.md) | current |
 
 <!-- index:end -->

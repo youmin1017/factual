@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { keyParts, splitHints } from './hints.ts'
+import { hintKeys, keyParts, splitHints } from './hints.ts'
 
 assert.deepEqual(splitHints('hjkl 移動 · :w 儲存 · ? 快捷鍵'), [
   { key: 'hjkl', text: '移動' },
@@ -26,5 +26,17 @@ assert.deepEqual(keyParts('Ctrl-d Ctrl-u'), ['Ctrl-d', 'Ctrl-u'])
 assert.deepEqual(keyParts(':w :q'), [':w', ':q'])
 assert.deepEqual(keyParts(':move 500 飲食'), [':move 500 飲食'])
 assert.equal(keyParts('選標籤時'), null)
+
+// What a click on a hint's key presses: keys in a row, a command run, and
+// nothing for a hint naming one key or another.
+assert.deepEqual(hintKeys('dd'), ['d', 'd'])
+assert.deepEqual(hintKeys('gx'), ['g', 'x'])
+assert.deepEqual(hintKeys('?'), ['?'])
+assert.deepEqual(hintKeys(':w'), [':', 'w', '<CR>'])
+assert.deepEqual(hintKeys(':skip'), [':', 's', 'k', 'i', 'p', '<CR>'])
+assert.deepEqual(hintKeys('Enter'), ['<CR>'])
+assert.deepEqual(hintKeys('Ctrl-c'), ['<C-c>'])
+for (const key of ['jk', 'hjkl', 'hl', '[ ]', 'yy dd p', 'Alt-j/k', ''])
+  assert.equal(hintKeys(key), null, key)
 
 console.log('hints: ok')

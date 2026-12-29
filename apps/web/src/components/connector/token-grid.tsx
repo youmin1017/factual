@@ -1,7 +1,7 @@
 import { CheckIcon, CopyIcon, KeyRoundIcon, PlugIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
-import { Hints } from '#/components/hints'
+import { Hints, KeyHint } from '#/components/hints'
 import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
@@ -46,6 +46,12 @@ import {
   phoneTokenKeys,
   phoneTokenStandard,
 } from '../register/key-help'
+import {
+  EXTEND,
+  clickOf,
+  pressedBeside,
+  useLineDrag,
+} from '../register/use-grid-mouse'
 import { useGridScroll } from '../register/use-grid-scroll'
 import { useKeyFeed } from '../register/use-key-feed'
 import type {
@@ -56,6 +62,7 @@ import type {
 } from '#/lib/connector'
 import type { GridLayout } from '#/lib/grid-layout'
 import type { Key, Keymap, Pane } from '#/lib/keymap'
+import type { Click } from '../register/use-grid-mouse'
 
 // The grid of the MCP page (ADR-190), the caller's tokens and OAuth
 // connections, and of the 手機通知 page (ADR-241), the phones' tokens: one
@@ -213,10 +220,6 @@ export function TokenGrid({
   const [anchor, setAnchor] = useState(0)
   const [help, setHelp] = useState(false)
   const [ticked, setTicked] = useState<Set<string>>(new Set())
-  const [caretPoint, setCaretPoint] = useState<{
-    x: number
-    y: number
-  } | null>(null)
   const [savedAt, setSavedAt] = useState<number | null>(null)
   /** Tokens made on this page, shown until it is left (only now known). */
   const [secrets, setSecrets] = useState<Map<string, string>>(new Map())
@@ -378,7 +381,6 @@ export function TokenGrid({
     opened.current = { id: line.id, from: cursor }
     setCursor({ row: index, col: nameCol })
     setEdit('')
-    setCaretPoint(null)
     setMode('insert')
     const example = tokenExamples[purpose]
     tell(
@@ -896,24 +898,13 @@ export function TokenGrid({
   }
 
   /** A click on a cell: standard mode edits the name or switches 可以記帳 at once. */
-  function pickCell(
-    index: number,
-    col: number,
-    click: {
-      enter: boolean
-      extend: boolean
-      toggle: boolean
-      x: number
-      y: number
-    },
-  ) {
+  function pickCell(index: number, col: number, click: Click) {
     if (!leaveCell()) return
     if (standard) {
       setCursor({ row: index, col })
       if (click.extend) return tickRange(tickFrom.current, index)
       if (click.toggle) return toggleTick(index)
       tickFrom.current = index
-      if (col === nameCol) setCaretPoint({ x: click.x, y: click.y })
       return actOnCell(index, col)
     }
     if (click.extend) {
@@ -974,7 +965,6 @@ export function TokenGrid({
         return true
       case 'Enter':
       case 'F2':
-        setCaretPoint(null)
         actOnCell(cursor.row, cursor.col)
         return true
       case ' ':
@@ -996,7 +986,6 @@ export function TokenGrid({
     }
     // Typing a character on the name starts renaming with it.
     if ([...e.key].length === 1 && cursor.col === nameCol) {
-      setCaretPoint(null)
       startEdit(cursor.row, true)
       setEdit(e.key)
       return true
@@ -1070,7 +1059,6 @@ export function TokenGrid({
         {one && !one.deleted && (
           <ContextMenuItem
             onSelect={act(() => {
-              setCaretPoint(null)
               startEdit(lines.indexOf(one))
             })}
           >
@@ -1113,6 +1101,13 @@ export function TokenGrid({
       </ContextMenuContent>
     )
   }
+
+  useLineDrag(
+    scrollRef,
+    !standard && (mode === 'normal' || mode === 'visual')
+      ? (line) => pickCell(line, cursor.col, EXTEND)
+      : null,
+  )
 
   const feed = useKeyFeed(keymap, page.pane, (k) => {
     if (mode === 'insert') return runInsert(k)
@@ -1219,6 +1214,14 @@ export function TokenGrid({
               ref={scrollRef}
               className="min-h-0 flex-1 overflow-auto"
               onContextMenu={onContextLine}
+              onMouseDown={(e) => {
+                // A click beside the lines keeps what is typed.
+                if (!pressedBeside(e)) return
+                if (mode === 'visual') setMode('normal')
+                if (mode !== 'insert') return
+                e.preventDefault()
+                if (leaveCell()) gridRef.current?.focus({ preventScroll: true })
+              }}
             >
               <div style={{ width: layout.width }} className="relative">
                 <div
@@ -1281,8 +1284,7 @@ export function TokenGrid({
                       '按「新增權杖」'
                     ) : (
                       <>
-                        按{' '}
-                        <kbd className="font-mono text-foreground">o</kbd>{' '}
+                        按 <KeyHint keys="o" />{' '}
                       </>
                     )}
                     新增一個。
@@ -1370,7 +1372,6 @@ export function TokenGrid({
                         width={layout.widths.name}
                         options={[]}
                         pick={-1}
-                        caretPoint={caretPoint}
                         onChange={setEdit}
                         onKeyDown={(e) => {
                           if (!standard)
@@ -1461,16 +1462,7 @@ function TokenRow({
   ticked: boolean | null
   onTick: (shift: boolean) => void
   onWrite: () => void
-  onPick: (
-    col: number,
-    click: {
-      enter: boolean
-      extend: boolean
-      toggle: boolean
-      x: number
-      y: number
-    },
-  ) => void
+  onPick: (col: number, click: Click) => void
 }) {
   const state = tokenStatus(line)
   const marker = problem
@@ -1502,13 +1494,7 @@ function TokenRow({
         if (!target) return
         e.preventDefault()
         if (e.button !== 0) return
-        onPick(Number(target.dataset.col), {
-          enter: e.detail === 2,
-          extend: e.shiftKey,
-          toggle: e.ctrlKey || e.metaKey,
-          x: e.clientX,
-          y: e.clientY,
-        })
+        onPick(Number(target.dataset.col), clickOf(e))
       }}
     >
       <span

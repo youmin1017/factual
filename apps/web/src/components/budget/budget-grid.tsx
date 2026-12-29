@@ -11,6 +11,7 @@ import { CommandLine } from '#/components/command-line'
 import { Hints } from '#/components/hints'
 import {
   CellEditor,
+  EDITOR_PAD,
   eraseBeforeCaret,
   nextPick,
 } from '#/components/register/cell-editor'
@@ -85,6 +86,12 @@ import { activityQuery } from '#/lib/query'
 import { evalAmount, parseTsv, toTsv } from '#/lib/register'
 import { plainWords } from '#/lib/standard'
 import { cn } from '#/lib/utils'
+import {
+  EXTEND,
+  clickOf,
+  pressedBeside,
+  useLineDrag,
+} from '../register/use-grid-mouse'
 import { useGridScroll } from '../register/use-grid-scroll'
 import {
   deleteNodes,
@@ -105,10 +112,16 @@ import type {
 } from '#/lib/budget-month'
 import type { CategorySetting, CategorySettingKey } from '#/lib/category-lines'
 import type { Key, Keymap } from '#/lib/keymap'
+import type { Click } from '../register/use-grid-mouse'
 import type { CategoryApi } from './category-api'
 import type { Pasted } from './category-tree'
 
 const ROW_HEIGHT = 32
+/** Where a category's name starts in its cell: indented, after its arrow. */
+function nameLeft(depth: number): number {
+  return 12 + Math.max(0, depth - 1) * 20 + (depth > 0 ? 16 : 0)
+}
+
 /**
  * The gutter (the line's mark: + new, ~ changed, as in the other grids;
  * standard mode's tick box beside it), the name column, then allocation,
@@ -118,18 +131,10 @@ function template(months: number, tick = false): string {
   return `${tick ? '3.25rem' : '1.75rem'} minmax(13rem, 1fr) repeat(${months * 3}, minmax(4.5rem, 7rem))`
 }
 
-/** Where a click was, and with which keys held. */
-interface Click {
+/** A click in a line; an allocation asks to be edited at one click in Vim mode too. */
+interface CellClick extends Click {
   /** On the name or an allocation cell, not elsewhere in the line. */
   cell: boolean
-  /** Asks to edit at once (Vim mode: a double click, or an allocation). */
-  enter: boolean
-  /** Shift held. */
-  extend: boolean
-  /** Ctrl or ⌘ held. */
-  toggle: boolean
-  x: number
-  y: number
 }
 
 export interface Allocation {
@@ -358,11 +363,6 @@ export function BudgetGrid({
   const [ticked, setTicked] = useState<Set<string>>(new Set())
   /** The line a Shift-click ticks from. */
   const tickFrom = useRef(0)
-  /** Where a click opened the cell editor, for its caret. */
-  const [caretPoint, setCaretPoint] = useState<{
-    x: number
-    y: number
-  } | null>(null)
   /** Standard mode: when the changes were last saved by themselves. */
   const [savedAt, setSavedAt] = useState<number | null>(null)
   /** The buffer the last automatic save tried, not tried again unchanged. */
@@ -565,7 +565,6 @@ export function BudgetGrid({
       case 'base': {
         const amount = line.category?.budgetBase ?? 0
         setCursorId(line.id)
-        setCaretPoint(null)
         setEdit(
           typeof clear === 'string'
             ? clear
@@ -1157,7 +1156,6 @@ export function BudgetGrid({
     const c = categoriesOf([line]).at(0)
     if (!c) return say(line.category ? '這是系統類別，不能改名' : '這是標題列')
     setCursorId(line.id)
-    setCaretPoint(null)
     setEdit(typeof clear === 'string' ? clear : clear ? '' : c.name)
     setTarget('rename')
     setMessage(null)
@@ -1544,7 +1542,6 @@ export function BudgetGrid({
     const why = labelLocked(line)
     if (why || !line.category) return say(why ?? '這是標題列')
     setCursorId(line.id)
-    setCaretPoint(null)
     setLabelPick(clear === true ? [] : line.category.labels)
     setEdit(typeof clear === 'string' ? clear : '')
     setLabelAt(0)
@@ -1859,12 +1856,14 @@ export function BudgetGrid({
   }
 
   /** A click in line `i`, in column `column`. */
-  function pickLine(i: number, column: Column, p: Click) {
+  function pickLine(i: number, column: Column, p: CellClick) {
     const line = lines.at(i)
-    if (!line || mode === 'command') return
+    if (!line) return
     // Clicking away saves what was typed, as Esc does.
     if (!leaveInsert()) return
     setCol(column)
+    // From a setting under the line back to the line itself.
+    setSub(null)
     if (standard) {
       setMode('normal')
       setCursorId(line.id)
@@ -1874,8 +1873,6 @@ export function BudgetGrid({
       if (!edits) return void gridRef.current?.focus({ preventScroll: true })
       if (column === NAME) startRename(i)
       else startInsertAt(column, i)
-      // The caret goes where the click was.
-      setCaretPoint({ x: p.x, y: p.y })
       return
     }
     if (p.extend && current) {
@@ -1899,12 +1896,12 @@ export function BudgetGrid({
    * A click on setting `at` under line `i`: the cursor goes there; a click
    * on its value edits it (Vim mode: a double click, or a tick box).
    */
-  function pickSetting(i: number, key: CategorySettingKey, p: Click) {
+  function pickSetting(i: number, key: CategorySettingKey, p: CellClick) {
     const line = lines.at(i)
     const s = line
       ? categorySettings(line).find((x) => x.key === key)
       : undefined
-    if (!line || !s || mode === 'command') return
+    if (!line || !s) return
     if (!leaveInsert()) return
     if (mode === 'visual') endVisual()
     setMode('normal')
@@ -1912,16 +1909,17 @@ export function BudgetGrid({
     setSub({ id: line.id, key: s.key })
     if (p.cell && (standard || p.enter || s.toggle)) {
       editSetting(line, s)
-      setCaretPoint(s.toggle ? null : { x: p.x, y: p.y })
     } else gridRef.current?.focus({ preventScroll: true })
   }
 
   /** A right click in line `i`: the menu acts on it, or on what it is part of. */
   function contextLine(i: number, column: Column) {
     const line = lines.at(i)
-    if (!line || mode === 'command') return
+    if (!line) return
     if (!leaveInsert()) return
+    if (mode === 'command') setMode('normal')
     setCol(column)
+    setSub(null)
     if (standard) {
       if (!ticked.has(line.id)) setTicked(new Set())
     } else if (mode === 'visual') {
@@ -2293,7 +2291,6 @@ export function BudgetGrid({
     const why = notEditable(line)
     if (why) return say(why)
     setCursorId(line.id)
-    setCaretPoint(null)
     setEdit(
       typeof clear === 'string'
         ? clear
@@ -2759,6 +2756,13 @@ export function BudgetGrid({
     }
   }
 
+  useLineDrag(
+    scrollRef,
+    !standard && (mode === 'normal' || mode === 'visual')
+      ? (line) => pickLine(line, col, { ...EXTEND, cell: false })
+      : null,
+  )
+
   const feed = useKeyFeed(keymap, 'budget', (k) => {
     if (mode === 'insert') return runInsert(k)
     if (mode === 'command') return runCommandKey(k)
@@ -2783,7 +2787,6 @@ export function BudgetGrid({
           : -1
       }
       enterHint={labelling ? 'Enter 完成' : undefined}
-      caretPoint={caretPoint}
       chips={
         labelling
           ? labelPick.map((l) => (
@@ -2824,7 +2827,7 @@ export function BudgetGrid({
       <span
         role="gridcell"
         className="relative"
-        style={{ paddingLeft: `${(draft.place.depth - 1) * 1.25}rem` }}
+        style={{ paddingLeft: nameLeft(draft.place.depth) - EDITOR_PAD }}
       >
         {editor(
           draft.place.kind === 'expense'
@@ -2945,15 +2948,10 @@ export function BudgetGrid({
               className="min-h-0 flex-1 overflow-auto"
               style={{ scrollPaddingTop: headHeight }}
               onMouseDown={(e) => {
-                // Standard mode: a click beside the lines saves what is typed.
-                const t = e.target as HTMLElement
-                if (
-                  !standard ||
-                  mode !== 'insert' ||
-                  e.button !== 0 ||
-                  t.closest('[data-line], [data-setting], [data-cell-editor]')
-                )
-                  return
+                // A click beside the lines keeps what is typed.
+                if (!pressedBeside(e, '[data-line], [data-setting]')) return
+                if (mode === 'visual') endVisual()
+                if (mode !== 'insert') return
                 e.preventDefault()
                 if (leaveInsert())
                   gridRef.current?.focus({ preventScroll: true })
@@ -3312,7 +3310,7 @@ function LineView({
   ticked: boolean | null
   onTick: (extend: boolean) => void
   /** Clicked in a column. */
-  onPick: (col: Column, p: Click) => void
+  onPick: (col: Column, p: CellClick) => void
   /** Right-clicked in a column. */
   onContext: (col: Column) => void
   menu: React.ReactNode
@@ -3340,15 +3338,14 @@ function LineView({
       enter,
       extend: e.shiftKey,
       toggle: e.ctrlKey || e.metaKey,
-      x: e.clientX,
-      y: e.clientY,
     })
   }
   /** The cell editor takes its own clicks (for the caret). */
-  const own = (node: React.ReactNode) => (
+  const own = (node: React.ReactNode, left = 0) => (
     <span
       data-cell-editor
-      className="absolute inset-x-0 top-0 z-30"
+      className="absolute top-0 right-0 z-30"
+      style={{ left }}
       onMouseDown={(e) => e.stopPropagation()}
     >
       {node}
@@ -3442,34 +3439,34 @@ function LineView({
       >
         <TreeLines guides={guides} origin={0.8125} />
         {active && col < 0 && editing === null && cursor}
+        {fold ? (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={`${fold.open ? '收起' : '展開'}「${line.name}」的設定`}
+            aria-expanded={fold.open}
+            onMouseDown={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+              fold.onToggle()
+            }}
+            className="-ml-1.5 shrink-0 text-muted-foreground hover:text-foreground"
+          >
+            {fold.open ? (
+              <ChevronDownIcon className="size-3.5" />
+            ) : (
+              <ChevronRightIcon className="size-3.5" />
+            )}
+          </button>
+        ) : (
+          line.depth > 0 && (
+            <span aria-hidden className="-ml-1.5 size-3.5 shrink-0" />
+          )
+        )}
         {editing === 'rename' ? (
-          own(editor)
+          own(editor, nameLeft(line.depth) - EDITOR_PAD)
         ) : (
           <>
-            {fold ? (
-              <button
-                type="button"
-                tabIndex={-1}
-                aria-label={`${fold.open ? '收起' : '展開'}「${line.name}」的設定`}
-                aria-expanded={fold.open}
-                onMouseDown={(e) => {
-                  e.preventDefault()
-                  e.stopPropagation()
-                  fold.onToggle()
-                }}
-                className="-ml-1.5 shrink-0 text-muted-foreground hover:text-foreground"
-              >
-                {fold.open ? (
-                  <ChevronDownIcon className="size-3.5" />
-                ) : (
-                  <ChevronRightIcon className="size-3.5" />
-                )}
-              </button>
-            ) : (
-              line.depth > 0 && (
-                <span aria-hidden className="-ml-1.5 size-3.5 shrink-0" />
-              )
-            )}
             <span className="truncate">{line.name}</span>
             {labels && labels.own.length + labels.inherited.length > 0 && (
               <span
@@ -3907,7 +3904,7 @@ function SettingRow({
   inherited: Array<string>
   /** The cell editor, while the cursor's setting is edited. */
   editor: React.ReactNode
-  onPick: (key: CategorySettingKey, p: Click) => void
+  onPick: (key: CategorySettingKey, p: CellClick) => void
 }) {
   const own = line.category?.labels ?? []
   const pick = (
@@ -3918,14 +3915,7 @@ function SettingRow({
     e.preventDefault()
     e.stopPropagation()
     if (e.button !== 0) return
-    onPick(key, {
-      cell,
-      enter: e.detail >= 2,
-      extend: e.shiftKey,
-      toggle: e.ctrlKey || e.metaKey,
-      x: e.clientX,
-      y: e.clientY,
-    })
+    onPick(key, { ...clickOf(e), cell })
   }
   const valueOf = (s: CategorySetting): React.ReactNode => {
     if (s.toggle)

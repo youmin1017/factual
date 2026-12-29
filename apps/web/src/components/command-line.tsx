@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { completion, cycle, matchCommands } from '#/lib/commands'
+import { pressKeys } from '#/lib/editorStatus'
 import { cn } from '#/lib/utils'
 import type { Command } from '#/lib/commands'
 
@@ -8,7 +9,8 @@ import type { Command } from '#/lib/commands'
  * open, the commands matching what is typed are listed above it with what
  * they do; Tab / Shift-Tab (or Ctrl-n / Ctrl-p) put the next or previous on
  * the line, cycling as Vim's wildmenu, and a click takes one. Every other
- * key goes to the grid's key feed (Enter runs, Esc leaves).
+ * key goes to the grid's key feed (Enter runs, Esc or a click elsewhere
+ * leaves).
  */
 export function CommandLine({
   value,
@@ -110,6 +112,10 @@ export function CommandLine({
           autoComplete="off"
           spellCheck={false}
           onChange={(e) => onChange(e.target.value)}
+          // A click elsewhere leaves it, as Esc does; another window does not.
+          onBlur={() => {
+            if (document.hasFocus()) pressKeys(['<Esc>'])
+          }}
           onKeyDown={(e) => {
             const back = e.key === 'Tab' ? e.shiftKey : e.key === 'p'
             if (

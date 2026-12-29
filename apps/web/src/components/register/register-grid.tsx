@@ -11,7 +11,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
-import { Hints } from '#/components/hints'
+import { Hints, KeyHint } from '#/components/hints'
 import { StandardBar } from '#/components/standard-bar'
 import { Checkbox } from '#/components/ui/checkbox'
 import {
@@ -116,6 +116,7 @@ import { cn } from '#/lib/utils'
 import { CellEditor, eraseBeforeCaret, nextPick } from './cell-editor'
 import { KeyHelp, registerKeys, registerStandard } from './key-help'
 import { SplitEditor } from './split-editor'
+import { EXTEND, clickOf, pressedBeside, useLineDrag } from './use-grid-mouse'
 import { useGridScroll } from './use-grid-scroll'
 import { useKeyFeed } from './use-key-feed'
 import { usePeek } from './use-peek'
@@ -138,6 +139,7 @@ import type {
 import type { Waiting } from '#/lib/review'
 import type { ScheduleInput } from '#/lib/schedules'
 import type { Suggestion } from './cell-editor'
+import type { Click } from './use-grid-mouse'
 
 // ---------- layout (ADR-045: fixed row height, one cursor overlay)
 
@@ -501,11 +503,6 @@ export function RegisterGrid({
   const [help, setHelp] = useState(false)
   /** The ticked transactions, by id (standard mode). */
   const [ticked, setTicked] = useState<Set<string>>(new Set())
-  /** Where a click opened the cell editor, for its caret. */
-  const [caretPoint, setCaretPoint] = useState<{
-    x: number
-    y: number
-  } | null>(null)
   /** Standard mode: the time of the last automatic save. */
   const [savedAt, setSavedAt] = useState<number | null>(null)
   /** Transactions whose details are open under their row (ADR-167), by row key. */
@@ -1524,7 +1521,6 @@ export function RegisterGrid({
     if (standard || col !== columns[cursor.col]) {
       setCursor({ row: firstIndex(usable), col: columns.indexOf(col) })
     }
-    setCaretPoint(null)
     setEdit('')
     setPick(0)
     setNavigated(false)
@@ -1737,7 +1733,6 @@ export function RegisterGrid({
       setOnDetail(row.key)
       setDetailCell(0)
     }
-    setCaretPoint(null)
     setEdit(clear ? '' : accountName(payment.accountId))
     setPick(0)
     setNavigated(false)
@@ -2076,7 +2071,6 @@ export function RegisterGrid({
       return true
     }
     setCursor((cur) => ({ ...cur, col }))
-    setCaretPoint(null)
     setEdit(cellText(row, columns[col]))
     setPick(0)
     setNavigated(false)
@@ -3190,7 +3184,7 @@ export function RegisterGrid({
   function standardPick(
     index: number,
     col: number,
-    how: { shift: boolean; toggle: boolean; x: number; y: number },
+    how: { shift: boolean; toggle: boolean },
   ) {
     if (mode === 'insert') {
       const text = chosenText()
@@ -3203,13 +3197,33 @@ export function RegisterGrid({
     if (how.toggle) return toggleTick(index)
     tickFrom.current = index
     if (splitting) return
-    setCaretPoint({ x: how.x, y: how.y })
     startInsertAt(index, col)
+  }
+
+  /** A click on a row's cell; in Vim mode Shift selects up to the row. */
+  function pickCell(index: number, col: number, click: Click) {
+    if (standard)
+      return standardPick(index, col, {
+        shift: click.extend,
+        toggle: click.toggle,
+      })
+    if (mode === 'insert' && !commitCell(edit)) return
+    if (click.extend) {
+      if (mode !== 'visual') setAnchor(cursor.row)
+      setMode('visual')
+      setCursor({ row: index, col })
+      gridRef.current?.focus({ preventScroll: true })
+      return
+    }
+    if (mode === 'visual') endVisual()
+    setMode('normal')
+    setCursor({ row: index, col })
+    if (splitting) return void gridRef.current?.focus({ preventScroll: true })
+    if (click.enter) startInsertAt(index, col)
   }
 
   /** Starts editing the cursor's cell from the keyboard. */
   function editHere(first?: string) {
-    setCaretPoint(null)
     startInsertAt(cursor.row, cursor.col, first !== undefined)
     if (first !== undefined) setEdit(first)
   }
@@ -3551,6 +3565,13 @@ export function RegisterGrid({
     )
   }
 
+  useLineDrag(
+    scrollRef,
+    !standard && (mode === 'normal' || mode === 'visual')
+      ? (line) => pickCell(line, cursor.col, EXTEND)
+      : null,
+  )
+
   const feed = useKeyFeed(keymap, 'register', (k) => {
     // K's popover stays until the next key.
     if (peek !== null) setPeek(null)
@@ -3683,27 +3704,19 @@ export function RegisterGrid({
               ref={scrollRef}
               className="min-h-0 flex-1 overflow-auto"
               onContextMenu={onContextLine}
-              // Standard mode: a click beside the lines closes the cell, which saves it.
-              onMouseDown={
-                standard
-                  ? (e) => {
-                      const target = e.target as HTMLElement
-                      if (
-                        mode !== 'insert' ||
-                        e.button !== 0 ||
-                        target.closest('[data-row-id], [data-cell-editor]')
-                      )
-                        return
-                      e.preventDefault()
-                      const text = chosenText()
-                      if (text === SPLIT) return openSplit(cursor.row)
-                      if (commitCell(text)) {
-                        setMode('normal')
-                        gridRef.current?.focus({ preventScroll: true })
-                      }
-                    }
-                  : undefined
-              }
+              onMouseDown={(e) => {
+                // A click beside the lines keeps what is typed.
+                if (!pressedBeside(e, '[data-row-id], [data-detail-of]')) return
+                if (mode === 'visual') endVisual()
+                if (mode !== 'insert') return
+                e.preventDefault()
+                const text = chosenText()
+                if (text === SPLIT) return openSplit(cursor.row)
+                if (commitCell(text)) {
+                  setMode('normal')
+                  gridRef.current?.focus({ preventScroll: true })
+                }
+              }}
             >
               <div style={{ width: layout.width }} className="relative">
                 {/* Header */}
@@ -3776,9 +3789,7 @@ export function RegisterGrid({
                     </p>
                   ) : (
                     <p className="px-4 py-6 text-sm text-muted-foreground">
-                      還沒有交易。按{' '}
-                      <kbd className="font-mono text-foreground">o</kbd>{' '}
-                      新增一筆。
+                      還沒有交易。按 <KeyHint keys="o" /> 新增一筆。
                     </p>
                   ))}
 
@@ -3925,33 +3936,7 @@ export function RegisterGrid({
                               }
                             : undefined
                         }
-                        onPick={(col, { enter, extend, toggle, x, y }) => {
-                          if (standard) {
-                            return standardPick(v.index, col, {
-                              shift: extend,
-                              toggle,
-                              x,
-                              y,
-                            })
-                          }
-                          if (mode === 'insert' && !commitCell(edit)) return
-                          // Shift-click selects from the cursor to the row.
-                          if (extend) {
-                            if (mode !== 'visual') setAnchor(cursor.row)
-                            setMode('visual')
-                            setCursor({ row: v.index, col })
-                            gridRef.current?.focus({ preventScroll: true })
-                            return
-                          }
-                          if (mode === 'visual') endVisual()
-                          setMode('normal')
-                          setCursor({ row: v.index, col })
-                          if (splitting) {
-                            gridRef.current?.focus({ preventScroll: true })
-                            return
-                          }
-                          if (enter) startInsertAt(v.index, col)
-                        }}
+                        onPick={(col, click) => pickCell(v.index, col, click)}
                       />
                     )
                   })}
@@ -3982,7 +3967,6 @@ export function RegisterGrid({
                               ? `${labels[column]}（選取的交易）`
                               : labels[column]
                         }
-                        caretPoint={caretPoint}
                         numeric={
                           column === 'date'
                             ? 'date'
@@ -4191,20 +4175,8 @@ function RowView({
   ctx: Context
   /** Standard mode: the line's tick box was clicked. */
   onTick?: (how: { shift: boolean }) => void
-  /**
-   * A cell was clicked: `enter` on a double click, `extend` with Shift
-   * held, `toggle` with Ctrl or ⌘; where, for the caret.
-   */
-  onPick: (
-    col: number,
-    how: {
-      enter: boolean
-      extend: boolean
-      toggle: boolean
-      x: number
-      y: number
-    },
-  ) => void
+  /** A cell was clicked. */
+  onPick: (col: number, click: Click) => void
 }) {
   const marker = problem
     ? '!'
@@ -4449,10 +4421,17 @@ function RowView({
           >
             {row.cleared === 'reconciled' ? (
               <LockIcon className="size-3.5 text-muted-foreground" />
-            ) : row.cleared === 'cleared' ? (
-              <CircleCheckIcon className="size-3.5 text-positive" />
             ) : (
-              <CircleIcon className="size-3.5 text-muted-foreground/50" />
+              <span
+                data-tick
+                className="flex size-6 cursor-pointer items-center justify-center text-muted-foreground/50 hover:text-foreground"
+              >
+                {row.cleared === 'cleared' ? (
+                  <CircleCheckIcon className="size-3.5 text-positive" />
+                ) : (
+                  <CircleIcon className="size-3.5" />
+                )}
+              </span>
             )}
           </span>
         )
@@ -4503,13 +4482,7 @@ function RowView({
         )
         if (!target) return
         e.preventDefault()
-        onPick(Number(target.dataset.col), {
-          enter: e.detail === 2,
-          extend: e.shiftKey,
-          toggle: e.ctrlKey || e.metaKey,
-          x: e.clientX,
-          y: e.clientY,
-        })
+        onPick(Number(target.dataset.col), clickOf(e))
       }}
     >
       <span
