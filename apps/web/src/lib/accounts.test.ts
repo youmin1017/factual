@@ -9,6 +9,7 @@ import {
   cardText,
   draftCard,
   kindPatch,
+  limitGroupOf,
   lockedReason,
   newAccountRow,
   openingCellPatch,
@@ -460,5 +461,21 @@ assert.ok(
   assert.match(loose.problems[0].message, /^類型：/)
   assert.match(loose.problems[1].message, /^名稱：/)
 }
+
+// The group a card's line is in, as edited; none once marked deleted.
+const inGroup = {
+  ...newAccountRow('g', '2026-12-29'),
+  kind: 'credit_card' as const,
+  card: { limitGroupId: 'one' } as CardSettings,
+}
+assert.equal(limitGroupOf(inGroup), 'one')
+assert.equal(limitGroupOf({ ...inGroup, deleted: true }), null)
+const moves = (groupId: string) => ({
+  ...inGroup,
+  cardEdit: { groupId } as CardValues,
+})
+assert.equal(limitGroupOf(moves('two')), 'two')
+assert.equal(limitGroupOf(moves('')), null)
+assert.equal(limitGroupOf(bank), null)
 
 console.log('accounts: ok')

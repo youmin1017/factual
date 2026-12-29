@@ -6,6 +6,13 @@ import { cn } from '#/lib/utils'
 
 const ROW = 52
 
+interface Item {
+  id: string
+  label: string
+  /** What it belongs to, after its name. */
+  note?: string
+}
+
 /** A list put in another order by dragging its lines, saved together. */
 export function ReorderSheet({
   open,
@@ -13,6 +20,7 @@ export function ReorderSheet({
   title,
   description,
   items,
+  arrange,
   busy = false,
   onSave,
 }: {
@@ -20,7 +28,9 @@ export function ReorderSheet({
   onOpenChange: (open: boolean) => void
   title: string
   description?: string
-  items: Array<{ id: string; label: string }>
+  items: Array<Item>
+  /** The order after `id` was put lower (`dir` 1) or higher (-1), where some lines keep together. */
+  arrange?: (ids: Array<string>, id: string, dir: 1 | -1) => Array<string>
   busy?: boolean
   onSave: (ids: Array<string>) => void
 }) {
@@ -31,17 +41,21 @@ export function ReorderSheet({
       title={title}
       description={description}
     >
-      {open && <Order items={items} busy={busy} onSave={onSave} />}
+      {open && (
+        <Order items={items} arrange={arrange} busy={busy} onSave={onSave} />
+      )}
     </BottomSheet>
   )
 }
 
 function Order({
   items,
+  arrange,
   busy,
   onSave,
 }: {
-  items: Array<{ id: string; label: string }>
+  items: Array<Item>
+  arrange?: (ids: Array<string>, id: string, dir: 1 | -1) => Array<string>
   busy: boolean
   onSave: (ids: Array<string>) => void
 }) {
@@ -54,17 +68,18 @@ function Order({
     dy: number
   } | null>(null)
   const label = new Map(items.map((i) => [i.id, i.label]))
+  const note = new Map(items.map((i) => [i.id, i.note]))
   const last = order.length - 1
   const target = held
     ? Math.max(0, Math.min(last, held.from + Math.round(held.dy / ROW)))
     : 0
 
   function move(from: number, to: number) {
-    if (to < 0 || to > last) return
+    if (to < 0 || to > last || to === from) return
     setOrder((was) => {
       const next = was.filter((_, i) => i !== from)
       next.splice(to, 0, was[from])
-      return next
+      return arrange?.(next, was[from], to > from ? 1 : -1) ?? next
     })
   }
 
@@ -94,7 +109,14 @@ function Order({
                 mine && 'relative z-10 bg-accent shadow-lg',
               )}
             >
-              <span className="min-w-0 flex-1 truncate">{label.get(id)}</span>
+              <span className="min-w-0 flex-1 truncate">
+                {label.get(id)}
+                {note.get(id) && (
+                  <span className="pl-2 text-xs text-muted-foreground">
+                    {note.get(id)}
+                  </span>
+                )}
+              </span>
               <button
                 type="button"
                 aria-label={`移動「${label.get(id) ?? ''}」（上下鍵也可以）`}

@@ -285,5 +285,6 @@ The status is worked out from the entries themselves: *superseded* when a later 
 | 249 | A part of a divided amount may be a transfer, so one payment for several cards is one transaction | [connector](connector.md) | current |
 | 250 | A feature is designed for the connector first, then for the pages | [connector](connector.md) | current |
 | 251 | Autopay of cards that share a limit is one payment, as the bank takes it | [schedules-cards-loans](schedules-cards-loans.md) | current |
+| 252 | Cards sharing a limit are listed together | [ledger](ledger.md) | current |
 
 <!-- index:end -->

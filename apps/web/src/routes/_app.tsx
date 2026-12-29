@@ -66,6 +66,7 @@ import {
 } from '#/components/ui/sidebar'
 import { Wordmark } from '#/components/wordmark'
 import { useIsMobile } from '#/hooks/use-mobile'
+import { isCardGroup, withCardGroups } from '#/lib/account-groups'
 import { $api } from '#/lib/api'
 import { can, meQueryOptions } from '#/lib/auth'
 import {
@@ -330,12 +331,15 @@ function NavItem({
  * own money: they come after the budget's own accounts, under 分帳往來,
  * which folds away as the list grows (ADR-127). Those settled (a zero
  * balance, nothing to review) are left out, and 分帳往來 with them when
- * all are; the one open stays.
+ * all are; the one open stays. Cards sharing a limit fold away the same way,
+ * under their group's name (ADR-252).
  */
 function AccountsNav({ budget }: { budget: Budget }) {
   const { data } = useQuery(accountsQuery(budget.id))
   const { accountId: openId } = useParams({ strict: false })
   const [sharedOpen, setSharedOpen] = useState(readSharedOpen)
+  /** The groups of cards folded away, by id. */
+  const [foldedCards, setFoldedCards] = useState(readFoldedCards)
   const open = (data ?? []).filter((a) => !a.closed)
   const onBudget = open.filter((a) => a.onBudget)
   const groups = [
@@ -380,6 +384,28 @@ function AccountsNav({ budget }: { budget: Budget }) {
     }
   }
 
+  function toggleCards(id: string) {
+    const next = new Set(foldedCards)
+    if (!next.delete(id)) next.add(id)
+    setFoldedCards(next)
+    try {
+      localStorage.setItem(FOLDED_CARDS_KEY, JSON.stringify([...next]))
+    } catch {
+      // Only a convenience.
+    }
+  }
+
+  const own = (a: Account) => (
+    <AccountSubItem
+      key={a.id}
+      budget={budget}
+      accountId={a.id}
+      label={a.name}
+      balance={a.balance}
+      review={a.reviewCount}
+    />
+  )
+
   return (
     <SidebarGroup aria-label="帳戶">
       <SidebarGroupLabel className="justify-between pr-0">
@@ -413,64 +439,52 @@ function AccountsNav({ budget }: { budget: Budget }) {
               balance={total(g.accounts)}
             />
             <SidebarMenuSub className={subMenuClass}>
-              {g.own.map((a) => (
-                <AccountSubItem
-                  key={a.id}
-                  budget={budget}
-                  accountId={a.id}
-                  label={a.name}
-                  balance={a.balance}
-                  review={a.reviewCount}
-                />
-              ))}
+              {withCardGroups(g.own).map((a) =>
+                isCardGroup(a) ? (
+                  <FoldedAccounts
+                    key={a.id}
+                    budget={budget}
+                    label={a.name}
+                    title="共用額度的信用卡"
+                    count={a.accounts.length}
+                    balance={total(a.accounts)}
+                    open={!foldedCards.has(a.id)}
+                    onToggle={() => toggleCards(a.id)}
+                  >
+                    {a.accounts.map(own)}
+                  </FoldedAccounts>
+                ) : (
+                  own(a)
+                ),
+              )}
               {g.shared.length > 0 && (
-                <SidebarMenuSubItem className={treeItemClass}>
-                  <SidebarMenuSubButton asChild>
-                    <button
-                      type="button"
-                      aria-expanded={sharedOpen}
-                      onClick={toggleShared}
-                      title={sharedOpen ? '收起朋友和群組' : '展開朋友和群組'}
-                      className="w-full cursor-default text-muted-foreground focus-visible:bg-kraft/20 focus-visible:ring-0"
-                    >
-                      <span className="flex min-w-0 flex-1 items-center justify-between gap-3">
-                        <span className="flex min-w-0 items-center gap-1">
-                          {sharedOpen ? (
-                            <ChevronDownIcon className="size-3.5 shrink-0" />
-                          ) : (
-                            <ChevronRightIcon className="size-3.5 shrink-0" />
-                          )}
-                          <span className="truncate">分帳往來</span>
-                          <span className="text-muted-foreground/70">
-                            {g.shared.length}
-                          </span>
-                        </span>
-                        <Balance value={total(g.shared)} budget={budget} />
-                      </span>
-                    </button>
-                  </SidebarMenuSubButton>
-                  {sharedOpen && (
-                    <SidebarMenuSub className={subMenuClass}>
-                      {g.shared.map((a) => (
-                        <AccountSubItem
-                          key={a.id}
-                          budget={budget}
-                          accountId={a.id}
-                          label={a.name}
-                          balance={a.balance}
-                          review={a.reviewCount}
-                          icon={
-                            a.groupId ? (
-                              <UsersIcon aria-label="群組" />
-                            ) : (
-                              <UserIcon aria-label="朋友" />
-                            )
-                          }
-                        />
-                      ))}
-                    </SidebarMenuSub>
-                  )}
-                </SidebarMenuSubItem>
+                <FoldedAccounts
+                  budget={budget}
+                  label="分帳往來"
+                  title="朋友和群組"
+                  count={g.shared.length}
+                  balance={total(g.shared)}
+                  open={sharedOpen}
+                  onToggle={toggleShared}
+                >
+                  {g.shared.map((a) => (
+                    <AccountSubItem
+                      key={a.id}
+                      budget={budget}
+                      accountId={a.id}
+                      label={a.name}
+                      balance={a.balance}
+                      review={a.reviewCount}
+                      icon={
+                        a.groupId ? (
+                          <UsersIcon aria-label="群組" />
+                        ) : (
+                          <UserIcon aria-label="朋友" />
+                        )
+                      }
+                    />
+                  ))}
+                </FoldedAccounts>
               )}
             </SidebarMenuSub>
           </SidebarMenuItem>
@@ -502,6 +516,72 @@ function readSharedOpen(): boolean {
   } catch {
     return true
   }
+}
+
+/** The groups of cards folded away in the sidebar; kept per browser. */
+const FOLDED_CARDS_KEY = 'factual:sidebar:folded-cards'
+
+function readFoldedCards(): ReadonlySet<string> {
+  try {
+    const saved: unknown = JSON.parse(
+      localStorage.getItem(FOLDED_CARDS_KEY) ?? '[]',
+    )
+    return new Set(Array.isArray(saved) ? saved.map(String) : [])
+  } catch {
+    return new Set()
+  }
+}
+
+/** Accounts of a group that fold away under its name, count and sum. */
+function FoldedAccounts({
+  budget,
+  label,
+  title,
+  count,
+  balance,
+  open,
+  onToggle,
+  children,
+}: {
+  budget: Budget
+  label: string
+  /** What they are, for the button's title. */
+  title: string
+  count: number
+  balance: number
+  open: boolean
+  onToggle: () => void
+  children: React.ReactNode
+}) {
+  return (
+    <SidebarMenuSubItem className={treeItemClass}>
+      <SidebarMenuSubButton asChild>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={onToggle}
+          title={`${open ? '收起' : '展開'}${title}`}
+          className="w-full cursor-default text-muted-foreground focus-visible:bg-kraft/20 focus-visible:ring-0"
+        >
+          <span className="flex min-w-0 flex-1 items-center justify-between gap-3">
+            <span className="flex min-w-0 items-center gap-1">
+              {open ? (
+                <ChevronDownIcon className="size-3.5 shrink-0" />
+              ) : (
+                <ChevronRightIcon className="size-3.5 shrink-0" />
+              )}
+              <span className="truncate">{label}</span>
+              <span className="text-muted-foreground/70">{count}</span>
+            </span>
+            <Balance value={balance} budget={budget} />
+          </span>
+        </button>
+      </SidebarMenuSubButton>
+      {open && (
+        <SidebarMenuSub className={subMenuClass}>{children}</SidebarMenuSub>
+      )}
+    </SidebarMenuSubItem>
+  )
 }
 
 function Balance({ value, budget }: { value: number; budget: Budget }) {

@@ -491,6 +491,19 @@ export function kindLabel(kind: NewAccountKind): string {
   return kindOptions.find((k) => k.value === kind)?.label ?? kind
 }
 
+/**
+ * The group a line's card shares its limit with, as the page has it
+ * (ADR-248); null for the rest and for lines marked deleted, which are at
+ * the bottom.
+ */
+export function limitGroupOf(
+  row: Pick<AccountRow, 'deleted' | 'kind' | 'card' | 'cardEdit'>,
+): string | null {
+  if (row.deleted || row.kind !== 'credit_card') return null
+  const { cardEdit, card } = row
+  return (cardEdit ? cardEdit.groupId : card?.limitGroupId) || null
+}
+
 /** A card's statement and due days in a few characters: 5 結 · 20 繳, 20 結 · 後 18 天繳. */
 export function cardText(card: CardSettings | null | string): string {
   if (typeof card === 'string') return '未填完'

@@ -1,6 +1,11 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ArrowUpDownIcon, PlusIcon, SettingsIcon } from 'lucide-react'
+import {
+  ArrowUpDownIcon,
+  LayersIcon,
+  PlusIcon,
+  SettingsIcon,
+} from 'lucide-react'
 import { useState } from 'react'
 import { Amount } from '#/components/amount'
 import { AccountSheet, accountBatch } from '#/components/phone/account-form'
@@ -16,6 +21,7 @@ import { ReorderSheet } from '#/components/phone/reorder-sheet'
 import { OFFLINE } from '#/components/phone/saving'
 import { say } from '#/components/phone/toast'
 import { Button } from '#/components/ui/button'
+import { isCardGroup, keepTogether, withCardGroups } from '#/lib/account-groups'
 import { cardText, rowFromAccount, toAccountInput } from '#/lib/accounts'
 import {
   accountKindLabel,
@@ -23,11 +29,13 @@ import {
   splittingKind,
   summaryQuery,
 } from '#/lib/budget'
+import { cn } from '#/lib/utils'
 import type { Account, Budget } from '#/lib/budget'
 
 /**
  * The accounts on the phone (ADR-234): what each holds, a tap opening its
- * register; added and changed in a form, put in order by dragging.
+ * register; added and changed in a form, put in order by dragging. Cards
+ * sharing a limit are under their group's name (ADR-252).
  */
 export function PhoneAccounts({ budget }: { budget: Budget }) {
   const queryClient = useQueryClient()
@@ -40,9 +48,8 @@ export function PhoneAccounts({ budget }: { budget: Budget }) {
   const owner = budget.role === 'owner'
   const mu = budget.minorUnits
 
-  const mine = (accounts.data ?? [])
-    .filter((a) => !splittingKind(a.kind))
-    .toSorted((a, b) => a.sortOrder - b.sortOrder)
+  // In the order the server lists them, cards of a group together.
+  const mine = (accounts.data ?? []).filter((a) => !splittingKind(a.kind))
   const open = mine.filter((a) => !a.closed)
   const shared = (accounts.data ?? []).filter((a) => splittingKind(a.kind))
   const groups = [
@@ -63,6 +70,29 @@ export function PhoneAccounts({ budget }: { budget: Budget }) {
       total: undefined,
     },
   ].filter((g) => g.list.length > 0)
+
+  /** Cards sharing a limit keep together: a group goes where its card is put. */
+  function arrange(ids: Array<string>, id: string, dir: 1 | -1) {
+    const group = new Map(open.map((a) => [a.id, a.card?.limitGroupId ?? null]))
+    return keepTogether(
+      ids.map((i) => ({ id: i })),
+      (l) => group.get(l.id) ?? null,
+      new Set([id]),
+      dir,
+    ).map((l) => l.id)
+  }
+
+  const line = (a: Account, grouped = false) => (
+    <Line
+      key={a.id}
+      account={a}
+      budget={budget}
+      grouped={grouped}
+      onEdit={
+        owner && !splittingKind(a.kind) ? () => setEditing(a.id) : undefined
+      }
+    />
+  )
 
   async function reorder(ids: Array<string>) {
     const place = new Map(ids.map((id, i) => [id, i]))
@@ -147,18 +177,25 @@ export function PhoneAccounts({ budget }: { budget: Budget }) {
               {g.title}
             </ListHeading>
             <ul>
-              {g.list.map((a) => (
-                <Line
-                  key={a.id}
-                  account={a}
-                  budget={budget}
-                  onEdit={
-                    owner && !splittingKind(a.kind)
-                      ? () => setEditing(a.id)
-                      : undefined
-                  }
-                />
-              ))}
+              {withCardGroups(g.list).map((a) =>
+                isCardGroup(a) ? (
+                  <li key={a.id}>
+                    <p className="flex items-center gap-2 border-b border-rule py-2 pr-4 pl-4 text-xs text-muted-foreground">
+                      <LayersIcon aria-hidden className="size-3.5 shrink-0" />
+                      <span className="min-w-0 flex-1 truncate">
+                        {a.name}，{a.accounts.length} 張共用額度
+                      </span>
+                      <Amount
+                        value={a.accounts.reduce((n, c) => n + c.balance, 0)}
+                        minorUnits={mu}
+                      />
+                    </p>
+                    <ul>{a.accounts.map((c) => line(c, true))}</ul>
+                  </li>
+                ) : (
+                  line(a)
+                ),
+              )}
             </ul>
           </section>
         ))
@@ -176,8 +213,13 @@ export function PhoneAccounts({ budget }: { budget: Budget }) {
         open={ordering}
         onOpenChange={setOrdering}
         title="帳戶的順序"
-        description="按住右邊的把手上下拖。選帳戶時也照這個順序。"
-        items={open.map((a) => ({ id: a.id, label: a.name }))}
+        description="按住右邊的把手上下拖。選帳戶時也照這個順序；共用額度的卡會排在一起。"
+        items={open.map((a) => ({
+          id: a.id,
+          label: a.name,
+          note: a.card?.limitGroupName ?? undefined,
+        }))}
+        arrange={arrange}
         busy={busy}
         onSave={(ids) => void reorder(ids)}
       />
@@ -188,10 +230,13 @@ export function PhoneAccounts({ budget }: { budget: Budget }) {
 function Line({
   account: a,
   budget,
+  grouped,
   onEdit,
 }: {
   account: Account
   budget: Budget
+  /** Whether it is under its group's name, set in below it. */
+  grouped: boolean
   onEdit?: () => void
 }) {
   const detail = [
@@ -204,7 +249,10 @@ function Line({
       <Link
         to="/b/$budgetId/accounts/$accountId"
         params={{ budgetId: budget.id, accountId: a.id }}
-        className="flex min-h-14 min-w-0 flex-1 items-center gap-3 py-2 pl-4 active:bg-accent"
+        className={cn(
+          'flex min-h-14 min-w-0 flex-1 items-center gap-3 py-2 pl-4 active:bg-accent',
+          grouped && 'pl-9.5',
+        )}
       >
         <span className="min-w-0 flex-1">
           <span className="block truncate">{a.name}</span>

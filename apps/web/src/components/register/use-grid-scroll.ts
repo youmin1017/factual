@@ -50,6 +50,7 @@ export function useGridScroll(
   {
     line,
     target,
+    above = 0,
     scrollTo,
     missing,
     across,
@@ -61,6 +62,11 @@ export function useGridScroll(
      * cursor is on a part of it (a settings line); changing it reveals.
      */
     target?: string | null
+    /**
+     * What stands over the line and is no line itself (the head of a group
+     * it is the first of), in px: shown with it.
+     */
+    above?: number
     /**
      * How the view is moved, where something else owns it (a virtualizer,
      * which would otherwise take it back to the line it last went to).
@@ -107,7 +113,8 @@ export function useGridScroll(
       const shown = el.querySelector(selector)
       if (!shown) return false
       const box = boxOf(el, shown)
-      const next = revealTop(el, box.top, box.height, headOf(el))
+      const over = target ? 0 : above
+      const next = revealTop(el, box.top - over, box.height + over, headOf(el))
       if (Math.abs(next - el.scrollTop) >= 1) move(el, next)
       return true
     }
@@ -118,7 +125,7 @@ export function useGridScroll(
     return () => cancelAnimationFrame(frame)
     // `move` and the callbacks are read from the ref.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scrollRef, line, target])
+  }, [scrollRef, line, target, above])
 
   const { left, width, pinned } = across ?? {}
   useEffect(() => {

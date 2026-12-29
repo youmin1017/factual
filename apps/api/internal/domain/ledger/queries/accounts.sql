@@ -1,7 +1,8 @@
 -- name: ListAccounts :many
 -- The budget's accounts; friend accounts are listed with the friend they are
 -- with (ADR-106), and the suspense account of payments others recorded
--- (ADR-038).
+-- (ADR-038). Cards sharing a limit are listed together, where the first of
+-- them is (ADR-252).
 select a.id, a.name, a.kind, a.on_budget, a.sort_order, (a.closed_at is not null)::boolean as closed,
        b.balance, b.cleared_balance, a.friend_user_id, a.group_id,
        exists (select 1 from entries e join transactions t on t.id = e.transaction_id
@@ -10,8 +11,11 @@ select a.id, a.name, a.kind, a.on_budget, a.sort_order, (a.closed_at is not null
          where e.account_id = a.id and t.needs_review)::integer as review_count
   from accounts a
   join account_balances b on b.account_id = a.id
+  left join credit_cards cc on cc.account_id = a.id
  where a.budget_id = $1 and a.kind in ('cash', 'bank', 'credit_card', 'loan', 'investment', 'friend', 'suspense')
- order by a.on_budget desc, a.sort_order, a.name;
+window together as (partition by a.on_budget, coalesce(cc.limit_group_id, a.id))
+ order by a.on_budget desc, min(a.sort_order) over together, min(a.name) over together,
+          coalesce(cc.limit_group_id, a.id), a.sort_order, a.name;
 
 -- name: GetAccount :one
 select a.id, a.name, a.kind, a.on_budget, a.sort_order, (a.closed_at is not null)::boolean as closed,

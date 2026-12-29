@@ -1,6 +1,6 @@
 import { useQueries } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react'
+import { ChevronDownIcon, ChevronRightIcon, LayersIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { CommandLine } from '#/components/command-line'
 import { Hints } from '#/components/hints'
@@ -14,6 +14,7 @@ import {
   ContextMenuShortcut,
   ContextMenuTrigger,
 } from '#/components/ui/context-menu'
+import { groupRuns, keepTogether } from '#/lib/account-groups'
 import {
   accountCellText,
   accountCells,
@@ -29,6 +30,7 @@ import {
   kindLabel,
   kindOptions,
   kindPatch,
+  limitGroupOf,
   lockedReason,
   newAccountRow,
   openingCellNumeric,
@@ -112,6 +114,8 @@ import type { Suggestion } from '../register/cell-editor'
 // from the completion list and its balance typed in its cell; the day of
 // that balance and a new card's latest bill, a loan's terms and a card's
 // settings are lines under the account's line (ADR-110, ADR-117, ADR-137).
+// Cards sharing a limit stand together under a head, which is no line of
+// their own, and are moved so (ADR-252, `src/lib/account-groups.ts`).
 
 /**
  * A cell of the lines under an account: a loan's term, a card's setting or
@@ -312,10 +316,13 @@ function initialRows(
     saved[i] = { ...d, ...draftCard(d, card, minorUnits), base }
   }
   const place = new Map(draft.order.map((id, i) => [id, i]))
-  return [...fresh, ...saved].toSorted(
-    (a, b) =>
-      (place.get(a.id) ?? Number.MAX_SAFE_INTEGER) -
-      (place.get(b.id) ?? Number.MAX_SAFE_INTEGER),
+  return keepTogether(
+    [...fresh, ...saved].toSorted(
+      (a, b) =>
+        (place.get(a.id) ?? Number.MAX_SAFE_INTEGER) -
+        (place.get(b.id) ?? Number.MAX_SAFE_INTEGER),
+    ),
+    limitGroupOf,
   )
 }
 
@@ -425,6 +432,8 @@ export function AccountGrid({
   const dirty = states.filter((s) => s !== 'clean').length
   const current = rows.at(cursor.row)
   const column = columns[cursor.col]
+  /** Where cards sharing a limit stand together (ADR-252). */
+  const runs = groupRuns(rows, limitGroupOf)
   // The cursor's line, or the line under its account the cursor is on.
   const scroll = useGridScroll(scrollRef, {
     line: cursor.row,
@@ -432,6 +441,7 @@ export function AccountGrid({
       sub && current
         ? `[data-row-id="${CSS.escape(current.id)}"][data-detail="${sub.line}"]`
         : undefined,
+    above: runs.get(cursor.row)?.from === cursor.row ? ROW_HEIGHT : 0,
   })
   const selection: Range | null =
     mode === 'visual'
@@ -779,7 +789,7 @@ export function AccountGrid({
 
   function openRow(at: number) {
     const row = newAccountRow(crypto.randomUUID(), today)
-    const index = Math.max(0, Math.min(at, rows.length))
+    const index = passGroup(Math.max(0, Math.min(at, rows.length)))
     change(rows.toSpliced(index, 0, row))
     opened.current = { id: row.id, from: cursor }
     setCursor({ row: index, col: columns.indexOf('name') })
@@ -792,6 +802,12 @@ export function AccountGrid({
     setCaretPoint(null)
     setMode('insert')
     say('輸入帳戶名稱，例如：台新活存；Tab 到類型和期初餘額')
+  }
+
+  /** A place for accounts of no group: after the group it is inside of. */
+  function passGroup(at: number): number {
+    const run = runs.get(at)
+    return run && run.from < at ? run.to + 1 : at
   }
 
   function dropOpened(): boolean {
@@ -919,9 +935,13 @@ export function AccountGrid({
     if (picked.length === 0) return say('沒有可以複製的帳戶')
     const copies = picked.map(copyOf)
     const last = rows.indexOf(picked[picked.length - 1])
-    change(rows.toSpliced(last + 1, 0, ...copies))
+    const next = keepTogether(
+      rows.toSpliced(last + 1, 0, ...copies),
+      limitGroupOf,
+    )
+    change(next)
     setSub(null)
-    setCursor((c) => ({ ...c, row: last + 1 }))
+    setCursor((c) => ({ ...c, row: next.indexOf(copies[0]) }))
     setTicked(new Set())
     say(`已複製成 ${copies.length} 個新帳戶，改一下名稱（u 可以復原）`)
   }
@@ -946,7 +966,7 @@ export function AccountGrid({
         bad.length ? `沒有貼上${note.slice(1)}` : '剪貼簿裡沒有帳戶',
         'error',
       )
-    const index = rows.length === 0 ? 0 : cursor.row + 1
+    const index = passGroup(rows.length === 0 ? 0 : cursor.row + 1)
     change(rows.toSpliced(index, 0, ...made))
     setSub(null)
     setCursor((c) => ({ ...c, row: index }))
@@ -984,10 +1004,14 @@ export function AccountGrid({
     const at = rows.length === 0 ? 0 : cursor.row + (after ? 1 : 0)
     const index = at - rows.slice(0, at).filter((r) => moving.has(r.id)).length
     const kept = rows.filter((r) => !moving.has(r.id))
-    const next = kept.toSpliced(index, 0, ...lines)
+    const next = keepTogether(
+      kept.toSpliced(index, 0, ...lines),
+      limitGroupOf,
+      new Set(lines.map((r) => r.id)),
+    )
     change(next)
     setSub(null)
-    setCursor((c) => ({ ...c, row: clamp(index, next.length) }))
+    setCursor((c) => ({ ...c, row: next.indexOf(lines[0]) }))
     lastChange.current = { op: after ? 'p' : 'P', lines: 1 }
     if (moving.size > 0) {
       yanked.current = yanked.current.map((r) => ({ ...r, base: null }))
@@ -1010,7 +1034,9 @@ export function AccountGrid({
   /**
    * Alt-j / Alt-k (Alt-↓ / Alt-↑): moves the accounts `step` places among
    * the accounts kept (a count moves them further), together: a block keeps
-   * together, and lines ticked apart each move. The cursor follows.
+   * together, and lines ticked apart each move. A card sharing a limit moves
+   * among its group's, and past them takes them along (ADR-252). The cursor
+   * follows.
    */
   function moveLines(ids: Array<string>, step: number) {
     const picked = linesOf(ids)
@@ -1023,7 +1049,7 @@ export function AccountGrid({
       )
     const set = new Set(picked.map((r) => r.id))
     const dir = step < 0 ? -1 : 1
-    const next = [...rows]
+    let next = [...rows]
     let moved = false
     for (let n = 0; n < Math.abs(step); n++) {
       let any = false
@@ -1040,6 +1066,7 @@ export function AccountGrid({
       }
       if (!any) break
       moved = true
+      next = keepTogether(next, limitGroupOf, set, dir)
     }
     if (!moved) {
       if (standard) say(dir < 0 ? '已經在最上面了' : '已經在最下面了')
@@ -1067,11 +1094,16 @@ export function AccountGrid({
     const rest = rows.filter((r) => !block.includes(r))
     const kept = rest.filter((r) => !r.deleted).length
     const at = Math.max(0, Math.min(kept, to(kept)))
-    const next = rest.toSpliced(at, 0, ...block)
+    const next = keepTogether(
+      rest.toSpliced(at, 0, ...block),
+      limitGroupOf,
+      new Set(block.map((r) => r.id)),
+    )
     if (next.every((r, i) => r === rows[i])) return
     change(next)
     follow(next)
-    tell(`已搬到第 ${at + 1} 個（:w 儲存順序）`, `已搬到第 ${at + 1} 個`)
+    const n = next.indexOf(block[0]) + 1
+    tell(`已搬到第 ${n} 個（:w 儲存順序）`, `已搬到第 ${n} 個`)
   }
 
   function repeat() {
@@ -1682,11 +1714,16 @@ export function AccountGrid({
     at: Map<string, number>
   } {
     const at = places(rows.filter((r) => r.base || !held(r)))
+    // Once one moved, every account whose saved place is another is sent: a
+    // place loaded is not the one saved where friends' accounts were left
+    // out or a group's cards were listed together.
+    const kept = rows.filter((r) => r.base && !r.deleted)
+    const moved = kept.some((r) => at.get(r.id) !== was.get(r.id))
     const lines = rows.filter(
       (r) =>
         !held(r) &&
         (accountStatus(r, minorUnits) !== 'clean' ||
-          (r.base !== null && !r.deleted && at.get(r.id) !== was.get(r.id))),
+          (moved && !r.deleted && at.get(r.id) !== r.base?.sortOrder)),
     )
     return { lines, at }
   }
@@ -1795,12 +1832,16 @@ export function AccountGrid({
         return true
       }
       const next = fresh.map(rowFromAccount)
+      const here = next.findIndex((r) => r.id === current?.id)
       writeDraft(key, null, minorUnits)
       history.current = { undo: [], redo: [] }
       setLoaded(fresh)
       setRows(next)
       setProblems(new Map())
-      setCursor((c) => ({ ...c, row: clamp(c.row, next.length) }))
+      setCursor((c) => ({
+        ...c,
+        row: here >= 0 ? here : clamp(c.row, next.length),
+      }))
       say(`已儲存：${data.upserted} 個新增或修改，${data.deleted} 個刪除`)
       return true
     } catch {
@@ -2780,11 +2821,12 @@ export function AccountGrid({
                 <div>
                   {rows.map((row, index) => {
                     const at = index === cursor.row
+                    const run = runs.get(index)
                     const selected =
                       selection !== null &&
                       index >= selection.from &&
                       index <= selection.to
-                    return (
+                    const shown = (
                       <div key={row.id} className="relative">
                         {((at && !sub) || selected) && (
                           <div
@@ -2817,6 +2859,7 @@ export function AccountGrid({
                           problem={problems.get(row.id)}
                           minorUnits={minorUnits}
                           open={expanded.has(row.id)}
+                          grouped={run !== undefined}
                           foldable={foldable(row)}
                           onToggle={() => {
                             // What is typed is kept first, as any click does.
@@ -3112,8 +3155,27 @@ export function AccountGrid({
                               values={loanOf(row) as LoanFieldValues}
                             />
                           )}
+                        {run && (
+                          <GroupBranch
+                            left={gutter + GROUP_STROKE}
+                            last={run.to === index}
+                          />
+                        )}
                       </div>
                     )
+                    return run?.from === index
+                      ? [
+                          <GroupHead
+                            key={`head:${row.id}`}
+                            cards={rows.slice(run.from, run.to + 1)}
+                            values={cardValues(row)}
+                            layout={layout}
+                            stroke={gutter + GROUP_STROKE}
+                            minorUnits={minorUnits}
+                          />,
+                          shown,
+                        ]
+                      : shown
                   })}
                 </div>
               </div>
@@ -3170,6 +3232,114 @@ export function AccountGrid({
   )
 }
 
+/**
+ * Where the stroke of a group's cards runs, from the end of the gutter:
+ * under the middle of the head's icon, as the tree lines of the budget page.
+ */
+const GROUP_STROKE = 11
+
+/**
+ * The head over cards sharing a limit: the group's name, the limit and what
+ * its cards come to. Not a line: the cursor passes it.
+ */
+function GroupHead({
+  cards,
+  values,
+  layout,
+  stroke,
+  minorUnits,
+}: {
+  cards: Array<AccountRow>
+  /** The first card's settings, whose name and limit are the group's. */
+  values: CardValues
+  layout: Layout
+  stroke: number
+  minorUnits: number
+}) {
+  const sum = (of: (r: AccountRow) => number) =>
+    formatAmount(
+      cards.reduce((n, r) => n + of(r), 0),
+      minorUnits,
+    )
+  const balance = (r: AccountRow) => r.base?.balance ?? r.openingBalance
+  const cell = 'flex items-center overflow-hidden px-2 whitespace-nowrap'
+  function content(c: AccountColumn): React.ReactNode {
+    switch (c) {
+      case 'name':
+        return (
+          <>
+            <LayersIcon aria-hidden className="-ml-1 size-3.5 shrink-0" />
+            <span className="truncate">{values.groupName}</span>
+            <span className="shrink-0 text-muted-foreground/70">
+              {cards.length} 張
+            </span>
+          </>
+        )
+      case 'balance':
+        return sum(balance)
+      case 'cleared':
+        return sum((r) => r.base?.clearedBalance ?? 0)
+      case 'card':
+        return values.limit && `共用額度 ${groupAmountText(values.limit)}`
+      default:
+        return null
+    }
+  }
+  return (
+    <div
+      role="row"
+      className="relative grid border-b border-rule/60 text-xs text-muted-foreground"
+      style={{ height: ROW_HEIGHT, gridTemplateColumns: layout.template }}
+    >
+      <span
+        aria-hidden
+        className="pointer-events-none absolute top-[calc(50%+0.5rem)] -bottom-px w-px bg-muted-foreground/40"
+        style={{ left: stroke }}
+      />
+      <span />
+      {/* The limit reaches into 狀態, which a group has none of. */}
+      {accountColumns
+        .filter((c) => c !== 'status')
+        .map((c) => (
+          <span
+            key={c}
+            role="gridcell"
+            className={cn(
+              cell,
+              c === 'name' && 'gap-1.5',
+              c === 'card' && 'col-span-2',
+              amountColumns.has(c) && 'amount justify-end',
+            )}
+          >
+            {content(c)}
+          </span>
+        ))}
+    </div>
+  )
+}
+
+/**
+ * The stroke tying a card to its group's head, past the settings under it
+ * down to the next card, and the branch to the card.
+ */
+function GroupBranch({ left, last }: { left: number; last: boolean }) {
+  const stroke = 'pointer-events-none absolute bg-muted-foreground/40'
+  return (
+    <>
+      <span
+        aria-hidden
+        className={cn(stroke, 'top-0 w-px', !last && 'bottom-0')}
+        style={{ left, height: last ? ROW_HEIGHT / 2 : undefined }}
+      />
+      <span
+        aria-hidden
+        className={cn(stroke, 'h-px w-[0.6875rem]')}
+        style={{ left, top: ROW_HEIGHT / 2 }}
+      />
+    </>
+  )
+}
+
 function AccountLine({
   row,
   index,
@@ -3178,6 +3348,7 @@ function AccountLine({
   problem,
   minorUnits,
   open,
+  grouped,
   foldable,
   onToggle,
   ticked,
@@ -3192,6 +3363,8 @@ function AccountLine({
   minorUnits: number
   /** Whether the line's details are shown under it. */
   open: boolean
+  /** Whether it stands under its group's head, tied to it. */
+  grouped: boolean
   /** Whether the line has details to show. */
   foldable: boolean
   onToggle: () => void
@@ -3213,7 +3386,11 @@ function AccountLine({
     switch (c) {
       case 'name':
         return (
-          <span key={c} data-col={col} className={cn(cell, 'gap-1', bad)}>
+          <span
+            key={c}
+            data-col={col}
+            className={cn(cell, 'gap-1', grouped && 'pl-7', bad)}
+          >
             {foldable && (
               <button
                 type="button"

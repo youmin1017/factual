@@ -355,3 +355,59 @@ func showAmount(n *int64) any {
 	}
 	return *n
 }
+
+// Cards of a group are listed together where the first of them is, whatever
+// stands between them in the saved order (ADR-252).
+func TestLimitGroupsAreListedTogether(t *testing.T) {
+	hs := newHarness(t)
+	admin := hs.browser().mustLogin(adminName, adminPassword)
+	f := newLedgerFixture(t, admin)
+	made := map[uuid.UUID]string{}
+	save := func(cards ...api.AccountInput) {
+		t.Helper()
+		if code, probs := saveAccounts(t, admin, f.budget, cards); code != http.StatusOK {
+			t.Fatalf("save = %d %+v", code, probs)
+		}
+		for _, c := range cards {
+			made[c.Id] = c.Name
+		}
+	}
+	order := func(want ...string) {
+		t.Helper()
+		var got []string
+		for _, a := range listAccounts(t, admin, f.budget) {
+			if name, ok := made[a.Id]; ok {
+				got = append(got, name)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("listed = %v, want %v", got, want)
+		}
+	}
+	card := func(name string, place int32, group *uuid.UUID) api.AccountInput {
+		c := newCard(name, 0, &api.CardSettings{StatementDay: 5, DueDay: 20})
+		if group != nil {
+			c.Card = inGroup(*group, "永豐信用卡", 30000, nil)
+		}
+		c.SortOrder = place
+		return c
+	}
+
+	group := uuid.New()
+	jcb, cube, dawho, other := card("JCB", 101, &group), card("CUBE", 102, nil), card("大戶", 103, &group), card("玉山", 104, nil)
+	save(jcb, cube, dawho, other)
+	order("JCB", "大戶", "CUBE", "玉山")
+
+	// The first of them says where the group is, and their own order counts.
+	dawho.SortOrder = 100
+	save(dawho)
+	order("大戶", "JCB", "CUBE", "玉山")
+	jcb.SortOrder, dawho.SortOrder = 106, 105
+	save(jcb, dawho)
+	order("CUBE", "玉山", "大戶", "JCB")
+
+	// Out of the group a card is where its own place says.
+	jcb.Card, jcb.SortOrder = &api.CardSettings{StatementDay: 5, DueDay: 20}, 103
+	save(jcb)
+	order("CUBE", "JCB", "玉山", "大戶")
+}

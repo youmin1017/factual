@@ -725,7 +725,7 @@ export const accountKeys: Array<KeyGroup> = [
       ['dd', '刪除沒有交易的帳戶（:w 才刪；再 dd 取消）'],
       [
         'Alt-j Alt-k',
-        '調整順序：往下、往上搬一個（3 Alt-j 搬三個；V 選取幾個一起搬）',
+        '調整順序：往下、往上搬一個（3 Alt-j 搬三個；V 選取幾個一起搬）；共用額度的卡排在一起，搬出群組就整組一起走',
       ],
       ['dd p', '也可以剪下再貼到別處調整順序（ddp 往下一個，ddkP 往上一個）'],
       ['yy p', '複製設定成新帳戶'],
@@ -1409,7 +1409,7 @@ export const friendStandard: Array<Entry> = [
 export const accountStandard: Array<Entry> = [
   ['Delete', '刪除勾選的帳戶'],
   ['Ctrl-D', '複製成新帳戶'],
-  ['Alt-↑ / Alt-↓', '調整順序'],
+  ['Alt-↑ / Alt-↓', '調整順序；共用額度的卡搬出群組就整組一起走'],
   ['點名稱前的箭頭', '展開或收合貸款、信用卡的設定'],
   ['點「預算內」', '切換在預算內或預算外'],
 ]
